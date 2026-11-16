@@ -8,7 +8,37 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
+**Version: 1.8.3** · [Changelog](CHANGELOG.md)
+
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
+
+## What's new in 1.8.3
+
+- README: shows the current version, a "What's new" section and the screenshots in a captioned grid.
+- SwiftLint clean: redundant enum raw values removed, `for … where` loops, the PTY code says controlling/terminal side instead of master/slave (also in two error messages).
+- SwiftLint runs in CI before the tests.
+
+Older versions: see [CHANGELOG.md](CHANGELOG.md).
+
+## Screenshots
+
+<table>
+<tr>
+<td align="center"><img src="docs/screenshots/overview.png" width="300" alt="Overview dashboard"><br>Overview dashboard</td>
+<td align="center"><img src="docs/screenshots/containers-overview.png" width="300" alt="Containers and inspector"><br>Containers and inspector</td>
+<td align="center"><img src="docs/screenshots/container-files.png" width="300" alt="In-container file browser and editor"><br>In-container file browser and editor</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/compose-stacks.png" width="300" alt="Compose stacks"><br>Compose stacks</td>
+<td align="center"><img src="docs/screenshots/image-library.png" width="300" alt="Docker Hub image library"><br>Docker Hub image library</td>
+<td align="center"><img src="docs/screenshots/dockerfile-editor.png" width="300" alt="Dockerfile editor"><br>Dockerfile editor</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/machines.png" width="300" alt="Machines"><br>Machines</td>
+<td align="center"><img src="docs/screenshots/node-graph.png" width="300" alt="Node graph"><br>Node graph</td>
+<td></td>
+</tr>
+</table>
 
 ---
 
@@ -21,7 +51,6 @@ Designed with a **Nordic frosted-glass** look (translucent window, glass panels,
 - **One Poll Loop**: Containers, stats and port health are refreshed every 2 seconds while Låda is the active app (pausing when it is in the background), and views only redraw when a value actually changed.
 
 ### 2. Containers & Live Port Health
-![Containers & Inspector](docs/screenshots/containers-overview.png)
 
 - **Container Table with Stack Groups**: Containers started from a stack are grouped under the stack's name in a collapsible row, with Start All / Stop All and Open in Stacks.
 - **Select Several at Once**: Tick the row checkboxes (or ⌘-click / ⇧-click, ⌘A) to start, stop or delete many containers in one go; a stack row stands for all its members. The Images list works the same way for deleting images. Row actions (terminal · start · stop · delete) sit in four fixed columns, greyed out where they don't apply, so each icon lines up down the list.
@@ -32,7 +61,6 @@ Designed with a **Nordic frosted-glass** look (translucent window, glass panels,
 - **Terminal.app Launch**: Open a running container's shell in macOS Terminal (`container exec -it <id> <shell>`).
 
 ### 3. In-Container File Browser & Editor (`Files` Tab)
-![In-Container File Browser & Editor](docs/screenshots/container-files.png)
 
 - **Agentless Browsing**: Breadcrumbs, Quick Jump (`/`, `/etc`, `/var/log`, `/usr/share/nginx/html`, `/app`, `/tmp`), permissions, owners and sizes, using `container exec` (no shell) and `container copy`.
 - **In-Place Editor**: Edit text files up to 1 MiB inside the running container; saving keeps the file's mode and owner. Binary and larger files are refused rather than truncated.
@@ -43,7 +71,6 @@ Designed with a **Nordic frosted-glass** look (translucent window, glass panels,
 - **Sessions Stay Open**: Each container keeps its session while you switch containers or sections.
 
 ### 5. Stacks (`docker-compose.yml`)
-![Stacks](docs/screenshots/compose-stacks.png)
 
 - **Starts Empty**: Build a stack yourself or start from a template. After a stack starts successfully, the screen clears and the stack lives on in Containers (Open in Stacks reopens its compose file).
 - **Two-Way Stack Builder**: Add or edit services with a form (image with autocomplete or an Image Library preset, ports, settings, storage, start order) or type in the Compose File tab. Both stay in sync, and only the affected service is rewritten, so your comments are kept.
@@ -51,13 +78,11 @@ Designed with a **Nordic frosted-glass** look (translucent window, glass panels,
 - **25 Templates**: Website + PostgreSQL + Redis, WordPress + MySQL, LAMP (PHP + MariaDB + phpMyAdmin), Ghost + MySQL, Nextcloud + PostgreSQL + Redis, Drupal, Joomla, MediaWiki, Directus, Keycloak, n8n, Matomo, Metabase, Odoo, MongoDB + Mongo Express, PostgreSQL + Adminer, Gitea + PostgreSQL, Prometheus + Grafana, Uptime Kuma, Python API + Redis, NATS + Valkey, RabbitMQ, Caddy reverse proxy, Mailpit + private registry, and Vault (dev mode). Images are pinned to arm64 builds and passwords are generated per use. Apps that reach their database by service name (`db`) need the default DNS domain described above; without it they stop when they can't connect. Open and save any `.yml`/`.yaml` compose file, with recent files.
 
 ### 6. Docker Hub Image Library
-![Docker Hub Image Library](docs/screenshots/image-library.png)
 
 - **Search & Curated Catalog**: Search Docker Hub or browse 35 curated presets across web servers, databases, caching & queues, languages & runtimes, base OS images and DevOps tools.
 - **Tuned for Apple `container`**: Database presets use a data subdirectory so the volume's `lost+found` never blocks initialisation, and database passwords are generated at deploy time. Presets start detached without `-i` (which `container run -d -i -t` rejects from a non-terminal), shell images get a TTY so they keep running, and runtimes without a long-running default idle for use from the Terminal tab. Every preset tag has an arm64 build, and all presets were verified to start on `container` 1.6.1.
 
 ### 7. Dockerfile Editor
-![Dockerfile Editor](docs/screenshots/dockerfile-editor.png)
 
 - **IntelliSense**: beside the completion list, a reference for the highlighted suggestion: what the instruction does, how it works, its syntax, every parameter and flag (the one you're typing highlighted) and an example.
 - **Code Completion While You Type**: Suggestions follow the cursor's context: instructions at the start of a line, then each instruction's arguments. That includes images on this Mac and from the library after `FROM`, build stages after `COPY --from=`, `ARG`/`ENV` names after `$`, flags (`--mount=type=cache`, `--chown=`, `--platform=`), ports, signals, earlier `WORKDIR`s and `USER`s, and OCI labels.
@@ -68,13 +93,11 @@ Designed with a **Nordic frosted-glass** look (translucent window, glass panels,
 - **Drag and Drop**: Drop a `Dockerfile`, `Containerfile`, `docker-compose.yml` or project folder anywhere on the window.
 
 ### 8. Machines
-![Machines](docs/screenshots/machines.png)
 
 - **Machine Inspector**: like a container's, with **Overview** (details from `machine inspect`, live CPU, memory, network and disk charts, Run a Command), **Terminal** (the machine's real login shell as your user, via `container machine run -i -t`), **Files** (browse, edit, upload and download through the machine's container), **Logs** (machine or boot log), **Settings** (CPUs, memory, home-folder sharing, nested virtualization; save, or save and restart) and **Inspect** (raw JSON).
 - **Open in Terminal.app** for a full native terminal, and state kept per machine when you switch.
 
 ### 9. Node Graph
-![Node Graph](docs/screenshots/node-graph.png)
 
 - **Every Resource on One Canvas**: stacks, containers, machines, images, networks, IP addresses, subnets, volumes, Mac folders, ports and registries, each with its own icon and colour.
 - **Relationships**: *runs* (image), *attached to* (network), *has address* and *in subnet*, *mounts* (volume or Mac folder), *publishes* (port), *member of* (stack), *pulled from* (registry), and *same repository* for containers built from different tags of one image.

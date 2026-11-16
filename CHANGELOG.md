@@ -6,6 +6,10 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.8.3] - 2026-11-12
+
+- README: shows the current version, a "What's new" section and the screenshots in a captioned grid
+
 - SwiftLint clean: redundant enum raw values removed, `for … where` loops, the PTY code says
   controlling/terminal side instead of master/slave (also in two error messages). Two rules are off
   with reasons in `.swiftlint.yml` (SwiftUI trailing closures; lossless output decoding on purpose)
