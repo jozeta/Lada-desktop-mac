@@ -148,15 +148,19 @@ public enum ImageScanCommands {
     public static func scanArguments(containerName: String, scanDirectory: String, scanner: String, offline: Bool) -> [String] {
         var args = baseRun(containerName: containerName)
         args += ["-v", "\(scanDirectory):/scan:ro", "-v", "\(cacheVolume):/root/.cache/trivy"]
-        args += [scanner, "image", "--input", "/scan/image.tar", "--format", "json", "--quiet"]
-        if offline { args.append("--skip-db-update") }
+        args += [scanner, "image", "--input", "/scan/image.tar", "--format", "json", "--quiet"] + privacyFlags
+        // Offline: no database refresh, including the Java index database.
+        if offline { args += ["--skip-db-update", "--skip-java-db-update"] }
         return args
     }
 
     public static func updateDatabaseArguments(containerName: String, scanner: String) -> [String] {
         baseRun(containerName: containerName)
-            + ["-v", "\(cacheVolume):/root/.cache/trivy", scanner, "image", "--download-db-only", "--quiet"]
+            + ["-v", "\(cacheVolume):/root/.cache/trivy", scanner, "image", "--download-db-only", "--quiet"] + privacyFlags
     }
+
+    /// Trivy otherwise checks for new versions and sends anonymous usage data to its maker.
+    static let privacyFlags = ["--skip-version-check", "--disable-telemetry"]
 
     private static func baseRun(containerName: String) -> [String] {
         ["run", "--rm", "--name", containerName, "--label", roleLabel]

@@ -367,7 +367,8 @@ public final class AppState: ObservableObject {
     public func reclaimPlan(includeAllUnusedImages: Bool, runtimeManaged: [ContainerModel] = []) -> ReclaimPlan {
         ReclaimPlan.make(containers: containers + runtimeManaged, images: images, volumes: volumes, networks: networks,
                          includeAllUnusedImages: includeAllUnusedImages,
-                         protectedImageReferences: [systemProperties.build.image, systemProperties.vminit.image])
+                         protectedImageReferences: [systemProperties.build.image, systemProperties.vminit.image, preferences.scannerImageReference],
+                         protectedVolumeNames: [ImageScanCommands.cacheVolume])
     }
 
     /// What a Reclaim Space run did.
@@ -396,7 +397,8 @@ public final class AppState: ObservableObject {
             let props = (try? await service.getSystemProperties()) ?? systemProperties
             let fresh = ReclaimPlan.make(containers: c + managed, images: i, volumes: v, networks: n,
                                          includeAllUnusedImages: allUnusedImages,
-                                         protectedImageReferences: [props.build.image, props.vminit.image])
+                                         protectedImageReferences: [props.build.image, props.vminit.image, preferences.scannerImageReference],
+                                         protectedVolumeNames: [ImageScanCommands.cacheVolume])
             let split = ReclaimPlan.recheck(confirmed: confirmed, fresh: fresh)
             outcome.skipped = split.skipped
             for item in split.delete {

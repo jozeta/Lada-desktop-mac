@@ -8,9 +8,13 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.15.1** · [Changelog](CHANGELOG.md)
+**Version: 1.15.2** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
+
+## What's new in 1.15.2
+
+- **Vulnerability scanning, privacy fix:** Trivy's version check and usage data are switched off for scans and database updates, and Offline also skips the Java database. Reclaim Space never lists the scanner's cache volume or image. A scanner that times out is stopped, and the scan action appears as soon as you turn scanning on.
 
 ## What's new in 1.15.1
 
@@ -18,7 +22,7 @@ Designed with a **Nordic frosted-glass** look (translucent window, glass panels,
 
 ## What's new in 1.15.0
 
-- **Vulnerability scanning (opt-in):** Settings → Advanced → Vulnerability Scanning, off by default. When on, Images gets **Scan for Vulnerabilities**: Låda saves the image to a private temporary folder and runs Trivy (`docker.io/aquasec/trivy:latest` by default, changeable) in a throwaway container, then shows severity counts, a filterable table and the version that fixes each finding. Enabling it pulls the scanner image and Trivy's vulnerability database from the internet. **Offline (skip database update)** and **Update Database** are in the same card.
+- **Vulnerability scanning (opt-in):** Settings → Advanced → Vulnerability Scanning, off by default. When on, Images gets **Scan for Vulnerabilities**: Låda saves the image to a private temporary folder and runs Trivy (`docker.io/aquasec/trivy:latest` by default, changeable) in a throwaway container, then shows severity counts, a filterable table and the version that fixes each finding. Enabling it pulls the scanner image and downloads Trivy's vulnerability database from the internet (Offline skips the refresh). **Offline (skip database update)** and **Update Database** are in the same card.
 
 ## What's new in 1.14.0
 

@@ -6,6 +6,18 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.15.2] - 2026-12-07
+
+### Fixed
+
+- Vulnerability scanning no longer lets Trivy contact its maker: both the scan and Update Database
+  pass `--skip-version-check` and `--disable-telemetry`. Offline also passes `--skip-java-db-update`.
+  The Settings text and the 1.15.0 note are corrected: scans download and refresh the vulnerability
+  database from the internet (unless Offline), and the scanner image is pulled once
+- Reclaim Space never lists the `lada-trivy-cache` volume or the configured scanner image
+- A scanner container that times out or fails is stopped by name, not only when you cancel
+- Scan for Vulnerabilities appears in Images as soon as scanning is turned on in Settings
+
 ## [1.15.1] - 2026-12-07
 
 ### Fixed
@@ -31,7 +43,7 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 - Opt-in vulnerability scanning of images with Trivy (Settings → Advanced → Vulnerability Scanning,
   off by default). Turning it on pulls the scanner image (default `docker.io/aquasec/trivy:latest`,
-  changeable) and Trivy's vulnerability database from the internet; nothing else leaves the Mac
+  changeable) and Trivy's vulnerability database from the internet; the image itself never leaves the Mac
 - Images get **Scan for Vulnerabilities** (image detail and row menu, only while scanning is on).
   Låda saves the image to a private temporary folder, runs the scanner in a throwaway container
   (`--rm`, label `com.lada.role=scanner`, read-only mount, a `lada-trivy-cache` volume for the

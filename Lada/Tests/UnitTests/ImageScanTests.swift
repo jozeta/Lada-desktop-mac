@@ -73,21 +73,24 @@ final class ImageScanCommandTests: XCTestCase {
         XCTAssertEqual(args, [
             "run", "--rm", "--name", "lada-scan-abc", "--label", "com.lada.role=scanner",
             "-v", "/tmp/x:/scan:ro", "-v", "lada-trivy-cache:/root/.cache/trivy",
-            "docker.io/aquasec/trivy:latest", "image", "--input", "/scan/image.tar", "--format", "json", "--quiet"
+            "docker.io/aquasec/trivy:latest", "image", "--input", "/scan/image.tar", "--format", "json", "--quiet",
+            "--skip-version-check", "--disable-telemetry"
         ])
         XCTAssertFalse(args.contains("-i"), "no -i on a run without a terminal")
     }
 
     func testOfflineAddsSkipDBUpdate() {
         let args = ImageScanCommands.scanArguments(containerName: "n", scanDirectory: "/tmp/x", scanner: "s:1", offline: true)
-        XCTAssertEqual(Array(args.suffix(4)), ["--format", "json", "--quiet", "--skip-db-update"])
+        XCTAssertEqual(Array(args.suffix(5)), ["--quiet", "--skip-version-check", "--disable-telemetry", "--skip-db-update", "--skip-java-db-update"])
+        XCTAssertFalse(ImageScanCommands.scanArguments(containerName: "n", scanDirectory: "/tmp/x", scanner: "s:1", offline: false).contains("--skip-java-db-update"))
     }
 
     func testDatabaseUpdateArguments() {
         let args = ImageScanCommands.updateDatabaseArguments(containerName: "n", scanner: "s:1")
         XCTAssertEqual(args, [
             "run", "--rm", "--name", "n", "--label", "com.lada.role=scanner",
-            "-v", "lada-trivy-cache:/root/.cache/trivy", "s:1", "image", "--download-db-only", "--quiet"
+            "-v", "lada-trivy-cache:/root/.cache/trivy", "s:1", "image", "--download-db-only", "--quiet",
+            "--skip-version-check", "--disable-telemetry"
         ])
     }
 
@@ -201,6 +204,15 @@ final class ImageScanFlowTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(runner.savedDir)))
     }
 
+    func testTimeoutOrFailureOfTheScannerStopsItByName() async throws {
+        let runner = ScanFakeRunner()
+        runner.runExit = 1
+        _ = try? await makeClient(runner).scanImage(reference: "alpine:3", scanner: "docker.io/aquasec/trivy:latest", offline: false)
+        let run = try XCTUnwrap(runner.all.first { $0.first == "run" })
+        let name = try XCTUnwrap(run.firstIndex(of: "--name").map { run[$0 + 1] })
+        XCTAssertTrue(runner.all.contains { $0.first == "stop" && $0.last == name })
+    }
+
     func testUpdateDatabaseRunsDownloadDBOnly() async throws {
         let runner = ScanFakeRunner()
         _ = try await makeClient(runner).updateScannerDatabase(scanner: "docker.io/aquasec/trivy:latest")
@@ -222,4 +234,19 @@ private final class PhaseBox: @unchecked Sendable {
     private var items: [ImageScanPhase] = []
     func add(_ p: ImageScanPhase) { lock.withLock { items.append(p) } }
     var values: [ImageScanPhase] { lock.withLock { items } }
+}
+
+final class ScannerReclaimProtectionTests: XCTestCase {
+    func testScannerCacheVolumeAndScannerImageAreNeverListed() {
+        let plan = ReclaimPlan.make(
+            containers: [],
+            images: [ImageModel(fullReference: "docker.io/aquasec/trivy:latest", digest: "sha256:aaa"),
+                      ImageModel(fullReference: "docker.io/library/redis:7", digest: "sha256:bbb")],
+            volumes: [VolumeModel(id: ImageScanCommands.cacheVolume), VolumeModel(id: "scratch")],
+            networks: [], includeAllUnusedImages: true,
+            protectedImageReferences: ["docker.io/aquasec/trivy:latest"],
+            protectedVolumeNames: [ImageScanCommands.cacheVolume])
+        XCTAssertEqual(plan.images.map(\.fullReference), ["docker.io/library/redis:7"])
+        XCTAssertEqual(plan.volumes.map(\.name), ["scratch"])
+    }
 }

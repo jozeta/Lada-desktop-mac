@@ -6,6 +6,8 @@ public struct ImagesView: View {
     @State private var inspectedImage: ImageModel?
     @State private var showTagSheetFor: ImageModel?
     @State private var scanTarget: ImageModel?
+    /// Bumped when a preference changes, so the scan action appears as soon as scanning is turned on.
+    @State private var preferenceTick = 0
     @State private var newTagInput = ""
     @State private var imagePendingDeletion: ImageModel?
     @State private var confirmPruneUnused = false
@@ -164,6 +166,7 @@ public struct ImagesView: View {
         .sheet(item: $showTagSheetFor) { image in
             tagImageSheet(for: image)
         }
+        .onReceive(appState.preferences.objectWillChange) { _ in preferenceTick += 1 }
         .sheet(item: $scanTarget) { image in
             ImageScanSheet(appState: appState, image: image) { scanTarget = nil }
         }

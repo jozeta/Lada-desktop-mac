@@ -473,7 +473,13 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
     /// Runs the throwaway scanner container; cancelling the task stops it by name.
     private func runScanner(_ args: [String], containerName: String) async throws -> CommandExecutionResult {
         try await withTaskCancellationHandler {
-            try await runCLI(args, timeoutSeconds: 900)
+            do {
+                return try await runCLI(args, timeoutSeconds: 900)
+            } catch {
+                // A timeout ends the client process, not the container: stop it by name too.
+                if !(error is CancellationError) { try? await stopContainer(id: containerName, timeoutSeconds: 5) }
+                throw error
+            }
         } onCancel: {
             // `--rm` removes the container once it stops.
             Task { try? await self.stopContainer(id: containerName, timeoutSeconds: 5) }

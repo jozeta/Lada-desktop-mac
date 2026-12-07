@@ -20,7 +20,8 @@ public struct ReclaimPlan: Equatable, Sendable {
 
     public static func make(containers: [ContainerModel], images: [ImageModel], volumes: [VolumeModel],
                             networks: [NetworkModel], includeAllUnusedImages: Bool,
-                            protectedImageReferences: [String] = []) -> ReclaimPlan {
+                            protectedImageReferences: [String] = [],
+                            protectedVolumeNames: [String] = []) -> ReclaimPlan {
         // Any container, stopped ones too, keeps its image, volumes and networks: the prunes run
         // images, volumes and networks first and stopped containers last, so this preview is what
         // those prunes will find.
@@ -35,7 +36,7 @@ public struct ReclaimPlan: Equatable, Sendable {
 
         let incomplete = containers.contains { $0.rawInspectJSON == nil && $0.configuration.mounts.isEmpty }
         let mounted = Set(containers.flatMap(\.configuration.mounts).filter { $0.kind == .volume }.map { $0.volumeName ?? $0.source })
-        let freeVolumes = incomplete ? [] : volumes.filter { !mounted.contains($0.name) }
+        let freeVolumes = incomplete ? [] : volumes.filter { !mounted.contains($0.name) && !protectedVolumeNames.contains($0.name) }
 
         let attached = Set(containers.flatMap { c in c.networks.map(\.network) + c.configuration.configuredNetworks })
         let freeNetworks = networks.filter { $0.name != "default" && !$0.isBuiltin && !attached.contains($0.name) }
