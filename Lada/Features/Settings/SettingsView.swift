@@ -142,6 +142,8 @@ public struct SettingsView: View {
     @State private var selectedTab = "runtime"
     @State private var systemLogsText = ""
     @State private var diagnosticSummaryCopied = false
+    @State private var loginItemState: LoginItemState = LoginItem.state
+    @State private var loginItemError: String?
 
     private static let tabs: [(id: String, title: String, icon: String)] = [
         ("general", "General", "gearshape"),
@@ -245,6 +247,42 @@ public struct SettingsView: View {
                     .nordicInfo("Ask before stopping a running container.")
             }
             .nordicFormPanel()
+
+            NordicSectionHeader("Startup", info: "Restart policies (set per container, in its Overview or the create wizard) only work while Låda runs. These keep Låda running and bring containers back after a restart of the Mac.")
+            Form {
+                Toggle("Open Låda at Login", isOn: Binding(
+                    get: { loginItemState.isOn },
+                    set: { enabled in
+                        do {
+                            loginItemState = try LoginItem.set(enabled)
+                            loginItemError = nil
+                        } catch {
+                            loginItemState = LoginItem.state
+                            loginItemError = error.localizedDescription
+                        }
+                    }
+                ))
+                .disabled(loginItemState == .unavailable)
+                .accessibilityIdentifier(AccessibilityID.settingsOpenAtLogin)
+                .nordicInfo("Adds Låda to System Settings › General › Login Items.")
+                if let message = loginItemError ?? loginItemState.message {
+                    HStack(spacing: 8) {
+                        Text(message)
+                            .font(.system(size: 11))
+                            .foregroundStyle(loginItemError == nil ? NordicTheme.secondaryText : NordicTheme.statusRed)
+                        if loginItemState == .requiresApproval {
+                            Button("Open Login Items") { LoginItem.openSystemSettings() }
+                                .controlSize(.small)
+                                .accessibilityIdentifier(AccessibilityID.settingsLoginItemApprove)
+                        }
+                    }
+                }
+                Toggle("Auto-start Containers When Låda Opens", isOn: $prefs.autoStartContainersAtLaunch)
+                    .accessibilityIdentifier(AccessibilityID.settingsAutoStart)
+                    .nordicInfo("Starts stopped containers whose restart policy is Always, or Unless stopped when you didn't stop them in Låda. On failure and No are left alone.")
+            }
+            .nordicFormPanel()
+            .onAppear { loginItemState = LoginItem.state }
         }
     }
 

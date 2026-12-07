@@ -96,6 +96,7 @@ public final class AppState: ObservableObject {
         didSet {
             workspaces.reconcile(with: containers)
             pruneTelemetry()
+            superviseRestarts(previous: oldValue)
         }
     }
     @Published public var selectedContainerID: String?
@@ -139,6 +140,26 @@ public final class AppState: ObservableObject {
     @Published public var registries: [RegistryModel] = []
     @Published public var activityEvents: [ActivityEvent] = []
 
+    // MARK: - Restart supervisor (see AppState+RestartSupervisor)
+
+    /// Per-container restart policies (`restart-policies.json`).
+    public let restartPolicyStore: RestartPolicyStore
+    /// Stops (and kills, restarts) requested in Låda, by container, when requested.
+    var userStopRequests: [String: Date] = [:]
+    /// Låda's automatic restarts per container, for the backoff and crash-loop cap.
+    var restartHistory: [String: [Date]] = [:]
+    /// Restarts waiting out their backoff.
+    var scheduledRestartIDs: Set<String> = []
+    /// Containers Låda just restarted (or tried to): the next refresh treats them as having been
+    /// running, so a container that dies again at once still counts as a crash.
+    var supervisorRestartedIDs: Set<String> = []
+    /// The decisions from the latest refresh (for tests).
+    var lastRestartDecisions: [RestartDecision] = []
+    /// Tests turn this off to check decisions without starting anything.
+    var supervisorStartsRestarts = true
+    /// The CLI version whose `run --help` was last checked for `--restart`, and the answer.
+    var restartFlagProbe: (version: SemanticVersion?, path: String?, advertised: Bool)?
+
     /// Registry passwords saved at login, for "Log In Again".
     private let credentialStore: CredentialStore
     private var pollingTask: Task<Void, Never>?
@@ -152,10 +173,18 @@ public final class AppState: ObservableObject {
         preferences: AppPreferences? = nil,
         injectedService: ContainerRuntimeService? = nil,
         healthService: RuntimeHealthService = RuntimeHealthService(),
-        credentialStore: CredentialStore = KeychainCredentialStore()
+        credentialStore: CredentialStore = KeychainCredentialStore(),
+        restartPolicyStore: RestartPolicyStore? = nil
     ) {
         self.credentialStore = credentialStore
         let resolvedPreferences = preferences ?? AppPreferences()
+        // An injected runtime (tests, previews) gets a throwaway store, never the user's file.
+        let policyStore = restartPolicyStore ?? RestartPolicyStore(
+            fileURL: injectedService == nil
+                ? resolvedPreferences.ladaDataDirectoryURL.appendingPathComponent("restart-policies.json")
+                : FileManager.default.temporaryDirectory.appendingPathComponent("lada-restart-\(UUID().uuidString).json"))
+        self.restartPolicyStore = policyStore
+        self.userStopRequests = Dictionary(uniqueKeysWithValues: policyStore.userStopped.map { ($0, Date.distantPast) })
         self.preferences = resolvedPreferences
         self.currentInjectedService = injectedService
         self.healthService = healthService
@@ -188,6 +217,7 @@ public final class AppState: ObservableObject {
 
     public func performInitialBootstrap() async {
         await refreshAll(isUserInitiated: false)
+        await autoStartContainersAtLaunch()
         if !preferences.hasCompletedFirstLaunchSetup || !installation.isInstalled || !hostEnvironment.isAppleSilicon || !hostEnvironment.isSupportedMacOS {
             if !preferences.hasCompletedFirstLaunchSetup {
                 showSetupWizard = true
@@ -218,7 +248,14 @@ public final class AppState: ObservableObject {
                 let fastInterval = Self.pollIntervalSeconds
                 try? await Task.sleep(for: .seconds(fastInterval))
                 guard !Task.isCancelled, let self else { break }
-                guard NSApplication.shared.isActive, !self.isRefreshing else { continue }
+                // In the background, keep the cheap container poll going only while the restart
+                // supervisor has containers to watch.
+                let isActive = NSApplication.shared.isActive
+                guard isActive || !self.restartPolicyStore.supervisedPolicies.isEmpty, !self.isRefreshing else { continue }
+                guard isActive else {
+                    await self.refreshFastWorkloadState()
+                    continue
+                }
                 self.adaptivePollTickCount += 1
                 let fullRefreshCadenceTicks = max(2, (self.preferences.autoRefreshIntervalSeconds * 2) / fastInterval)
                 if self.adaptivePollTickCount % fullRefreshCadenceTicks == 0 {
@@ -293,6 +330,7 @@ public final class AppState: ObservableObject {
         case .start(let id): Task { await startContainerWithVerification(id: id) }
         case .stop(let id): Task { await stopContainers(ids: [id]) }
         case .restart(let id):
+            noteStopRequested(ids: [id])
             Task {
                 await performOperation(category: "Containers", title: "Restart Container \(id)",
                                        redactedCommand: "container restart \(id)") {
@@ -449,7 +487,8 @@ public final class AppState: ObservableObject {
         }
 
         let active = runtimeService
-        assignIfChanged(\.capabilities, active.getCapabilities(installation: self.installation, host: detectedHost))
+        assignIfChanged(\.capabilities, active.getCapabilities(installation: self.installation, host: detectedHost)
+            .withRestartFlag(advertised: await restartFlagAdvertised(by: active)))
 
         let status = (try? await active.getSystemStatus()) ?? RuntimeSystemStatus(
             state: self.installation.isInstalled ? .stopped : .missingCLI
@@ -1256,6 +1295,11 @@ public final class AppState: ObservableObject {
             return "Container '\(id)' \(reqToRun.startImmediately ? "started" : "created") from \(reqToRun.imageReference)."
         }
 
+        if let cid = createdContainerID {
+            restartPolicyStore.setPolicy(reqToRun.restartPolicy, for: cid,
+                                         handledByRuntime: reqToRun.passRestartFlag)
+        }
+
         if reqToRun.startImmediately, let cid = createdContainerID, activeError == nil {
             await verifyContainerRunningOrDiagnoseExit(id: cid)
         }
@@ -1264,6 +1308,7 @@ public final class AppState: ObservableObject {
     }
 
     public func startContainerWithVerification(id: String) async {
+        noteStartRequested(id: id)
         activeError = nil
         startingContainerIDs.insert(id)
         statusFeedbackMessage = "Starting container '\(id)'…"
@@ -1314,6 +1359,7 @@ public final class AppState: ObservableObject {
     }
 
     public func stopContainers(ids: [String]) async {
+        noteStopRequested(ids: ids)
         await bulkOperation(category: "Containers", verb: "Stopped", title: "Stop", noun: "container", items: ids,
                             command: { "container stop \($0)" }) { id in
             try await self.runtimeService.stopContainer(id: id, timeoutSeconds: 5)
@@ -1322,6 +1368,7 @@ public final class AppState: ObservableObject {
 
     /// Sends a signal to each container (`container kill --signal`), one Activity entry for the batch.
     public func killContainers(ids: [String], signal: String) async {
+        noteStopRequested(ids: ids)
         await bulkOperation(category: "Containers", verb: "Sent \(signal) to", title: "Send \(signal) to", noun: "container", items: ids,
                             command: { "container kill --signal \(signal) \($0)" }) { id in
             try await self.runtimeService.killContainer(id: id, signal: signal)
@@ -1392,9 +1439,11 @@ public final class AppState: ObservableObject {
     /// Deletes containers; running ones are force-deleted (the confirmation says so).
     public func deleteContainers(ids: [String]) async {
         let running = Set(containers.filter { $0.state == .running }.map(\.id))
+        noteStopRequested(ids: ids.filter(running.contains))
         await bulkOperation(category: "Containers", verb: "Deleted", title: "Delete", noun: "container", items: ids,
                             command: { "container delete \(running.contains($0) ? "--force " : "")\($0)" }) { id in
             try await self.runtimeService.deleteContainer(id: id, force: running.contains(id))
+            self.noteContainersDeleted(ids: [id])
         }
         if let selected = selectedContainerID, ids.contains(selected) { selectedContainerID = nil }
     }

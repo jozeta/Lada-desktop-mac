@@ -6,6 +6,23 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-07
+
+- Restart policies (No, On failure, Always, Unless stopped), set in the create wizard or a
+  container's Overview and kept in `restart-policies.json` in Application Support. `container`
+  1.6.1 has no `--restart` flag, so Låda restarts a container itself when it goes from running to
+  stopped without a stop from Låda, after 2, 4, 8, 16, 32, then 60 seconds. After 5 restarts in
+  10 minutes it stops trying and says so in Activity. Stops, kills, restarts and deletes made in
+  Låda (one container, several, a stack, the menu bar, the palette) are never undone. The runtime
+  reports no exit code, so On failure works like Always, and the picker says so. While a container
+  has a policy, Låda keeps checking containers when it is in the background
+- When `container run --help` lists `--restart` (checked once per CLI version), the create wizard
+  passes the policy as `--restart <policy>` and Låda leaves that container to the runtime;
+  without it, `--restart` stays blocked
+- Settings → General → Startup: Open Låda at Login (`SMAppService`; shows "Approve in System
+  Settings › Login Items" with a button when macOS waits for approval) and Auto-start Containers
+  When Låda Opens (Always, and Unless stopped unless you stopped it in Låda)
+
 ## [1.12.0] - 2026-12-07
 
 - Reclaim Space wizard (Overview's disk card and Settings → Advanced): lists the stopped

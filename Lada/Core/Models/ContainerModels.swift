@@ -591,8 +591,11 @@ public struct ContainerCreateRequest: Codable, Sendable, Equatable {
     public var labels: [KeyValueEntry]
     public var ulimits: [String]
     public var scheme: String
-    /// Unsupported fields explicitly tracked so we never silently ignore them
-    public var requestedUnsupportedRestartPolicy: String?
+    /// The restart policy chosen in the create wizard. Låda supervises it (`RestartSupervisor`)
+    /// unless `passRestartFlag` hands it to the runtime as `--restart`.
+    public var restartPolicy: RestartPolicy
+    /// Pass `--restart` (only when the runtime's `container run --help` lists it).
+    public var passRestartFlag: Bool
     /// Optional Dockerfile / Containerfile source for drag-and-drop or editor deployment
     public var dockerfileContent: String?
     public var dockerfileSourcePath: String?
@@ -658,7 +661,8 @@ public struct ContainerCreateRequest: Codable, Sendable, Equatable {
         labels: [KeyValueEntry] = [],
         ulimits: [String] = [],
         scheme: String = "https",
-        requestedUnsupportedRestartPolicy: String? = nil,
+        restartPolicy: RestartPolicy = .no,
+        passRestartFlag: Bool = false,
         dockerfileContent: String? = nil,
         dockerfileSourcePath: String? = nil,
         dockerfileContextDirectory: String? = nil,
@@ -712,7 +716,8 @@ public struct ContainerCreateRequest: Codable, Sendable, Equatable {
         self.labels = labels
         self.ulimits = ulimits
         self.scheme = scheme
-        self.requestedUnsupportedRestartPolicy = requestedUnsupportedRestartPolicy
+        self.restartPolicy = restartPolicy
+        self.passRestartFlag = passRestartFlag
         self.dockerfileContent = dockerfileContent
         self.dockerfileSourcePath = dockerfileSourcePath
         self.dockerfileContextDirectory = dockerfileContextDirectory
@@ -822,6 +827,9 @@ public struct ContainerCreateRequest: Codable, Sendable, Equatable {
         }
         if removeWhenStopped {
             args.append("--rm")
+        }
+        if passRestartFlag && restartPolicy != .no {
+            args.append(contentsOf: ["--restart", restartPolicy.cliValue])
         }
         let isShellBaseImage = Self.isShellBaseImage(imageReference)
             && commandArguments.isEmpty && entrypointOverride.trimmingCharacters(in: .whitespaces).isEmpty

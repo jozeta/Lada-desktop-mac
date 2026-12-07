@@ -8,14 +8,14 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.12.0** · [Changelog](CHANGELOG.md)
+**Version: 1.13.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.12.0
+## What's new in 1.13.0
 
-- **Reclaim Space** (Overview's disk card, Settings → Advanced): shows the stopped containers, unused images, volumes no container mounts and networks no container uses (never `default`), lets you pick the kinds, runs the prunes and shows `container system df` before and after. The list is worked out on your Mac because the runtime has no dry run.
-- **Command palette (⌘K):** pages, resources and actions in one box. Skipped letters still match ("stp ng" finds "Stop nginx-ingress"), the selected container's actions come first, and an empty box lists your recent actions.
+- **Restart policies:** No, On failure, Always or Unless stopped per container (create wizard, or the container's Overview). Apple's `container` 1.6.1 has no `--restart`, so Låda restarts a container that stops on its own, waiting 2, 4, 8, 16, 32, then 60 s, and gives up after 5 restarts in 10 minutes (noted in Activity). Stops you make in Låda are never undone. The runtime reports no exit code, so On failure works like Always. When a newer runtime lists `--restart` in `container run --help`, the wizard passes the flag and the runtime takes over.
+- **Startup** (Settings → General): **Open Låda at Login**, and **Auto-start Containers When Låda Opens** for containers with Always (or Unless stopped, if you didn't stop them).
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).
 
@@ -56,6 +56,7 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 - **8-Tab Inspector**: **Overview**, **Logs**, **Terminal**, **Files**, **Config**, **Network**, **Storage** and **Env**. Each container keeps its own tab, terminal session, folder and logs when you switch containers or sections.
 - **Per-Container Disk Donut**: How much space the container's root filesystem image really uses on this Mac, and how much it can still grow (the smaller of the image's size and the Mac's free space). It is measured from the sparse `rootfs.ext4`, so it works for stopped containers too.
 - **Live Port Health Probes**: Published ports are probed in the background and badged **HTTP Ready**, **TCP Ready** or **Unreachable**, with an Open button for HTTP.
+- **Restart Policies**: **No**, **On failure**, **Always** or **Unless stopped**, chosen in the create wizard or the container's Overview (stored in `~/Library/Application Support/com.lada.desktop/restart-policies.json`). Låda restarts the container while Låda is running when it stops without a stop from Låda: after 2, 4, 8, 16, 32, then 60 seconds, and at most 5 times in 10 minutes before it gives up and says so in Activity. Stops, kills, restarts and deletes made in Låda are never undone. On failure works like Always because the runtime reports no exit code. If your `container` lists `--restart` in `container run --help`, new containers get `--restart <policy>` and the runtime restarts them instead. Settings → General → Startup has **Open Låda at Login** (off by default; if macOS asks, approve it in System Settings › Login Items) and **Auto-start Containers When Låda Opens** (off by default).
 - **Crash Diagnostics**: When a container exits right after starting, Låda shows its output (`container logs`) and the VM boot log (`container logs --boot`).
 - **Terminal.app Launch**: Open a running container's shell in macOS Terminal (`container exec -it <id> <shell>`).
 
@@ -141,7 +142,7 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 | **Kubernetes Clusters** | `container cluster create \| list \| delete \| load-image \| write-config` (experimental, 1.6.1) | **Not yet supported** |
 | **Commit** | `container commit <id> <reference>` (1.6.0+) | **Supported** — "Save as Image…" on the container menu and inspector, gated on runtime 1.6.0+ |
 | **Runtime 1.7.1** | Tested on 1.6.1; 1.7.1 changes (from its release notes): `container stats` JSON gains `cpuUtilization`, default DNS settings in `config.toml`, Kubernetes `cluster` CLI changes, container data excluded from Time Machine. Outbound TCP on `--internal` networks still works up to 1.7.1 (apple/container #2062) | **Partly supported** — Låda uses `cpuUtilization` when present and falls back to CPU time deltas; the other changes are not used yet |
-| **Restart Policies** | `--restart` | **Unsupported by Upstream** — Explicitly flagged in UI and blocked by `ValidationUtils` so policies are never silently ignored |
+| **Restart Policies** | `--restart` (not in 1.6.1; apple/container#286) | **Supervised by Låda** — Låda restarts containers itself (backoff 2–60 s, gives up after 5 restarts in 10 minutes). `--restart` is passed only when `container run --help` lists it, and blocked by `ValidationUtils` otherwise |
 
 ---
 

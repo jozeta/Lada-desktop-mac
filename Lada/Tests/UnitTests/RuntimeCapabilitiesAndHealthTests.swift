@@ -27,9 +27,9 @@ final class RuntimeCapabilitiesAndHealthTests: XCTestCase {
         XCTAssertEqual(caps.nestedVirtualization, .supported)
         XCTAssertEqual(caps.networkManagement, .supported)
         XCTAssertEqual(caps.containerMachines, .supported)
-        // Restart policies are explicitly unsupported by upstream apple/container 1.5.0
+        // Upstream has no `--restart` yet (apple/container#286); Låda supervises instead.
         if case .unsupported(let reason) = caps.containerRestartPolicies {
-            XCTAssertTrue(reason.contains("does not implement"))
+            XCTAssertTrue(reason.contains("no `--restart` flag"))
         } else {
             XCTFail("Expected containerRestartPolicies to be unsupported")
         }

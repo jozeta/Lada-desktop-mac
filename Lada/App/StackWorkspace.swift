@@ -205,6 +205,7 @@ public final class StackWorkspace: ObservableObject {
         for svc in parsed.topologicalServices.reversed()
         where appState.containers.first(where: { $0.id == svc.containerName })?.state == .running {
             consoleLines.append("==> Stopping '\(svc.containerName)'…")
+            appState.noteStopRequested(ids: [svc.containerName])
             try? await appState.runtimeService.stopContainer(id: svc.containerName, timeoutSeconds: 5)
         }
         await appState.refreshAll(isUserInitiated: false)
@@ -220,7 +221,10 @@ public final class StackWorkspace: ObservableObject {
         for svc in parsed.topologicalServices.reversed()
         where appState.containers.contains(where: { $0.id == svc.containerName }) {
             consoleLines.append("==> Deleting '\(svc.containerName)'…")
-            try? await appState.runtimeService.deleteContainer(id: svc.containerName, force: true)
+            appState.noteStopRequested(ids: [svc.containerName])
+            if (try? await appState.runtimeService.deleteContainer(id: svc.containerName, force: true)) != nil {
+                appState.noteContainersDeleted(ids: [svc.containerName])
+            }
         }
         await appState.refreshAll(isUserInitiated: false)
         consoleLines.append("==> Stack containers deleted.")

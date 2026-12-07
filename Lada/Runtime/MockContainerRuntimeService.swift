@@ -23,6 +23,8 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
     /// Operations that fail on their own, by recorded name (e.g. `startContainer:web`), for tests
     /// of partial failures.
     public var failingOperations: Set<String> = []
+    /// Whether the simulated `container run --help` lists `--restart` (1.6.1 doesn't).
+    public var simulatedRunHelpAdvertisesRestart = false
 
     public init(
         isInstalled: Bool = true,
@@ -391,6 +393,13 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
         return lock.withLock { simulatedDNSDomains }
     }
 
+    public func detectRestartFlagSupport() async -> Bool {
+        lock.withLock {
+            recordedOperations.append("detectRestartFlagSupport")
+            return simulatedRunHelpAdvertisesRestart
+        }
+    }
+
     /// The sandbox stand-in for `sudo container system dns create|delete`, which the live app runs
     /// in Terminal.app (see `PrivilegedCommandScript`).
     public func simulateDNSDomainChange(create: Bool, name: String) throws {
@@ -476,7 +485,8 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
     }
 
     public func createOrRunContainer(request: ContainerCreateRequest) async throws -> String {
-        let issues = ValidationUtils.validateContainerCreateRequest(request)
+        let issues = ValidationUtils.validateContainerCreateRequest(
+            request, runtimeSupportsRestartFlag: lock.withLock { simulatedRunHelpAdvertisesRestart })
         if let first = issues.first {
             throw LadaError(category: .invalidConfiguration, explanation: first, suggestedRemediation: "Fix configuration errors.", isRetryable: false)
         }

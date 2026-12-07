@@ -11,7 +11,6 @@ public struct CreateContainerWizardView: View {
     @State private var dnsAliasesText: String = ""
     @State private var capAddText: String = ""
     @State private var capDropText: String = ""
-    @State private var restartPolicyChoice: String = "none"
     @State private var selectedTab: WizardSection = .basic
     @State private var isSimpleMode: Bool = true
     @State private var isSubmitting = false
@@ -614,16 +613,19 @@ public struct CreateContainerWizardView: View {
                     Text("Restart Policy:")
                         .font(.system(size: 12, weight: .medium))
                     VStack(alignment: .leading, spacing: 4) {
-                        Picker("", selection: $restartPolicyChoice) {
-                            Text("None (Manual — Supported)").tag("none")
-                            Text("always (Unsupported by Apple container)").tag("always")
-                            Text("unless-stopped (Unsupported by Apple container)").tag("unless-stopped")
+                        Picker("", selection: $request.restartPolicy) {
+                            ForEach(RestartPolicy.allCases) { policy in
+                                Text(policy.displayName).tag(policy)
+                            }
                         }
                         .labelsHidden()
-                        if restartPolicyChoice != "none" {
-                            Text("Apple's `container` runtime does not support automatic `--restart` flags. Selecting an unsupported policy will block creation until changed back to None.")
+                        .accessibilityIdentifier(AccessibilityID.wizardRestartPolicy)
+                        if let note = RestartPolicyNote.text(for: request.restartPolicy,
+                                                             runtimeHandlesFlag: appState.capabilities.containerRestartPolicies.isEnabledByDefault) {
+                            Text(note)
                                 .font(.system(size: 11))
-                                .foregroundStyle(NordicTheme.statusRed)
+                                .foregroundStyle(NordicTheme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -1070,7 +1072,8 @@ public struct CreateContainerWizardView: View {
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        copy.requestedUnsupportedRestartPolicy = restartPolicyChoice == "none" ? nil : restartPolicyChoice
+        // Hand the policy to the runtime only when its `run --help` lists `--restart`.
+        copy.passRestartFlag = copy.restartPolicy != .no && appState.capabilities.containerRestartPolicies.isEnabledByDefault
         return copy
     }
 
@@ -1117,7 +1120,8 @@ public struct CreateContainerWizardView: View {
 
     private func submitCreateContainer() {
         let finalReq = synchronizedRequest()
-        let issues = ValidationUtils.validateContainerCreateRequest(finalReq)
+        let issues = ValidationUtils.validateContainerCreateRequest(
+            finalReq, runtimeSupportsRestartFlag: appState.capabilities.containerRestartPolicies.isEnabledByDefault)
         validationErrors = issues
         guard issues.isEmpty else { return }
 

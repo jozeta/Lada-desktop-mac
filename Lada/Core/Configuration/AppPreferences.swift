@@ -130,6 +130,8 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("lada.enableExperimentalPathMasking") public var enableExperimentalPathMasking: Bool = false
     @AppStorage("lada.enableDeveloperLogging") public var enableDeveloperLogging: Bool = false
     @AppStorage("lada.useSimulationWhenCLIMissing") public var useSimulationWhenCLIMissing: Bool = false
+    /// Start containers whose restart policy is Always (or Unless stopped) when Låda launches.
+    @AppStorage("lada.autoStartContainersAtLaunch") public var autoStartContainersAtLaunch: Bool = false
 
     public init() {}
 

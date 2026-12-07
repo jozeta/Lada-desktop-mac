@@ -27,7 +27,8 @@ final class ValidationAndRedactionTests: XCTestCase {
         req.environmentVariables = [
             KeyValueEntry(key: "123_INVALID_KEY", value: "val")
         ]
-        req.requestedUnsupportedRestartPolicy = "always"
+        req.restartPolicy = .always
+        req.passRestartFlag = true
 
         let errors = ValidationUtils.validateContainerCreateRequest(req)
         XCTAssertTrue(errors.contains(where: { $0.contains("Duplicate published host port mapping") }))

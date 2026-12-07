@@ -86,6 +86,7 @@ public struct ContainersView: View {
             ActionSlot {
                 actionButton("stop.fill", tint: NordicTheme.primaryText, enabled: isRunning,
                              help: isRunning ? "Stop Container" : "Not running") {
+                    appState.noteStopRequested(ids: [container.id])
                     Task {
                         await appState.performOperation(
                             category: "Containers",
@@ -613,6 +614,7 @@ public struct ContainersView: View {
                         redactedCommand: "container delete \(target.state == .running ? "--force " : "")\(target.id)"
                     ) {
                         try await appState.runtimeService.deleteContainer(id: target.id, force: target.state == .running)
+                        await MainActor.run { appState.noteContainersDeleted(ids: [target.id]) }
                         return "Deleted container '\(target.id)'."
                     }
                 }

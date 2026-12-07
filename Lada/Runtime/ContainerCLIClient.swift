@@ -7,6 +7,7 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
     private let credentialStore: CredentialStore
     private let lock = NSLock()
     private var cachedExecutablePath: String?
+    private var restartFlagAdvertised = false
 
     public init(
         discoveryService: RuntimeDiscoveryService = RuntimeDiscoveryService(),
@@ -167,6 +168,13 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
         return arr
     }
 
+    public func detectRestartFlagSupport() async -> Bool {
+        let help = (try? await runCLI(["run", "--help"], timeoutSeconds: 10)).map { $0.stdout + "\n" + $0.stderr } ?? ""
+        let advertised = RuntimeCapabilities.runHelpAdvertisesRestart(help)
+        lock.withLock { restartFlagAdvertised = advertised }
+        return advertised
+    }
+
     // MARK: - Containers
 
     public func listContainers(includeStopped: Bool = true) async throws -> [ContainerModel] {
@@ -202,7 +210,8 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
     }
 
     public func createOrRunContainer(request: ContainerCreateRequest) async throws -> String {
-        let validationErrors = ValidationUtils.validateContainerCreateRequest(request)
+        let validationErrors = ValidationUtils.validateContainerCreateRequest(
+            request, runtimeSupportsRestartFlag: lock.withLock { restartFlagAdvertised })
         if let firstIssue = validationErrors.first {
             throw LadaError(
                 category: .invalidConfiguration,

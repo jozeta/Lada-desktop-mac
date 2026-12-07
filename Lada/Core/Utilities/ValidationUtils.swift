@@ -168,7 +168,8 @@ public enum ValidationUtils {
         return spec.trimmingCharacters(in: .whitespaces).range(of: pattern, options: .regularExpression) != nil
     }
 
-    public static func validateContainerCreateRequest(_ req: ContainerCreateRequest) -> [String] {
+    /// `runtimeSupportsRestartFlag`: the runtime's `container run --help` lists `--restart`.
+    public static func validateContainerCreateRequest(_ req: ContainerCreateRequest, runtimeSupportsRestartFlag: Bool = false) -> [String] {
         var issues: [String] = []
         if req.imageReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             issues.append("Image reference is required (for example, `alpine:latest` or `nginx:latest`).")
@@ -177,8 +178,8 @@ public enum ValidationUtils {
         if !trimmedName.isEmpty && !isValidContainerName(trimmedName) {
             issues.append("Container name '\(trimmedName)' must start with an alphanumeric character, contain only letters, digits, '.', '_', or '-', and be at most 63 characters.")
         }
-        if let unsupportedRestart = req.requestedUnsupportedRestartPolicy, !unsupportedRestart.isEmpty, unsupportedRestart != "none" {
-            issues.append("Restart policy '\(unsupportedRestart)' is not supported by Apple's `container` runtime. Please set restart behavior to 'None (Manual)' before creating the container.")
+        if req.passRestartFlag, req.restartPolicy != .no, !runtimeSupportsRestartFlag {
+            issues.append("Restart policy '\(req.restartPolicy.cliValue)' can't be passed as `--restart`: it is not supported by Apple's `container` runtime. Låda can restart the container itself instead.")
         }
         if req.cpus < 1 || req.cpus > 128 {
             issues.append("CPU allocation must be between 1 and 128 cores.")

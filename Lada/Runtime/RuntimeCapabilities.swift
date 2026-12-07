@@ -28,7 +28,7 @@ public struct RuntimeCapabilities: Sendable, Codable, Equatable {
     public let containerStats: FeatureSupportState
     public let containerExportAndCopy: FeatureSupportState
     public let containerCommit: FeatureSupportState
-    public let containerRestartPolicies: FeatureSupportState
+    public private(set) var containerRestartPolicies: FeatureSupportState
     public let containerPathMasking: FeatureSupportState
     public let nestedVirtualization: FeatureSupportState
     public let imageManagement: FeatureSupportState
@@ -82,7 +82,7 @@ public struct RuntimeCapabilities: Sendable, Codable, Equatable {
             ? .supported
             : .unsupported(reason: "Saving a container as an image (`container commit`) requires runtime 1.6.0 or newer.")
         self.containerRestartPolicies = .unsupported(
-            reason: "Apple's `container` runtime does not implement automatic `--restart` policies; containers are started and stopped explicitly or via launchd."
+            reason: Self.restartUnsupportedReason
         )
         self.containerPathMasking = .experimental(
             reason: "`--masked-path` and `--read-only-path` are marked experimental in `container` 1.5.0."
@@ -107,5 +107,24 @@ public struct RuntimeCapabilities: Sendable, Codable, Equatable {
         self.kubernetesClusters = .experimental(
             reason: "`container k8s` is an upstream experimental plugin."
         )
+    }
+
+    static let restartUnsupportedReason = "This `container` runtime has no `--restart` flag (`container run --help`), so Låda restarts containers itself while it runs."
+
+    /// Whether `container run --help` lists a `--restart` option (upstream apple/container#286).
+    public static func runHelpAdvertisesRestart(_ helpText: String) -> Bool {
+        helpText.components(separatedBy: .newlines).contains { line in
+            line.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).contains("--restart")
+        }
+    }
+
+    /// The same capabilities, with restart policies marked supported when the runtime's help lists
+    /// `--restart`.
+    public func withRestartFlag(advertised: Bool) -> RuntimeCapabilities {
+        guard advertised, case .unsupported(let reason) = containerRestartPolicies,
+              reason == Self.restartUnsupportedReason else { return self }
+        var copy = self
+        copy.containerRestartPolicies = .supported
+        return copy
     }
 }

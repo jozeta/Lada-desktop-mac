@@ -14,6 +14,8 @@ public protocol ContainerRuntimeService: Sendable {
     func installRecommendedKernel() async throws
     func fetchSystemLogs(lastPeriod: String) async throws -> String
     func listDNSDomains() async throws -> [String]
+    /// Whether `container run --help` lists `--restart` (no error: a failed probe means no).
+    func detectRestartFlagSupport() async -> Bool
 
     // Containers
     func listContainers(includeStopped: Bool) async throws -> [ContainerModel]

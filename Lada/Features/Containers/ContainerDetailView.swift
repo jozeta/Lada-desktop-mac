@@ -49,6 +49,7 @@ public struct ContainerDetailView: View {
             ) {
                 if container.state == .running {
                     Button {
+                        appState.noteStopRequested(ids: [container.id])
                         Task {
                             await appState.performOperation(
                                 category: "Containers",
@@ -65,6 +66,7 @@ public struct ContainerDetailView: View {
                     .controlSize(.small)
 
                     Button {
+                        appState.noteStopRequested(ids: [container.id])
                         Task {
                             await appState.performOperation(
                                 category: "Containers",
@@ -219,6 +221,7 @@ public struct ContainerDetailView: View {
                     ) {
                         try await appState.runtimeService.deleteContainer(id: container.id, force: container.state == .running)
                         await MainActor.run {
+                            appState.noteContainersDeleted(ids: [container.id])
                             if appState.selectedContainerID == container.id {
                                 appState.selectedContainerID = nil
                             }
@@ -293,6 +296,39 @@ public struct ContainerDetailView: View {
         .accessibilityIdentifier(AccessibilityID.containerDiskDonut)
     }
 
+    /// The restart policy: Låda's own (editable), or the runtime's `--restart` (read-only).
+    @ViewBuilder
+    private var restartPolicyControl: some View {
+        let entry = appState.restartPolicyStore.entries[container.id]
+        if let entry, entry.handledByRuntime {
+            Text("\(entry.policy.displayName) (runtime `--restart \(entry.policy.cliValue)`)")
+                .font(NordicTheme.monoFontRegular)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("", selection: Binding(
+                    get: { entry?.policy ?? .no },
+                    set: { policy in
+                        appState.setRestartPolicy(policy, for: container.id)
+                        appState.objectWillChange.send()
+                    }
+                )) {
+                    ForEach(RestartPolicy.allCases) { policy in
+                        Text(policy.displayName).tag(policy)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityIdentifier(AccessibilityID.containerRestartPolicy)
+                if let note = RestartPolicyNote.text(for: entry?.policy ?? .no, runtimeHandlesFlag: false) {
+                    Text(note)
+                        .font(.system(size: 11))
+                        .foregroundStyle(NordicTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var overviewTab: some View {
         let samples = appState.containerTelemetryHistory[container.id] ?? []
@@ -316,6 +352,12 @@ public struct ContainerDetailView: View {
                     GridRow {
                         Text("State").foregroundStyle(NordicTheme.secondaryText)
                         Text(container.rawState).font(NordicTheme.monoFontRegular)
+                    }
+                    if !container.isRuntimeManaged {
+                        GridRow(alignment: .firstTextBaseline) {
+                            Text("Restart").foregroundStyle(NordicTheme.secondaryText)
+                            restartPolicyControl
+                        }
                     }
                     GridRow {
                         Text("Created").foregroundStyle(NordicTheme.secondaryText)

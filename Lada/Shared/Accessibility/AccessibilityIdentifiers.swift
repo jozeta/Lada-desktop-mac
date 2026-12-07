@@ -83,4 +83,9 @@ public enum AccessibilityID {
     public static let paletteField = "lada.palette.field"
     public static let paletteList = "lada.palette.list"
     public static func errorFix(_ fix: FixAction) -> String { "lada.error.fix.\(fix.identifierSuffix)" }
+    public static let wizardRestartPolicy = "lada.wizard.restartPolicy"
+    public static let containerRestartPolicy = "lada.containers.detail.restartPolicy"
+    public static let settingsOpenAtLogin = "lada.settings.openAtLogin"
+    public static let settingsLoginItemApprove = "lada.settings.openAtLogin.approve"
+    public static let settingsAutoStart = "lada.settings.autoStart"
 }
