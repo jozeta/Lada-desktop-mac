@@ -6,6 +6,25 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.15.1] - 2026-12-07
+
+### Fixed
+
+- Compose health checks can no longer hang or crash a stack start: `interval` and `timeout` of 0,
+  negative or longer than 24 hours (and `retries` outside 1–100) fall back to Compose's defaults
+  (30s, 30s, 3) with a warning in the stack preview. Probes are at least a second apart, and one
+  service's wait is capped at 30 minutes
+- A stack start can be cancelled (Cancel next to Starting…); services already started keep running
+- Env files, build contexts and Dockerfiles outside the compose file's folder (absolute, `~` or
+  `../` paths, or links that lead out) are listed in the stack preview and the stack log, and Start
+  asks before it reads or builds them
+- Env files must be regular files of at most 1 MB, so a device such as `/dev/zero` can't stall Låda
+- Editing a service in the stack builder keeps the keys Låda doesn't apply (`restart`, `secrets`,
+  `deploy`, `build: target`, `depends_on` `restart: true`, a disabled healthcheck, service
+  `networks` settings and others) as they were written, instead of deleting them
+- Deleting a stack also deletes its `<project>_default` network when Låda created it and no
+  container uses it any more
+
 ## [1.15.0] - 2026-12-07
 
 ### Added

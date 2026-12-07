@@ -37,6 +37,10 @@ public struct ComposeServiceSpec: Identifiable, Codable, Sendable, Equatable {
     public var dockerfile: String?
     /// `build: args:`.
     public var buildArgs: [KeyValueEntry] = []
+    /// Lines of the file Låda doesn't model, kept as written so editing the service in the form
+    /// doesn't delete them. Keyed by where they go back: `""` (service level), `build`,
+    /// `healthcheck`, `depends_on.<service>`, and `networks` (the whole block).
+    public var unmodelledLines: [String: [String]] = [:]
 
     /// The condition `depends_on` sets for `dependency` (`service_started` unless the long form says otherwise).
     public func condition(for dependency: String) -> ComposeDependsCondition {
@@ -1089,6 +1093,8 @@ public enum ComposeParser {
             case healthcheck
             case labels
             case build
+            /// An unmodelled service key: its nested lines are kept as written.
+            case preserve
         }
 
         /// `healthcheck:` as read, turned into a `ComposeHealthcheck` when the service ends.
@@ -1110,6 +1116,8 @@ public enum ComposeParser {
         var inNetworkAliases = false
         var health = HealthDraft()
         var healthKey = ""
+        /// The whole `healthcheck:` block as written, kept when it turns into no check (disabled).
+        var healthRaw: [String] = []
         var buildKey = ""
         var lastDependency: String?
         /// Indent of the names under top-level `networks:` / `volumes:` (the first entry's).
@@ -1144,7 +1152,12 @@ public enum ComposeParser {
         func flushCurrentService() {
             guard var svc = currentService else { return }
             svc.healthcheck = finishHealthcheck(health)
+            if svc.healthcheck == nil && !healthRaw.isEmpty {
+                svc.unmodelledLines["", default: []] += healthRaw
+                svc.unmodelledLines["healthcheck"] = nil
+            }
             health = HealthDraft()
+            healthRaw = []
             let builds = !(svc.buildContext ?? "").isEmpty
             if svc.imageReference.isEmpty {
                 if builds {
@@ -1173,6 +1186,24 @@ public enum ComposeParser {
             currentService = nil
         }
 
+        func keep(_ line: String, under section: String) {
+            currentService?.unmodelledLines[section, default: []].append(line)
+        }
+
+        func noteUnsupported(_ suffix: String) {
+            guard let name = currentService?.serviceName else { return }
+            let path = "services.\(name).\(suffix)"
+            if !unsupportedKeys.contains(path) { unsupportedKeys.append(path) }
+        }
+
+        /// A health timing from the file, or nil (Compose's default) with a warning when it isn't usable.
+        func healthDuration(_ key: String, _ raw: String, allowZero: Bool, defaultText: String) -> Double? {
+            if let value = ComposeDuration.seconds(raw), value > 0 || (allowZero && value == 0) { return value }
+            let range = allowZero ? "0s to 24h" : "1s to 24h"
+            warnings.append("Service '\(currentService?.serviceName ?? "")': healthcheck \(key) '\(raw)' isn't usable (use \(range)); using \(defaultText).")
+            return nil
+        }
+
         /// `key: value` or `key=value` (list item already stripped of `-`).
         func keyValue(_ item: String, separator: Character) -> KeyValueEntry? {
             guard let sep = item.firstIndex(of: separator) else { return nil }
@@ -1195,6 +1226,8 @@ public enum ComposeParser {
             }
 
             let indent = commentStripped.prefix(while: { $0 == " " || $0 == "\t" }).count
+            /// The line as written (comments included), for keys kept verbatim.
+            let verbatim = String(rawLine.reversed().drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" }).reversed())
 
             // Top-level keys (indent == 0)
             if indent == 0 {
@@ -1312,6 +1345,7 @@ public enum ComposeParser {
                             }
                         case "healthcheck":
                             healthKey = ""
+                            healthRaw = [verbatim]
                             subSection = .healthcheck
                         case "labels":
                             subSection = .labels
@@ -1337,19 +1371,24 @@ public enum ComposeParser {
                             lastDependency = nil
                             subSection = .dependsOn
                         case "networks":
+                            // Only aliases are applied; the block is kept as written.
+                            currentService?.unmodelledLines["networks"] = [verbatim]
                             subSection = .networks
                         default:
-                            if !key.hasPrefix("x-"), let name = currentService?.serviceName {
-                                let path = "services.\(name).\(key)"
-                                if !unsupportedKeys.contains(path) { unsupportedKeys.append(path) }
-                            }
+                            if !key.hasPrefix("x-") { noteUnsupported(key) }
+                            keep(verbatim, under: "")
+                            subSection = .preserve
                         }
                     }
                     continue
                 }
 
                 // Subsection items (indent >= 4)
+                if subSection == .networks { keep(verbatim, under: "networks") }
+                if subSection == .healthcheck { healthRaw.append(verbatim) }
                 switch subSection {
+                case .preserve:
+                    keep(verbatim, under: "")
                 case .command:
                     if trimmed.hasPrefix("-") {
                         commandItems.append(unquote(trimmed.dropFirst()))
@@ -1375,9 +1414,12 @@ public enum ComposeParser {
                         currentService?.envFiles[last].path = unquote(trimmed.dropFirst("path:".count))
                     }
                 case .healthcheck:
-                    if trimmed.hasPrefix("-") {
-                        if healthKey == "test" {
+                    let modelledHealthKeys: Set<String> = ["test", "interval", "timeout", "retries", "start_period", "disable"]
+                    if trimmed.hasPrefix("-") || indent > 6 {
+                        if healthKey == "test" && trimmed.hasPrefix("-") {
                             health.testList = (health.testList ?? []) + [unquote(trimmed.dropFirst())]
+                        } else if !modelledHealthKeys.contains(healthKey) {
+                            keep(verbatim, under: "healthcheck")
                         }
                     } else if indent == 6, let colon = trimmed.firstIndex(of: ":") {
                         healthKey = String(trimmed[..<colon]).trimmingCharacters(in: .whitespaces)
@@ -1389,12 +1431,19 @@ public enum ComposeParser {
                             } else if !val.isEmpty {
                                 health.testShell = val
                             }
-                        case "interval": health.interval = ComposeDuration.seconds(val)
-                        case "timeout": health.timeout = ComposeDuration.seconds(val)
-                        case "start_period": health.startPeriod = ComposeDuration.seconds(val)
-                        case "retries": health.retries = Int(val)
+                        case "interval": health.interval = healthDuration("interval", val, allowZero: false, defaultText: "30s")
+                        case "timeout": health.timeout = healthDuration("timeout", val, allowZero: false, defaultText: "30s")
+                        case "start_period": health.startPeriod = healthDuration("start_period", val, allowZero: true, defaultText: "0s")
+                        case "retries":
+                            if let retries = Int(val), (1...ComposeHealthcheck.maximumRetries).contains(retries) {
+                                health.retries = retries
+                            } else {
+                                warnings.append("Service '\(currentService?.serviceName ?? "")': healthcheck retries '\(val)' isn't usable (use 1 to \(ComposeHealthcheck.maximumRetries)); using 3.")
+                            }
                         case "disable": health.disabled = ["true", "yes", "on"].contains(val.lowercased())
-                        default: break
+                        default:
+                            if !healthKey.hasPrefix("x-") { noteUnsupported("healthcheck.\(healthKey)") }
+                            keep(verbatim, under: "healthcheck")
                         }
                     }
                 case .labels:
@@ -1414,11 +1463,11 @@ public enum ComposeParser {
                         case "dockerfile": currentService?.dockerfile = val.isEmpty ? nil : val
                         case "args": break
                         default:
-                            if !buildKey.hasPrefix("x-"), let name = currentService?.serviceName {
-                                let path = "services.\(name).build.\(buildKey)"
-                                if !unsupportedKeys.contains(path) { unsupportedKeys.append(path) }
-                            }
+                            if !buildKey.hasPrefix("x-") { noteUnsupported("build.\(buildKey)") }
+                            keep(verbatim, under: "build")
                         }
+                    } else if !["context", "dockerfile", "args"].contains(buildKey) {
+                        keep(verbatim, under: "build")
                     } else if buildKey == "args" {
                         let entry = trimmed.hasPrefix("-")
                             ? keyValue(unquote(trimmed.dropFirst()), separator: "=")
@@ -1472,6 +1521,12 @@ public enum ComposeParser {
                         if let condition = ComposeDependsCondition(rawValue: value), condition != .serviceStarted {
                             currentService?.dependsOnConditions[dep] = condition
                         }
+                    } else if indent > 6, let dep = lastDependency {
+                        // `restart: true`, `required: false`: kept as written, not applied.
+                        if indent == 8, let colon = trimmed.firstIndex(of: ":") {
+                            noteUnsupported("depends_on.\(dep).\(trimmed[..<colon])")
+                        }
+                        keep(verbatim, under: "depends_on.\(dep)")
                     }
                 case .networks:
                     if inNetworkAliases && indent >= 10 && trimmed.hasPrefix("-") {

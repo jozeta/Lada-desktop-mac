@@ -1004,6 +1004,7 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
             ipv4Gateway: "192.168.70.1",
             ipv6Subnet: request.ipv6Subnet.isEmpty ? nil : request.ipv6Subnet,
             creationDate: Date(),
+            labels: Dictionary(request.labels.map { ($0.key, $0.value) }, uniquingKeysWith: { _, last in last }),
             isBuiltin: false
         )
         lock.withLock { simulatedNetworks.append(net) }

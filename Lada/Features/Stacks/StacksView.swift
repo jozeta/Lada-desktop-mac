@@ -9,6 +9,8 @@ public struct StacksView: View {
     @State private var editTarget: ServiceEditTarget?
     @State private var nameDraft = ""
     @State private var newStackName = ""
+    /// Files outside the stack's folder waiting for Allow before the start goes ahead.
+    @State private var outsidePathsToConfirm: [String] = []
 
     enum ServiceEditTarget: Identifiable {
         case add
@@ -224,8 +226,20 @@ public struct StacksView: View {
                     .help("Delete the stack's containers (named volumes are kept)")
                 }
 
+                if work.isDeploying && work.deployTask != nil {
+                    Button("Cancel") { work.cancelStart() }
+                        .controlSize(.small)
+                        .help("Stop starting the stack; services already started keep running")
+                        .accessibilityIdentifier(AccessibilityID.stacksCancelStart)
+                }
+
                 Button {
-                    Task { await work.start(appState: appState) }
+                    let outside = work.pathsOutsideFolder
+                    if outside.isEmpty {
+                        work.beginStart(appState: appState)
+                    } else {
+                        outsidePathsToConfirm = outside
+                    }
                 } label: {
                     if work.isDeploying {
                         HStack(spacing: 6) {
@@ -235,6 +249,21 @@ public struct StacksView: View {
                     } else {
                         Label(runningCountInStack > 0 ? "Start Missing Services" : "Start Stack", systemImage: "play.fill")
                     }
+                }
+                .alert(
+                    "This stack reads files outside its folder",
+                    isPresented: Binding(get: { !outsidePathsToConfirm.isEmpty }, set: { if !$0 { outsidePathsToConfirm = [] } })
+                ) {
+                    Button("Allow") {
+                        let allowed = outsidePathsToConfirm
+                        outsidePathsToConfirm = []
+                        work.beginStart(appState: appState, allowingOutsidePaths: allowed)
+                    }
+                    .accessibilityIdentifier(AccessibilityID.stacksAllowOutsidePaths)
+                    Button("Cancel", role: .cancel) { outsidePathsToConfirm = [] }
+                } message: {
+                    Text(outsidePathsToConfirm.joined(separator: "\n")
+                         + "\n\nThese files are read or sent to the image build. Allow only if you trust this compose file.")
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(accent)
@@ -273,6 +302,9 @@ public struct StacksView: View {
                 if !parsedStack.unsupportedKeys.isEmpty {
                     unsupportedKeysNote
                 }
+                if !work.pathsOutsideFolder.isEmpty {
+                    outsidePathsNote
+                }
                 ForEach(Array(parsedStack.topologicalServices.enumerated()), id: \.element.id) { index, svc in
                     serviceCard(for: svc, stepNumber: index + 1)
                 }
@@ -298,6 +330,21 @@ public struct StacksView: View {
             .padding(NordicTheme.Spacing.l)
             }
         }
+    }
+
+    /// Env files, build contexts and Dockerfiles outside the compose file's folder; Start asks first.
+    private var outsidePathsNote: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Reads files outside this stack's folder (Start asks first)", systemImage: "exclamationmark.shield")
+                .font(.system(size: 11.5, weight: .semibold))
+            Text(work.pathsOutsideFolder.joined(separator: "\n"))
+                .font(.system(size: 11.5, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(NordicTheme.statusAmber)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(AccessibilityID.stacksOutsidePaths)
     }
 
     /// Keys in the compose file that Låda reads but doesn't apply, so nothing is silently dropped.

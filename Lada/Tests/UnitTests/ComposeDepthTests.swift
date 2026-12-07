@@ -621,3 +621,300 @@ final class StackDeployDepthTests: XCTestCase {
         XCTAssertFalse(mock.recordedOperations.contains { $0.hasPrefix("createNetwork:") })
     }
 }
+
+// MARK: - Review fixes (1.15.1)
+
+final class ComposeDepthHardeningTests: XCTestCase {
+    // Durations from an untrusted file never trap and never hang.
+
+    func testOutOfRangeDurationsAreRejected() {
+        XCTAssertNil(ComposeDuration.seconds("1000000000000000000000s"))
+        XCTAssertNil(ComposeDuration.seconds("1e21"))
+        XCTAssertNil(ComposeDuration.seconds("-5s"))
+        XCTAssertNil(ComposeDuration.seconds("nan"))
+        XCTAssertNil(ComposeDuration.seconds("25h"), "more than a day isn't a usable health timing")
+        XCTAssertEqual(ComposeDuration.seconds("24h"), 86_400)
+        XCTAssertEqual(ComposeDuration.seconds("0s"), 0)
+    }
+
+    func testFormatNeverTraps() {
+        XCTAssertEqual(ComposeDuration.format(1e21), "86400s")
+        XCTAssertEqual(ComposeDuration.format(.infinity), "86400s")
+        XCTAssertEqual(ComposeDuration.format(-3), "0s")
+        XCTAssertEqual(ComposeDuration.format(.nan), "0s")
+        XCTAssertEqual(ComposeDuration.format(0.5), "500ms")
+    }
+
+    func testZeroAndHugeHealthTimingsFallBackToComposeDefaultsWithAProblem() throws {
+        let stack = ComposeParser.parse(yaml: """
+        services:
+          app:
+            image: alpine
+            healthcheck:
+              test: ["CMD", "true"]
+              interval: 0s
+              timeout: 1000000000000000000000s
+              retries: 0
+              start_period: -1s
+        """)
+        let hc = try XCTUnwrap(stack.services.first?.healthcheck)
+        XCTAssertEqual(hc.intervalSeconds, 30)
+        XCTAssertEqual(hc.timeoutSeconds, 30)
+        XCTAssertEqual(hc.retries, 3)
+        XCTAssertEqual(hc.startPeriodSeconds, 0)
+        XCTAssertTrue(stack.warnings.contains { $0.contains("interval") && $0.contains("app") }, "\(stack.warnings)")
+        XCTAssertTrue(stack.warnings.contains { $0.contains("timeout") }, "\(stack.warnings)")
+        XCTAssertTrue(stack.warnings.contains { $0.contains("retries") }, "\(stack.warnings)")
+        XCTAssertTrue(stack.warnings.contains { $0.contains("start_period") }, "\(stack.warnings)")
+    }
+
+    private final class Counter: @unchecked Sendable { var probes = 0; var slept = 0.0 }
+
+    func testAZeroIntervalBuiltInCodeStillPausesAndEnds() async {
+        let counter = Counter()
+        let check = ComposeHealthcheck(test: ["false"], intervalSeconds: 0, timeoutSeconds: 0, retries: 3)
+        let result = await ComposeHealthWaiter.wait(check: check, probe: {
+            counter.probes += 1
+            return false
+        }, sleep: { counter.slept += $0 })
+        XCTAssertEqual(result, .unhealthy(attempts: 3))
+        XCTAssertEqual(counter.slept, 3, "at least one second between probes")
+    }
+
+    func testTheWholeWaitIsCapped() async {
+        let counter = Counter()
+        let check = ComposeHealthcheck(test: ["false"], intervalSeconds: 10, retries: 1_000, startPeriodSeconds: 86_400)
+        let result = await ComposeHealthWaiter.wait(check: check, probe: { false }, sleep: { counter.slept += $0 })
+        XCTAssertEqual(result, .unhealthy(attempts: Int(ComposeHealthWaiter.maximumWaitSeconds / 10)))
+        XCTAssertLessThanOrEqual(counter.slept, ComposeHealthWaiter.maximumWaitSeconds)
+    }
+
+    func testACancelledWaitSaysSo() async {
+        let check = ComposeHealthcheck(test: ["false"], intervalSeconds: 1, retries: 1_000)
+        let task = Task {
+            await ComposeHealthWaiter.wait(check: check, probe: { false }, sleep: { _ in try? await Task.sleep(for: .milliseconds(20)) })
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        let result = await task.value
+        XCTAssertEqual(result, .cancelled)
+    }
+
+    // Paths outside the compose file's folder.
+
+    func testPathsOutsideTheComposeFolderAreListed() {
+        let stack = ComposeParser.parse(yaml: """
+        services:
+          app:
+            build:
+              context: ./app
+              dockerfile: ../../Dockerfile
+            env_file:
+              - ./ok.env
+              - ~/.aws/credentials
+              - ../shared.env
+          tools:
+            build: /opt/tools
+            env_file: config/inner/../tools.env
+          up:
+            build: ..
+        """)
+        let dir = URL(fileURLWithPath: "/Users/me/shop")
+        let outside = ComposeParser.pathsOutsideFolder(of: stack, composeDirectory: dir)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        XCTAssertEqual(outside, [
+            "app: Dockerfile /Users/me/Dockerfile",
+            "app: env file \(home)/.aws/credentials",
+            "app: env file /Users/me/shared.env",
+            "tools: build context /opt/tools",
+            "up: build context /Users/me"
+        ])
+
+        // Unsaved: relative paths are a separate problem; absolute ones are still listed.
+        XCTAssertEqual(ComposeParser.pathsOutsideFolder(of: stack, composeDirectory: nil), [
+            "app: env file \(home)/.aws/credentials",
+            "tools: build context /opt/tools"
+        ])
+    }
+
+    func testAPrefixSiblingFolderIsOutside() {
+        let stack = ComposeParser.parse(yaml: "services:\n  app:\n    image: alpine\n    env_file: ../shop-secrets/x.env\n")
+        XCTAssertEqual(ComposeParser.pathsOutsideFolder(of: stack, composeDirectory: URL(fileURLWithPath: "/Users/me/shop")),
+                       ["app: env file /Users/me/shop-secrets/x.env"])
+    }
+
+    // Env file reads are bounded.
+
+    func testEnvFileMustBeASmallRegularFile() throws {
+        var svc = ComposeServiceSpec(serviceName: "app", containerName: "p-app", imageReference: "alpine")
+        svc.envFiles = [ComposeEnvFileReference(path: "/dev/zero")]
+        guard case .failure(let device) = ComposeEnvFile.environment(for: svc, composeDirectory: nil) else {
+            return XCTFail("/dev/zero isn't an env file")
+        }
+        XCTAssertTrue(device.message.contains("regular file"), device.message)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("envsize-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data(repeating: 0x41, count: ComposeEnvFile.maximumFileBytes + 1).write(to: dir.appendingPathComponent("big.env"))
+        svc.envFiles = [ComposeEnvFileReference(path: "big.env")]
+        guard case .failure(let big) = ComposeEnvFile.environment(for: svc, composeDirectory: dir) else {
+            return XCTFail("an oversized env file is a problem")
+        }
+        XCTAssertTrue(big.message.contains("1 MB"), big.message)
+
+        svc.envFiles = [ComposeEnvFileReference(path: ".")]
+        guard case .failure(let folder) = ComposeEnvFile.environment(for: svc, composeDirectory: dir) else {
+            return XCTFail("a folder isn't an env file")
+        }
+        XCTAssertTrue(folder.message.contains("regular file"), folder.message)
+    }
+
+    // Editing a service keeps what Låda doesn't model.
+
+    private let richYAML = """
+    name: shop
+    services:
+      api:
+        image: shop/api:1
+        restart: unless-stopped
+        privileged: true
+        secrets:
+          - db_password
+        deploy:
+          resources:
+            limits:
+              memory: 512M
+        build:
+          context: ./api
+          target: runtime
+          cache_from:
+            - shop/api:cache
+        healthcheck:
+          test: ["CMD", "true"]
+          start_interval: 2s
+        depends_on:
+          db:
+            condition: service_healthy
+            restart: true
+        networks:
+          backend:
+            ipv4_address: 10.0.0.5
+            aliases:
+              - api.internal
+      db:
+        image: postgres
+        healthcheck:
+          disable: true
+    """
+
+    func testUpsertKeepsUnmodelledKeys() throws {
+        let stack = ComposeParser.parse(yaml: richYAML)
+        var api = try XCTUnwrap(stack.services.first { $0.serviceName == "api" })
+        api.imageReference = "shop/api:2"   // an edit in the form
+        let rewritten = ComposeDocument.upsert(api, in: richYAML)
+        for line in [
+            "    restart: unless-stopped", "    privileged: true", "    secrets:", "      - db_password",
+            "    deploy:", "          memory: 512M", "      target: runtime", "      cache_from:", "        - shop/api:cache",
+            "      start_interval: 2s", "        restart: true", "        ipv4_address: 10.0.0.5", "    image: shop/api:2"
+        ] {
+            XCTAssertTrue(rewritten.contains(line + "\n") || rewritten.hasSuffix(line), "missing '\(line)' in:\n\(rewritten)")
+        }
+        let again = try XCTUnwrap(ComposeParser.parse(yaml: rewritten).services.first { $0.serviceName == "api" })
+        XCTAssertEqual(again.unmodelledLines, api.unmodelledLines)
+        XCTAssertEqual(again.dependsOnConditions, ["db": .serviceHealthy])
+        XCTAssertEqual(again.healthcheck?.test, ["true"])
+        XCTAssertEqual(again.networkAliases, ["api.internal"])
+        XCTAssertEqual(Set(ComposeParser.parse(yaml: rewritten).unsupportedKeys), Set(stack.unsupportedKeys))
+    }
+
+    func testUpsertKeepsADisabledHealthcheck() throws {
+        let db = try XCTUnwrap(ComposeParser.parse(yaml: richYAML).services.first { $0.serviceName == "db" })
+        XCTAssertNil(db.healthcheck)
+        let rewritten = ComposeDocument.upsert(db, in: richYAML)
+        XCTAssertTrue(rewritten.contains("    healthcheck:\n      disable: true"), rewritten)
+        // Writing twice gives the same file.
+        let db2 = try XCTUnwrap(ComposeParser.parse(yaml: rewritten).services.first { $0.serviceName == "db" })
+        XCTAssertEqual(ComposeDocument.upsert(db2, in: rewritten), rewritten)
+    }
+}
+
+@MainActor
+final class StackDeployHardeningTests: XCTestCase {
+    private func makeState(_ mock: MockContainerRuntimeService) async -> AppState {
+        let preferences = AppPreferences()
+        preferences.hasCompletedFirstLaunchSetup = true
+        let state = AppState(preferences: preferences, injectedService: mock)
+        await state.refreshAll(isUserInitiated: false)
+        return state
+    }
+
+    private func folderWithEnv() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("outside-\(UUID().uuidString)/stack")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try "A=1\n".write(to: dir.deletingLastPathComponent().appendingPathComponent("shared.env"), atomically: true, encoding: .utf8)
+        return dir
+    }
+
+    func testOutsidePathsNeedAnExplicitAllow() async throws {
+        let mock = MockContainerRuntimeService()
+        let state = await makeState(mock)
+        let dir = try folderWithEnv()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let work = StackWorkspace()
+        work.currentFileURL = dir.appendingPathComponent("compose.yaml")
+        work.yamlText = "name: outsidetest\nservices:\n  app:\n    image: alpine\n    env_file: ../shared.env\n"
+        XCTAssertEqual(work.pathsOutsideFolder.count, 1)
+
+        await work.start(appState: state)
+        XCTAssertFalse(mock.recordedOperations.contains("createOrRunContainer:outsidetest-app"))
+        XCTAssertTrue(work.consoleLines.contains { $0.contains("shared.env") }, "\(work.consoleLines)")
+
+        await work.start(appState: state, allowingOutsidePaths: work.pathsOutsideFolder)
+        XCTAssertTrue(mock.recordedOperations.contains("createOrRunContainer:outsidetest-app"), "\(work.consoleLines)")
+        try? await state.deleteContainer(id: "outsidetest-app", force: true)
+    }
+
+    func testCancelStopsAHealthWait() async throws {
+        let mock = MockContainerRuntimeService()
+        mock.failingOperations = ["execCommand:canceltest-db:redis-cli ping"]
+        let state = await makeState(mock)
+        let work = StackWorkspace()
+        work.healthSleep = { _ in try? await Task.sleep(for: .milliseconds(10)) }
+        work.yamlText = """
+        name: canceltest
+        services:
+          db:
+            image: redis
+            healthcheck:
+              test: ["CMD", "redis-cli", "ping"]
+              retries: 100
+          web:
+            image: nginx
+            depends_on:
+              db:
+                condition: service_healthy
+        """
+        work.beginStart(appState: state)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(work.isDeploying)
+        work.cancelStart()
+        await work.deployTask?.value
+        XCTAssertFalse(work.isDeploying)
+        XCTAssertFalse(mock.recordedOperations.contains("createOrRunContainer:canceltest-web"))
+        XCTAssertTrue(work.consoleLines.contains { $0.contains("Cancelled") }, "\(work.consoleLines)")
+        try? await state.deleteContainer(id: "canceltest-db", force: true)
+    }
+
+    func testDeletingTheStackRemovesTheNetworkLadaCreated() async throws {
+        let mock = MockContainerRuntimeService()
+        let state = await makeState(mock)
+        let work = StackWorkspace()
+        work.yamlText = "name: nettest\nservices:\n  app:\n    image: alpine\n"
+        await work.start(appState: state)
+        XCTAssertTrue(mock.recordedOperations.contains("createNetwork:nettest_default"))
+        work.yamlText = "name: nettest\nservices:\n  app:\n    image: alpine\n"
+        await work.remove(appState: state)
+        XCTAssertTrue(mock.recordedOperations.contains("deleteNetwork:nettest_default"), "\(mock.recordedOperations)")
+    }
+}

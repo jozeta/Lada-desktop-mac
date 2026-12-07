@@ -37,6 +37,9 @@ public struct ComposeHealthcheck: Codable, Sendable, Equatable {
     public var retries: Int
     public var startPeriodSeconds: Double
 
+    /// The most `retries` a compose file may ask for (more falls back to the default with a warning).
+    public static let maximumRetries = 100
+
     public init(
         test: [String],
         intervalSeconds: Double = 30,
@@ -52,9 +55,19 @@ public struct ComposeHealthcheck: Codable, Sendable, Equatable {
     }
 }
 
-/// Compose durations: `10s`, `1m30s`, `1h`, `250ms`, or plain seconds.
+/// Compose durations: `10s`, `1m30s`, `1h`, `250ms`, or plain seconds, from 0 up to a day.
 public enum ComposeDuration {
+    /// Longer health timings than this are rejected (they come from untrusted files and would
+    /// otherwise overflow sleeps and integer conversions).
+    public static let maximumSeconds: Double = 86_400
+
+    /// Seconds, or nil when `raw` isn't a duration from 0 to `maximumSeconds`.
     public static func seconds(_ raw: String) -> Double? {
+        guard let value = unboundedSeconds(raw), value.isFinite, value >= 0, value <= maximumSeconds else { return nil }
+        return value
+    }
+
+    private static func unboundedSeconds(_ raw: String) -> Double? {
         let text = raw.trimmingCharacters(in: .whitespaces).lowercased()
         guard !text.isEmpty else { return nil }
         if let plain = Double(text) { return plain }
@@ -73,9 +86,11 @@ public enum ComposeDuration {
     }
 
     /// The shortest Compose spelling of `seconds` (`5s`, `90s`, `500ms`).
+    /// Any input is clamped to 0…`maximumSeconds` first (NaN counts as 0), so this never traps.
     public static func format(_ seconds: Double) -> String {
-        if seconds == seconds.rounded() { return "\(Int(seconds))s" }
-        return "\(Int((seconds * 1000).rounded()))ms"
+        let clamped = seconds.isNaN ? 0 : min(max(seconds, 0), maximumSeconds)
+        if clamped == clamped.rounded() { return "\(Int(clamped))s" }
+        return "\(Int((clamped * 1000).rounded()))ms"
     }
 }
 
@@ -84,33 +99,43 @@ public enum ComposeDuration {
 public enum ComposeHealthResult: Equatable, Sendable {
     case healthy(attempts: Int)
     case unhealthy(attempts: Int)
+    /// The stack start was cancelled while waiting.
+    case cancelled
 }
 
 /// Waits for a service to pass its health check the way Compose counts it: one probe every
 /// interval, failures in the start period don't count, `retries` failures in a row after it mean
-/// unhealthy.
+/// unhealthy. At least a second passes between probes and the whole wait is capped, whatever the
+/// file says.
 public enum ComposeHealthWaiter {
+    /// The longest Låda waits for one service (30 minutes).
+    public static let maximumWaitSeconds: Double = 1_800
+
     public static func wait(
         check: ComposeHealthcheck,
         probe: @Sendable () async -> Bool,
         sleep: @Sendable (Double) async -> Void
     ) async -> ComposeHealthResult {
-        let interval = max(0, check.intervalSeconds)
-        let retries = max(1, check.retries)
+        let interval = check.intervalSeconds.isFinite ? min(max(1, check.intervalSeconds), maximumWaitSeconds) : 30
+        let retries = min(max(1, check.retries), ComposeHealthcheck.maximumRetries)
+        let startPeriod = check.startPeriodSeconds.isFinite ? max(0, check.startPeriodSeconds) : 0
         var elapsed = 0.0
         var attempts = 0
         var failures = 0
-        while !Task.isCancelled {
+        while true {
+            if Task.isCancelled { return .cancelled }
+            if elapsed + interval > maximumWaitSeconds { return .unhealthy(attempts: attempts) }
             await sleep(interval)
+            if Task.isCancelled { return .cancelled }
             elapsed += interval
             attempts += 1
             if await probe() { return .healthy(attempts: attempts) }
-            if elapsed > check.startPeriodSeconds {
+            if Task.isCancelled { return .cancelled }
+            if elapsed > startPeriod {
                 failures += 1
                 if failures >= retries { return .unhealthy(attempts: attempts) }
             }
         }
-        return .unhealthy(attempts: attempts)
     }
 }
 
@@ -118,18 +143,29 @@ public enum ComposeHealthWaiter {
 
 enum ComposePaths {
     /// `path` as a file URL: absolute and `~` paths as they are, relative ones against
-    /// `composeDirectory` (nil when the compose file was never saved).
+    /// `composeDirectory` (nil when the compose file was never saved). Symbolic links are
+    /// followed, so a link inside the folder that points elsewhere counts as elsewhere.
     static func resolve(_ path: String, composeDirectory: URL?) -> URL? {
         let expanded = (path as NSString).expandingTildeInPath
-        if expanded.hasPrefix("/") { return URL(fileURLWithPath: expanded).standardizedFileURL }
+        if expanded.hasPrefix("/") { return URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath() }
         guard let composeDirectory else { return nil }
-        return composeDirectory.appendingPathComponent(expanded).standardizedFileURL
+        return composeDirectory.appendingPathComponent(expanded).standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    /// Whether `url` is `folder` or inside it (a sibling such as `shop-secrets` next to `shop` isn't).
+    static func isInside(_ url: URL, folder: URL) -> Bool {
+        let base = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        let path = url.path
+        return path == base || path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
     }
 }
 
 /// `env_file:` support: Compose's `.env` format, read by Låda (the values reach the container as
 /// `--env`; nothing is evaluated).
 public enum ComposeEnvFile {
+    /// Env files bigger than this (1 MB) are refused, so a device or a huge file can't stall Låda.
+    public static let maximumFileBytes = 1_048_576
+
     /// `KEY=value` lines. Blank lines and `#` comments are skipped, an `export ` prefix is dropped,
     /// double-quoted values take `\n`, `\t`, `\"` and `\\` escapes, single-quoted values are literal,
     /// unquoted values lose a ` #` comment and surrounding spaces. Lines without `=` (Compose would
@@ -215,16 +251,54 @@ public enum ComposeEnvFile {
                 if !ref.required { continue }
                 return .failure(ComposeProblem("Service '\(service.serviceName)' reads env file '\(path)', a path relative to the compose file. Save the compose file first so Låda knows which folder it is in."))
             }
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
                 if !ref.required { continue }
-                let exists = FileManager.default.fileExists(atPath: url.path)
-                return .failure(ComposeProblem(exists
-                    ? "Service '\(service.serviceName)' can't read env file '\(path)' (\(url.path)). Check that it is a UTF-8 text file you can open."
-                    : "Service '\(service.serviceName)' needs env file '\(path)', but there is no file at \(url.path)."))
+                return .failure(ComposeProblem("Service '\(service.serviceName)' needs env file '\(path)', but there is no file at \(url.path)."))
+            }
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                return .failure(ComposeProblem("Service '\(service.serviceName)' reads env file '\(path)', but \(url.path) isn't a regular file."))
+            }
+            guard ((attributes[.size] as? NSNumber)?.intValue ?? 0) <= maximumFileBytes else {
+                return .failure(ComposeProblem("Service '\(service.serviceName)' reads env file '\(path)', which is larger than 1 MB; env files are short lists of settings."))
+            }
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+                return .failure(ComposeProblem("Service '\(service.serviceName)' can't read env file '\(path)' (\(url.path)). Check that it is a UTF-8 text file you can open."))
             }
             parse(text).forEach(set)
         }
         service.environment.forEach(set)
         return .success(merged)
+    }
+}
+
+// MARK: - Files outside the stack's folder
+
+extension ComposeParser {
+    /// Build contexts, Dockerfiles and env files that resolve outside the compose file's folder,
+    /// as `service: what path` lines. Låda shows these and asks before it reads or builds them,
+    /// since a downloaded compose file could point at, say, `~/.aws/credentials`. Relative paths
+    /// in a never-saved file can't be resolved (that is a separate problem) and aren't listed.
+    public static func pathsOutsideFolder(of stack: ParsedComposeStack, composeDirectory: URL?) -> [String] {
+        var lines: [String] = []
+        func check(_ url: URL?, _ what: String, _ service: String) {
+            guard let url else { return }
+            if let composeDirectory, ComposePaths.isInside(url, folder: composeDirectory) { return }
+            lines.append("\(service): \(what) \(url.path)")
+        }
+        for svc in stack.services {
+            if let context = svc.buildContext?.trimmingCharacters(in: .whitespaces), !context.isEmpty {
+                let contextURL = ComposePaths.resolve(context, composeDirectory: composeDirectory)
+                check(contextURL, "build context", svc.serviceName)
+                if let dockerfile = svc.dockerfile?.trimmingCharacters(in: .whitespaces), !dockerfile.isEmpty, let contextURL {
+                    check(ComposePaths.resolve(dockerfile, composeDirectory: contextURL), "Dockerfile", svc.serviceName)
+                }
+            }
+            for ref in svc.envFiles {
+                let path = ref.path.trimmingCharacters(in: .whitespaces)
+                guard !path.isEmpty else { continue }
+                check(ComposePaths.resolve(path, composeDirectory: composeDirectory), "env file", svc.serviceName)
+            }
+        }
+        return lines
     }
 }

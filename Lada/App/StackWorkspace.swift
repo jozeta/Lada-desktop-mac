@@ -115,6 +115,29 @@ public final class StackWorkspace: ObservableObject {
 
     // MARK: Lifecycle
 
+    /// The running stack start, so it can be cancelled.
+    private(set) var deployTask: Task<Void, Never>?
+
+    /// Files the stack reads or builds from outside its compose file's folder (shown before Start).
+    public var pathsOutsideFolder: [String] {
+        ComposeParser.pathsOutsideFolder(of: parsed, composeDirectory: currentFileURL?.deletingLastPathComponent())
+    }
+
+    /// Starts the stack in the background (`start`), so Cancel can stop it.
+    public func beginStart(appState: AppState, allowingOutsidePaths allowed: [String] = []) {
+        guard !isDeploying else { return }
+        isDeploying = true   // at once, so the button can't start a second run
+        deployTask = Task { [weak self] in
+            await self?.start(appState: appState, allowingOutsidePaths: allowed)
+        }
+    }
+
+    /// Cancels a stack start: no further builds, volumes or services; the health wait ends.
+    /// Services already started keep running.
+    public func cancelStart() {
+        deployTask?.cancel()
+    }
+
     /// How the health wait pauses between probes (tests replace it so they don't wait).
     var healthSleep: @Sendable (Double) async -> Void = { seconds in
         try? await Task.sleep(for: .seconds(seconds))
@@ -123,14 +146,34 @@ public final class StackWorkspace: ObservableObject {
     /// Starts the stack the way `compose up` does: checks env files and build contexts first, builds
     /// `build:` services, creates named volumes and the stack's network, then starts every service
     /// in dependency order, waiting for `service_healthy` dependencies to pass their health check.
-    public func start(appState: AppState) async {
+    ///
+    /// Files outside the compose file's folder (`pathsOutsideFolder`) are read only when every one
+    /// of them is in `allowed`, which the Stacks screen fills after the user confirms.
+    public func start(appState: AppState, allowingOutsidePaths allowed: [String] = []) async {
         isDeploying = true
         let stack = parsed
         let composeDirectory = currentFileURL?.deletingLastPathComponent()
         consoleLines = ["==> Deploying stack '\(stack.projectName)' (\(stack.services.count) services)…"]
-        defer { isDeploying = false }
+        defer { isDeploying = false; deployTask = nil }
         if !stack.unsupportedKeys.isEmpty {
             consoleLines.append("    ! Not applied by Låda: \(stack.unsupportedKeys.joined(separator: ", "))")
+        }
+        let outside = ComposeParser.pathsOutsideFolder(of: stack, composeDirectory: composeDirectory)
+        if !outside.isEmpty {
+            if Set(outside).isSubset(of: Set(allowed)) {
+                consoleLines.append("    ! Reads files outside the stack's folder (allowed): \(outside.joined(separator: "; "))")
+            } else {
+                consoleLines.append("    ✗ This stack reads files outside its folder: \(outside.joined(separator: "; "))")
+                consoleLines.append("==> Nothing was started. Start the stack again and choose Allow to use these files.")
+                return
+            }
+        }
+        /// Ends a cancelled start: says so and refreshes. True when the start was cancelled.
+        func stopIfCancelled() async -> Bool {
+            guard Task.isCancelled else { return false }
+            consoleLines.append("==> Cancelled. Services already started keep running.")
+            await appState.refreshAll(isUserInitiated: false)
+            return true
         }
 
         // 0. Check what can be checked before anything is created.
@@ -165,6 +208,7 @@ public final class StackWorkspace: ObservableObject {
         // 1. Build images for `build:` services.
         var failed = Set<String>()
         for build in builds {
+            if await stopIfCancelled() { return }
             let tag = build.request.tags.first ?? build.service.imageReference
             consoleLines.append("==> Building image '\(tag)' for '\(build.service.serviceName)'…")
             do {
@@ -178,6 +222,7 @@ public final class StackWorkspace: ObservableObject {
 
         // 2. Named volumes: a size only when the file gives one. A volume that can't be created
         // stops the deploy, since services would start without their data.
+        if await stopIfCancelled() { return }
         let existingVolNames = Set(appState.volumes.map(\.name))
         for vol in stack.declaredVolumes where !existingVolNames.contains(vol) {
             consoleLines.append("==> Creating named volume '\(vol)'…")
@@ -217,6 +262,7 @@ public final class StackWorkspace: ObservableObject {
         // 4. Services in dependency order.
         var healthResults: [String: Bool] = [:]
         for svc in stack.topologicalServices {
+            if await stopIfCancelled() { return }
             if failed.contains(svc.serviceName) { continue }
             if let blocker = svc.dependsOn.first(where: { failed.contains($0) }) {
                 failed.insert(svc.serviceName)
@@ -234,6 +280,7 @@ public final class StackWorkspace: ObservableObject {
                     if healthResults[dep] == nil, let depSpec = stack.services.first(where: { $0.serviceName == dep }) {
                         if let check = depSpec.healthcheck {
                             healthResults[dep] = await waitForHealth(of: depSpec, check: check, appState: appState)
+                            if await stopIfCancelled() { return }
                         } else {
                             consoleLines.append("    ! '\(dep)' has no healthcheck, so '\(svc.serviceName)' starts without waiting for it.")
                             healthResults[dep] = true
@@ -330,6 +377,8 @@ public final class StackWorkspace: ObservableObject {
         case .unhealthy(let attempts):
             consoleLines.append("    ✗ '\(svc.serviceName)' failed its health check (\(attempts) checks).")
             return false
+        case .cancelled:
+            return false
         }
     }
 
@@ -340,7 +389,7 @@ public final class StackWorkspace: ObservableObject {
                 (try? await runtime.execCommand(containerID: containerID, command: command, user: nil, workdir: nil, env: []))?.exitStatus == 0
             }
             group.addTask {
-                try? await Task.sleep(for: .seconds(max(0.1, timeoutSeconds)))
+                try? await Task.sleep(for: .seconds(timeoutSeconds.isFinite ? min(max(1, timeoutSeconds), ComposeDuration.maximumSeconds) : 30))
                 return false
             }
             let first = await group.next() ?? false
@@ -378,6 +427,21 @@ public final class StackWorkspace: ObservableObject {
         }
         await appState.refreshAll(isUserInitiated: false)
         consoleLines.append("==> Stack containers deleted.")
+
+        // The stack's own network goes too, like `compose down`, when Låda created it for this
+        // stack (its label says so) and no container uses it any more.
+        let stack = parsed
+        if let network = appState.networks.first(where: { $0.id == stack.networkName }),
+           network.labels["com.lada.compose.project"] == stack.projectName,
+           !appState.containers.contains(where: { $0.configuration.configuredNetworks.contains(network.id) }) {
+            consoleLines.append("==> Deleting network '\(network.id)'…")
+            do {
+                try await appState.runtimeService.deleteNetwork(name: network.id)
+            } catch {
+                consoleLines.append("    ! Could not delete network '\(network.id)': \(SecretRedactor.redact(error.localizedDescription))")
+            }
+            await appState.refreshAll(isUserInitiated: false)
+        }
     }
 
     /// Recent log lines of every service, prefixed with the service name.

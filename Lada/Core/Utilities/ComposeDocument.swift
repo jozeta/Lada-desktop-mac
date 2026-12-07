@@ -7,12 +7,13 @@ public enum ComposeDocument {
     // MARK: - Serialization
 
     /// YAML lines (indented for the `services:` section) for one service, in the subset that
-    /// `ComposeParser` reads back.
+    /// `ComposeParser` reads back, plus the lines it kept as written (`unmodelledLines`).
     public static func serviceBlock(_ svc: ComposeServiceSpec, projectName: String) -> String {
         var lines = ["  \(svc.serviceName):"]
+        let kept = svc.unmodelledLines
         if let build = svc.buildContext, !build.isEmpty {
             let dockerfile = (svc.dockerfile ?? "").trimmingCharacters(in: .whitespaces)
-            if dockerfile.isEmpty && svc.buildArgs.isEmpty {
+            if dockerfile.isEmpty && svc.buildArgs.isEmpty && (kept["build"] ?? []).isEmpty {
                 lines.append("    build: \(quoted(build))")
             } else {
                 lines.append("    build:")
@@ -22,6 +23,7 @@ public enum ComposeDocument {
                     lines.append("      args:")
                     for arg in svc.buildArgs { lines.append("        \(arg.key): \(quoted(arg.value))") }
                 }
+                lines += kept["build"] ?? []
             }
         }
         // A built service's generated tag (`<project>-<service>:latest`) isn't written back.
@@ -87,24 +89,31 @@ public enum ComposeDocument {
             if hc.timeoutSeconds != defaults.timeoutSeconds { lines.append("      timeout: \(ComposeDuration.format(hc.timeoutSeconds))") }
             if hc.retries != defaults.retries { lines.append("      retries: \(hc.retries)") }
             if hc.startPeriodSeconds != defaults.startPeriodSeconds { lines.append("      start_period: \(ComposeDuration.format(hc.startPeriodSeconds))") }
+            lines += kept["healthcheck"] ?? []
         }
         if !svc.dependsOn.isEmpty {
             lines.append("    depends_on:")
-            if svc.dependsOnConditions.isEmpty {
+            let longForm = !svc.dependsOnConditions.isEmpty || svc.dependsOn.contains { !(kept["depends_on.\($0)"] ?? []).isEmpty }
+            if !longForm {
                 for d in svc.dependsOn { lines.append("      - \(d)") }
             } else {
                 for d in svc.dependsOn {
                     lines.append("      \(d):")
                     lines.append("        condition: \(svc.condition(for: d).rawValue)")
+                    lines += kept["depends_on.\(d)"] ?? []
                 }
             }
         }
-        if !svc.networkAliases.isEmpty {
+        if let networks = kept["networks"], !networks.isEmpty {
+            // Written as it was: Låda applies only the aliases and doesn't edit networks.
+            lines += networks
+        } else if !svc.networkAliases.isEmpty {
             lines.append("    networks:")
             lines.append("      default:")
             lines.append("        aliases:")
             for a in svc.networkAliases { lines.append("          - \(a)") }
         }
+        lines += kept[""] ?? []
         return lines.joined(separator: "\n")
     }
 
