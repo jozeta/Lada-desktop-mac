@@ -25,6 +25,23 @@ final class ViewSnapshotTests: XCTestCase {
         let preferences = AppPreferences()
         preferences.hasCompletedFirstLaunchSetup = true
         let state = AppState(preferences: preferences, injectedService: MockContainerRuntimeService())
+        // The mock's Mac, signed: snapshots never show the machine they were taken on, and the
+        // This Mac card agrees with the host details Settings shows from the mock runtime.
+        let host = state.hostEnvironment
+        state.hostCapabilitiesProbe = { runtime in
+            HostCapabilities(
+                chip: host.cpuBrandString, isAppleSilicon: host.isAppleSilicon,
+                macOSMajor: host.macOSMajorVersion, macOSMinor: host.macOSMinorVersion, macOSPatch: host.macOSPatchVersion,
+                processorCount: host.processorCount, physicalMemoryBytes: host.physicalMemoryBytes,
+                virtualizationSupported: true, hasVirtualizationEntitlement: true,
+                nestedVirtualizationSupported: host.supportsNestedVirtualizationChip, rosetta: .installed,
+                maxVMCPUs: host.processorCount, maxVMMemoryBytes: max(host.physicalMemoryBytes, 8 * 1_073_741_824) - 4 * 1_073_741_824,
+                runtimeVersion: runtime)
+        }
+        state.refreshHostCapabilities()
+        if state.hostCapabilities?.processorCount != host.processorCount || state.hostCapabilities?.physicalMemoryBytes != host.physicalMemoryBytes {
+            XCTFail("snapshots must use the mock's Mac, not probe the real one")
+        }
         await state.refreshAll(isUserInitiated: false)
         for _ in 0..<12 {
             try? await Task.sleep(for: .milliseconds(40))
@@ -154,22 +171,10 @@ final class ViewSnapshotTests: XCTestCase {
         state.selectedSection = .nodeGraph
         try snapshot(MainWindowView(appState: state), name: "readme-node-graph", size: size, settle: 1.5)
 
-        // A fixed, signed Mac: the README never shows the machine it was taken on, nor the
-        // unsigned-build warning next to a running VM.
-        state.hostCapabilitiesProbe = { runtime in
-            HostCapabilities(
-                chip: "Apple M3 Pro", isAppleSilicon: true,
-                macOSMajor: 26, macOSMinor: 0, macOSPatch: 0,
-                processorCount: 12, physicalMemoryBytes: 36 * 1_073_741_824,
-                virtualizationSupported: true, hasVirtualizationEntitlement: true,
-                nestedVirtualizationSupported: true, rosetta: .installed,
-                maxVMCPUs: 12, maxVMMemoryBytes: 32 * 1_073_741_824,
-                runtimeVersion: runtime)
-        }
-        state.refreshHostCapabilities()
         state.selectedSection = .virtualMachines
         state.selectedVirtualMachineID = state.virtualMachines.machines.first { $0.kind == .linux }?.id
         try snapshot(MainWindowView(appState: state), name: "readme-virtual-machines", size: size)
-        XCTAssertEqual(state.hostCapabilities?.chip, "Apple M3 Pro", "the snapshot must not probe the real Mac")
+        XCTAssertEqual(state.hostCapabilities?.processorCount, state.hostEnvironment.processorCount, "snapshots must not probe the real Mac")
+        XCTAssertEqual(state.hostCapabilities?.physicalMemoryBytes, state.hostEnvironment.physicalMemoryBytes, "snapshots must not probe the real Mac")
     }
 }

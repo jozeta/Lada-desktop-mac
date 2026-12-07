@@ -3,8 +3,8 @@ import Foundation
 /// Låda's version. `Scripts/bump-version.sh` keeps this, `Lada/Resources/Info.plist` and the
 /// Xcode project in step (a test checks they match); every commit bumps it.
 public enum AppVersion {
-    public static let marketing = "1.16.4"
-    public static let build = 178
+    public static let marketing = "1.16.5"
+    public static let build = 179
 
     static let bundleIdentifier = "app.lada.desktop"
 

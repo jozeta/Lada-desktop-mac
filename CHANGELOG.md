@@ -6,6 +6,12 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.16.5] - 2026-12-07
+
+### Fixed
+
+- Every view snapshot (not only the README ones) shows the sample Mac’s chip, cores and memory in This Mac
+
 ## [1.16.4] - 2026-12-07
 
 ### Fixed

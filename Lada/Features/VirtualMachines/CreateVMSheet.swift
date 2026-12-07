@@ -27,7 +27,7 @@ struct CreateVMSheet: View {
 
     private var caps: HostCapabilities? { appState.hostCapabilities }
     /// The framework allows more vCPUs than the Mac has cores; more than the cores only slows things.
-    private var maxCPUs: Int { max(1, min(caps?.maxVMCPUs ?? .max, ProcessInfo.processInfo.processorCount)) }
+    private var maxCPUs: Int { max(1, min(caps?.maxVMCPUs ?? .max, caps?.processorCount ?? ProcessInfo.processInfo.processorCount)) }
     private var maxMemoryGB: Int {
         max(2, Int((caps?.maxVMMemoryBytes ?? ProcessInfo.processInfo.physicalMemory) / 1_073_741_824))
     }
