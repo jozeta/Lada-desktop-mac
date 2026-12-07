@@ -51,6 +51,10 @@ public final class AppState: ObservableObject {
     @Published public var editorDraftComposeURL: URL?
     @Published public var showPullImageSheet: Bool = false
     @Published public var showBuildImageSheet: Bool = false
+    /// The Reclaim Space wizard (Overview's disk card, Settings, the palette).
+    @Published public var showReclaimSheet = false
+    /// The ⌘K command palette.
+    @Published public var showCommandPalette = false
     @Published public var activeError: LadaError?
     @Published public var statusFeedbackMessage: String?
     @Published public var startingContainerIDs: Set<String> = []
@@ -251,6 +255,83 @@ public final class AppState: ObservableObject {
         inputs.registries = registries
         inputs.catalog = DockerHubService.curatedCatalog
         return inputs
+    }
+
+    // MARK: - Command palette and Reclaim Space
+
+    private static let recentPaletteKey = "lada.palette.recentActions"
+
+    public var paletteContext: PaletteContext {
+        PaletteContext(selectedContainerID: selectedSection == .containers ? selectedContainerID : nil,
+                       recentActionIDs: UserDefaults.standard.stringArray(forKey: Self.recentPaletteKey) ?? [])
+    }
+
+    /// Runs a palette action and remembers it (newest first, ten kept).
+    public func perform(_ action: PaletteAction) {
+        var recent = (UserDefaults.standard.stringArray(forKey: Self.recentPaletteKey) ?? []).filter { $0 != action.id }
+        recent.insert(action.id, at: 0)
+        UserDefaults.standard.set(Array(recent.prefix(10)), forKey: Self.recentPaletteKey)
+        switch action {
+        case .newContainer:
+            createContainerInitialRequest = nil
+            showCreateContainerSheet = true
+        case .pullImage:
+            selectedSection = .images
+            showPullImageSheet = true
+        case .reclaimSpace: showReclaimSheet = true
+        case .startAll:
+            let ids = containers.filter { $0.state != .running && !$0.isRuntimeManaged }.map(\.id)
+            Task { await startContainers(ids: ids) }
+        case .stopAll:
+            let ids = containers.filter { $0.state == .running && !$0.isRuntimeManaged }.map(\.id)
+            Task { await stopContainers(ids: ids) }
+        case .buildImage: selectedSection = .dockerfileEditor
+        case .newStack:
+            selectedSection = .stacks
+            if stacks.isEmpty { stacks.newStack(named: "my-stack") }
+        case .settings: selectedSection = .settings
+        case .start(let id): Task { await startContainerWithVerification(id: id) }
+        case .stop(let id): Task { await stopContainers(ids: [id]) }
+        case .restart(let id):
+            Task {
+                await performOperation(category: "Containers", title: "Restart Container \(id)",
+                                       redactedCommand: "container restart \(id)") {
+                    try await self.runtimeService.restartContainer(id: id)
+                    return "Restarted '\(id)'."
+                }
+            }
+        case .openTerminal(let id): openExternalTerminalForContainer(id: id)
+        }
+    }
+
+    /// The reclaim plan for what Låda currently lists.
+    public func reclaimPlan(includeAllUnusedImages: Bool) -> ReclaimPlan {
+        ReclaimPlan.make(containers: containers, images: images, volumes: volumes, networks: networks,
+                         includeAllUnusedImages: includeAllUnusedImages)
+    }
+
+    /// Runs the chosen prunes one after another (images, volumes and networks first, stopped
+    /// containers last, so the preview matches what each prune finds) and returns `system df`
+    /// before and after. A prune that fails stops the run; the banner shows why.
+    public func reclaimSpace(_ steps: Set<ReclaimStep>, allUnusedImages: Bool) async -> (before: DiskUsageSummary, after: DiskUsageSummary) {
+        await refreshAll(isUserInitiated: false)
+        let before = diskUsage
+        activeError = nil
+        for step in ReclaimStep.allCases where steps.contains(step) {
+            await performOperation(category: step.category, title: step.title(allUnusedImages: allUnusedImages),
+                                   redactedCommand: step.command(allUnusedImages: allUnusedImages)) {
+                switch step {
+                case .images: try await self.runtimeService.pruneImages(allUnused: allUnusedImages)
+                case .volumes: try await self.runtimeService.pruneVolumes()
+                case .networks: try await self.runtimeService.pruneNetworks()
+                case .containers: try await self.runtimeService.pruneContainers()
+                }
+            }
+            if activeError != nil { break }
+        }
+        if isRefreshing { try? await Task.sleep(for: .milliseconds(500)) }
+        await refreshAll(isUserInitiated: false)
+        return (before, diskUsage)
     }
 
     /// Goes to a search result's page and selects it.

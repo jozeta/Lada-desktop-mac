@@ -37,6 +37,11 @@ public struct LadaApp: App {
                     Task { await appState.userRefresh() }
                 }
                 .keyboardShortcut("r", modifiers: [.command])
+
+                Button("Command Palette…") {
+                    appState.showCommandPalette.toggle()
+                }
+                .keyboardShortcut("k", modifiers: [.command])
             }
 
             CommandMenu("Navigate") {

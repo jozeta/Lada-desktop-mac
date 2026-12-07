@@ -83,6 +83,12 @@ public struct MainWindowView: View {
         )) { target in
             SaveAsImageSheet(appState: appState, containerID: target.id) { appState.saveAsImageContainerID = nil }
         }
+        .sheet(isPresented: $appState.showReclaimSheet) {
+            ReclaimSpaceSheet(appState: appState) { appState.showReclaimSheet = false }
+        }
+        .sheet(isPresented: $appState.showCommandPalette) {
+            CommandPaletteView(appState: appState) { appState.showCommandPalette = false }
+        }
         .sheet(isPresented: $appState.showCreateContainerSheet) {
             CreateContainerWizardView(
                 appState: appState,

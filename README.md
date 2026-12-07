@@ -8,16 +8,14 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.11.0** · [Changelog](CHANGELOG.md)
+**Version: 1.12.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.11.0
+## What's new in 1.12.0
 
-- **DNS Domains** in Settings → Resources & DNS: list, create and delete local DNS domains, and make one the default. Create and Delete open Terminal, which runs the command with `sudo` (you type your Mac password there); Make Default edits only `[dns] domain` in the runtime's `config.toml` and offers to restart the runtime services.
-- **Stacks:** "This template needs a DNS domain", with a Fix button, when services reach each other by name and no default domain is set.
-- **Error fixes:** common failures are explained in plain words, with buttons to create a DNS domain, start the container system, start the builder, pull a missing image or find a free host port.
-- Hints that still pointed to the removed `container system property set` now point to the DNS Domains card.
+- **Reclaim Space** (Overview's disk card, Settings → Advanced): shows the stopped containers, unused images, volumes no container mounts and networks no container uses (never `default`), lets you pick the kinds, runs the prunes and shows `container system df` before and after. The list is worked out on your Mac because the runtime has no dry run.
+- **Command palette (⌘K):** pages, resources and actions in one box. Skipped letters still match ("stp ng" finds "Stop nginx-ingress"), the selected container's actions come first, and an empty box lists your recent actions.
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).
 

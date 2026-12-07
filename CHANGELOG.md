@@ -6,6 +6,19 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-07
+
+- Reclaim Space wizard (Overview's disk card and Settings → Advanced): lists the stopped
+  containers, unused images (dangling only, or every unused one), volumes no container mounts and
+  networks no container uses (never `default`), worked out on the Mac because the runtime has no dry
+  run. You pick the kinds, see each command, run them and get `system df` before and after. A stopped
+  container still holds its image, volumes and networks, so those are removed on a second run; if
+  some container reports no mounts, no volume is listed
+- Command palette (⌘K): one box for pages, resources and actions (new container, pull image,
+  reclaim space, start or stop all, start, stop, restart or open a terminal for a container, build
+  image, new stack, settings). Letters can be skipped ("stp ng" finds "Stop nginx-ingress"), the
+  selected container's actions come first, and an empty box shows your recent actions
+
 ## [1.11.0] - 2026-12-07
 
 - Settings → Resources & DNS: a DNS Domains card lists the local domains (`container system dns

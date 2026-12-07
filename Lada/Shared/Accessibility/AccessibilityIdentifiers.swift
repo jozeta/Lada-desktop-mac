@@ -74,5 +74,13 @@ public enum AccessibilityID {
     public static let dnsCreateMakeDefault = "lada.dns.create.makeDefault"
     public static let stacksDNSBanner = "lada.stacks.dnsBanner"
     public static let stacksDNSFix = "lada.stacks.dnsBanner.fix"
+    public static let reclaimSheet = "lada.reclaim.sheet"
+    public static let reclaimAllImages = "lada.reclaim.allImages"
+    public static let reclaimFreed = "lada.reclaim.freed"
+    public static let reclaimOpenButton = "lada.dashboard.reclaimSpace"
+    public static let settingsReclaimButton = "lada.settings.reclaimSpace"
+    public static func reclaimStep(_ name: String) -> String { "lada.reclaim.step.\(name)" }
+    public static let paletteField = "lada.palette.field"
+    public static let paletteList = "lada.palette.list"
     public static func errorFix(_ fix: FixAction) -> String { "lada.error.fix.\(fix.identifierSuffix)" }
 }

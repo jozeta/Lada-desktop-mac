@@ -565,6 +565,18 @@ public struct SettingsView: View {
                     .nordicInfo("Without the CLI, Låda shows a simulated runtime so you can explore the app. Nothing is created on your Mac.")
             }
             .nordicFormPanel()
+
+            NordicSectionHeader("Disk Space", info: "Removes what nothing uses, after showing you the list.")
+            HStack {
+                Text("Remove stopped containers and unused images, volumes and networks.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(NordicTheme.secondaryText)
+                Spacer()
+                Button("Reclaim Space…") { appState.showReclaimSheet = true }
+                    .accessibilityIdentifier(AccessibilityID.settingsReclaimButton)
+            }
+            .padding(14)
+            .nordicSurface()
         }
     }
 }

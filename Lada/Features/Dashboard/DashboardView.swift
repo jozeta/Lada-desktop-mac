@@ -377,6 +377,14 @@ public struct DashboardView: View {
                 Divider().overlay(NordicTheme.borderSubtle)
                 diskRow(label: "Local Volumes", color: NordicTheme.statusAmber, usage: appState.diskUsage.volumes)
             }
+
+            Button {
+                appState.showReclaimSheet = true
+            } label: {
+                Label("Reclaim Space…", systemImage: "sparkles")
+            }
+            .help("Preview and remove stopped containers and unused images, volumes and networks")
+            .accessibilityIdentifier(AccessibilityID.reclaimOpenButton)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -1,0 +1,197 @@
+import XCTest
+@testable import Lada
+
+final class ReclaimPlanTests: XCTestCase {
+    private func container(_ id: String, image: String, state: ContainerState, mounts: [MountAttachment] = [],
+                           networks: [String] = ["default"]) -> ContainerModel {
+        ContainerModel(
+            id: id, imageReference: image, state: state, configuration: ContainerConfigurationModel(mounts: mounts),
+            networks: networks.map { ContainerNetworkAttachment(network: $0, hostname: "h", ipv4Address: "192.168.64.2/24", ipv4Gateway: "192.168.64.1") },
+            rawInspectJSON: "{}"
+        )
+    }
+
+    private func image(_ ref: String, digest: String) -> ImageModel {
+        ImageModel(fullReference: ref, digest: digest)
+    }
+
+    func testExcludesInUseImagesAndKeepsUnused() {
+        let plan = ReclaimPlan.make(
+            containers: [container("web", image: "nginx:latest", state: .running)],
+            images: [image("docker.io/library/nginx:latest", digest: "sha256:aaa"), image("docker.io/library/redis:7", digest: "sha256:bbb")],
+            volumes: [], networks: [], includeAllUnusedImages: true)
+        XCTAssertEqual(plan.images.map(\.fullReference), ["docker.io/library/redis:7"])
+    }
+
+    func testStoppedContainerStillHoldsItsImage() {
+        let plan = ReclaimPlan.make(
+            containers: [container("old", image: "redis:7", state: .stopped)],
+            images: [image("docker.io/library/redis:7", digest: "sha256:bbb")],
+            volumes: [], networks: [], includeAllUnusedImages: true)
+        XCTAssertTrue(plan.images.isEmpty)
+        XCTAssertEqual(plan.stoppedContainers.map(\.id), ["old"])
+    }
+
+    func testWithoutAllUnusedOnlyDanglingImagesAreListed() {
+        let plan = ReclaimPlan.make(
+            containers: [],
+            images: [image("docker.io/library/redis:7", digest: "sha256:bbb"), image("<none>:<none>", digest: "sha256:ccc")],
+            volumes: [], networks: [], includeAllUnusedImages: false)
+        XCTAssertEqual(plan.images.map(\.digest), ["sha256:ccc"])
+        let all = ReclaimPlan.make(
+            containers: [], images: [image("docker.io/library/redis:7", digest: "sha256:bbb"), image("<none>:<none>", digest: "sha256:ccc")],
+            volumes: [], networks: [], includeAllUnusedImages: true)
+        XCTAssertEqual(all.images.count, 2)
+    }
+
+    func testExcludesReferencedVolumes() {
+        let mount = MountAttachment(kind: .volume, source: "pgdata", destination: "/var/lib/postgresql", volumeName: "pgdata")
+        let plan = ReclaimPlan.make(
+            containers: [container("db", image: "postgres:17", state: .running, mounts: [mount])],
+            images: [], volumes: [VolumeModel(id: "pgdata"), VolumeModel(id: "scratch")], networks: [], includeAllUnusedImages: false)
+        XCTAssertEqual(plan.volumes.map(\.name), ["scratch"])
+        XCTAssertFalse(plan.volumeInfoIncomplete)
+    }
+
+    func testVolumeReferencedBySourceOnlyCountsAsReferenced() {
+        let mount = MountAttachment(kind: .volume, source: "pgdata", destination: "/data")
+        let plan = ReclaimPlan.make(
+            containers: [container("db", image: "postgres:17", state: .stopped, mounts: [mount])],
+            images: [], volumes: [VolumeModel(id: "pgdata")], networks: [], includeAllUnusedImages: false)
+        XCTAssertTrue(plan.volumes.isEmpty)
+    }
+
+    func testUnknownMountInfoTreatsVolumesAsInUse() {
+        let blind = ContainerModel(id: "x", imageReference: "a:1", state: .running)   // no inspect data, no mounts
+        let plan = ReclaimPlan.make(containers: [blind], images: [], volumes: [VolumeModel(id: "scratch")],
+                                    networks: [], includeAllUnusedImages: false)
+        XCTAssertTrue(plan.volumes.isEmpty)
+        XCTAssertTrue(plan.volumeInfoIncomplete)
+    }
+
+    func testNetworksSkipDefaultBuiltinAndAttachedOnes() {
+        let plan = ReclaimPlan.make(
+            containers: [container("web", image: "a:1", state: .running, networks: ["default", "front"])],
+            images: [], volumes: [],
+            networks: [NetworkModel(id: "default", ipv4Subnet: "192.168.64.0/24"),
+                       NetworkModel(id: "front", ipv4Subnet: "192.168.65.0/24"),
+                       NetworkModel(id: "spare", ipv4Subnet: "192.168.66.0/24")],
+            includeAllUnusedImages: false)
+        XCTAssertEqual(plan.networks.map(\.name), ["spare"])
+    }
+
+    func testDefaultNetworkIsNeverListedEvenIfNotBuiltinFlagged() {
+        let plan = ReclaimPlan.make(containers: [], images: [], volumes: [],
+                                    networks: [NetworkModel(id: "default", ipv4Subnet: "192.168.64.0/24", isBuiltin: false)],
+                                    includeAllUnusedImages: false)
+        XCTAssertTrue(plan.networks.isEmpty)
+        XCTAssertTrue(plan.isEmpty)
+    }
+
+    func testRunningContainersAreNeverListed() {
+        let plan = ReclaimPlan.make(
+            containers: [container("a", image: "a:1", state: .running), container("b", image: "a:1", state: .exited)],
+            images: [], volumes: [], networks: [], includeAllUnusedImages: false)
+        XCTAssertEqual(plan.stoppedContainers.map(\.id), ["b"])
+    }
+}
+
+final class ReclaimStepTests: XCTestCase {
+    func testStepsRunInSafeOrderWithStoppedContainersLast() {
+        XCTAssertEqual(ReclaimStep.allCases, [.images, .volumes, .networks, .containers])
+    }
+
+    func testCommands() {
+        XCTAssertEqual(ReclaimStep.images.command(allUnusedImages: true), "container image prune -a")
+        XCTAssertEqual(ReclaimStep.images.command(allUnusedImages: false), "container image prune")
+        XCTAssertEqual(ReclaimStep.containers.command(allUnusedImages: false), "container prune")
+        XCTAssertEqual(ReclaimStep.volumes.command(allUnusedImages: false), "container volume prune")
+        XCTAssertEqual(ReclaimStep.networks.command(allUnusedImages: false), "container network prune")
+    }
+}
+
+final class CommandPaletteTests: XCTestCase {
+    private func inputs() -> UniversalSearch.Inputs {
+        var i = UniversalSearch.Inputs()
+        i.containers = [
+            ContainerModel(id: "nginx-ingress", imageReference: "docker.io/library/nginx:latest", state: .running),
+            ContainerModel(id: "postgres-dev", imageReference: "docker.io/library/postgres:17", state: .stopped)
+        ]
+        return i
+    }
+
+    private func titles(_ query: String, selected: String? = nil, recent: [String] = []) -> [String] {
+        CommandPalette.items(query: query, inputs: inputs(), context: PaletteContext(selectedContainerID: selected, recentActionIDs: recent)).map(\.title)
+    }
+
+    func testFuzzyQueryFindsStopNginx() {
+        XCTAssertTrue(titles("stp ng").contains("Stop nginx-ingress"))
+    }
+
+    func testFuzzyDoesNotMatchUnrelated() {
+        XCTAssertFalse(titles("stp ng").contains("Start postgres-dev"))
+    }
+
+    func testStateDecidesWhichContainerActionsExist() {
+        let all = titles("nginx")
+        XCTAssertTrue(all.contains("Restart nginx-ingress"))
+        XCTAssertTrue(all.contains("Open terminal in nginx-ingress"))
+        XCTAssertFalse(all.contains("Start nginx-ingress"))
+        XCTAssertTrue(titles("postgres").contains("Start postgres-dev"))
+        XCTAssertFalse(titles("postgres").contains("Stop postgres-dev"))
+    }
+
+    func testPrefixRanksAboveWordPrefixAboveSubstring() {
+        XCTAssertEqual(CommandPalette.matchRank(query: "new", title: "New container"), 0)
+        XCTAssertEqual(CommandPalette.matchRank(query: "cont", title: "New container"), 1)
+        XCTAssertEqual(CommandPalette.matchRank(query: "ontai", title: "New container"), 2)
+        XCTAssertEqual(CommandPalette.matchRank(query: "ncr", title: "New container"), 3)
+        XCTAssertNil(CommandPalette.matchRank(query: "xyz", title: "New container"))
+    }
+
+    func testSelectedContainerActionsComeFirstAmongEquals() {
+        let list = titles("re", selected: "nginx-ingress")
+        let restartNginx = list.firstIndex(of: "Restart nginx-ingress")
+        let reclaim = list.firstIndex(of: "Reclaim space…")
+        XCTAssertNotNil(restartNginx)
+        XCTAssertNotNil(reclaim)
+        XCTAssertLessThan(restartNginx!, reclaim!)
+    }
+
+    func testEmptyQueryListsRecentActionsInOrder() {
+        let recent = [PaletteAction.reclaimSpace.id, PaletteAction.stop("nginx-ingress").id]
+        XCTAssertEqual(titles("", recent: recent), ["Reclaim space…", "Stop nginx-ingress"])
+    }
+
+    func testEmptyQueryWithoutHistorySuggestsCommonActions() {
+        let list = titles("", selected: "nginx-ingress")
+        XCTAssertEqual(list.first, "Stop nginx-ingress")
+        XCTAssertTrue(list.contains("New container…"))
+        XCTAssertTrue(list.contains("Reclaim space…"))
+    }
+
+    func testRecentActionsForGoneContainersAreDropped() {
+        XCTAssertEqual(titles("", recent: [PaletteAction.stop("deleted").id, PaletteAction.settings.id]), ["Settings"])
+    }
+
+    func testNavigationResultsAreIncluded() {
+        let items = CommandPalette.items(query: "postgres", inputs: inputs(), context: PaletteContext())
+        XCTAssertTrue(items.contains { if case .navigation(let r) = $0 { return r.kind == .container } else { return false } })
+    }
+
+    func testBulkActionsOnlyWhenTheyApply() {
+        XCTAssertTrue(titles("all").contains("Stop all running containers"))
+        XCTAssertTrue(titles("all").contains("Start all stopped containers"))
+        var none = UniversalSearch.Inputs()
+        none.containers = [ContainerModel(id: "a", imageReference: "a:1", state: .running)]
+        let list = CommandPalette.items(query: "all", inputs: none, context: PaletteContext()).map(\.title)
+        XCTAssertFalse(list.contains("Start all stopped containers"))
+    }
+
+    func testActionIdentifiersRoundTrip() {
+        for action in [PaletteAction.newContainer, .pullImage, .reclaimSpace, .startAll, .stopAll, .buildImage, .newStack, .settings,
+                       .start("a"), .stop("a"), .restart("a"), .openTerminal("a")] {
+            XCTAssertEqual(PaletteAction(id: action.id), action)
+        }
+    }
+}

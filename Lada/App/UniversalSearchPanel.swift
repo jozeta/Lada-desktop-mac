@@ -21,6 +21,8 @@ final class UniversalSearchPanel: ObservableObject {
         }
     }
 
+    static func symbol(for kind: UniversalSearchResult.Kind) -> String { UniversalSearchResultsView.symbol(for: kind) }
+
     static let rowHeight: CGFloat = 46
     static let maxVisibleRows = 8
     static let chromeHeight: CGFloat = 64   // header, footer and insets
