@@ -8,9 +8,13 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.14.0** · [Changelog](CHANGELOG.md)
+**Version: 1.15.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
+
+## What's new in 1.15.0
+
+- **Vulnerability scanning (opt-in):** Settings → Advanced → Vulnerability Scanning, off by default. When on, Images gets **Scan for Vulnerabilities**: Låda saves the image to a private temporary folder and runs Trivy (`docker.io/aquasec/trivy:latest` by default, changeable) in a throwaway container, then shows severity counts, a filterable table and the version that fixes each finding. Enabling it pulls the scanner image and Trivy's vulnerability database from the internet. **Offline (skip database update)** and **Update Database** are in the same card.
 
 ## What's new in 1.14.0
 

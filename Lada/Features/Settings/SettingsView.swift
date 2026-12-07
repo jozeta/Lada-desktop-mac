@@ -595,6 +595,8 @@ public struct SettingsView: View {
             }
             .nordicFormPanel()
 
+            VulnerabilityScanningCard(appState: appState)
+
             NordicSectionHeader("Disk Space", info: "Removes what nothing uses, after showing you the list.")
             HStack {
                 Text("Remove stopped containers and unused images, volumes and networks.")

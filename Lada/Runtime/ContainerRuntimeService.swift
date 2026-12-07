@@ -54,6 +54,11 @@ public protocol ContainerRuntimeService: Sendable {
     func pruneImages(allUnused: Bool) async throws -> String
     func saveImage(reference: String, outputPath: String, platform: String?) async throws
     func loadImage(inputPath: String, force: Bool) async throws
+    /// Opt-in vulnerability scan: saves the image to a private temp folder and runs the scanner image
+    /// (Trivy) on it in a throwaway container. Returns the scanner's JSON report.
+    func scanImage(reference: String, scanner: String, offline: Bool, onPhase: @escaping @Sendable (ImageScanPhase) -> Void) async throws -> String
+    /// Downloads the scanner's vulnerability database into its cache volume.
+    func updateScannerDatabase(scanner: String) async throws -> String
 
     // Builds & Builder
     func getBuilderStatus() async throws -> BuilderStatusModel
@@ -99,5 +104,9 @@ public protocol ContainerRuntimeService: Sendable {
 }
 
 extension ContainerRuntimeService {
+    public func scanImage(reference: String, scanner: String, offline: Bool) async throws -> String {
+        try await scanImage(reference: reference, scanner: scanner, offline: offline, onPhase: { _ in })
+    }
+
     public func listRuntimeManagedContainers() async throws -> [ContainerModel] { [] }
 }

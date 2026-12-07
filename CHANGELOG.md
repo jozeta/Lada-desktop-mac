@@ -6,6 +6,23 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-07
+
+### Added
+
+- Opt-in vulnerability scanning of images with Trivy (Settings → Advanced → Vulnerability Scanning,
+  off by default). Turning it on pulls the scanner image (default `docker.io/aquasec/trivy:latest`,
+  changeable) and Trivy's vulnerability database from the internet; nothing else leaves the Mac
+- Images get **Scan for Vulnerabilities** (image detail and row menu, only while scanning is on).
+  Låda saves the image to a private temporary folder, runs the scanner in a throwaway container
+  (`--rm`, label `com.lada.role=scanner`, read-only mount, a `lada-trivy-cache` volume for the
+  database), shows "Saving image…" and "Scanning…", and deletes the folder afterwards, also on
+  failure or cancel. Cancelling stops the scanner container
+- The scan sheet shows Critical / High / Medium / Low / Unknown counts as filter chips, a text filter,
+  and a table with the version that fixes each finding. A report with no findings reads "No known
+  vulnerabilities found"
+- **Offline (skip database update)** setting and an **Update Database** button
+
 ## [1.14.0] - 2026-12-07
 
 ### Added

@@ -5,6 +5,7 @@ public struct ImagesView: View {
     @ObservedObject var appState: AppState
     @State private var inspectedImage: ImageModel?
     @State private var showTagSheetFor: ImageModel?
+    @State private var scanTarget: ImageModel?
     @State private var newTagInput = ""
     @State private var imagePendingDeletion: ImageModel?
     @State private var confirmPruneUnused = false
@@ -162,6 +163,9 @@ public struct ImagesView: View {
         }
         .sheet(item: $showTagSheetFor) { image in
             tagImageSheet(for: image)
+        }
+        .sheet(item: $scanTarget) { image in
+            ImageScanSheet(appState: appState, image: image) { scanTarget = nil }
         }
         .confirmationDialog(
             "Delete Image '\(imagePendingDeletion?.fullReference ?? "")'?",
@@ -364,6 +368,9 @@ public struct ImagesView: View {
                         Button("Save as Tar Archive…") {
                             saveTarArchive(for: img)
                         }
+                        if appState.preferences.vulnerabilityScanningEnabled {
+                            Button("Scan for Vulnerabilities…") { scanTarget = img }
+                        }
                         Divider()
                         Button("Copy Reference") {
                             NSPasteboard.general.clearContents()
@@ -418,6 +425,16 @@ public struct ImagesView: View {
                     Label("Tag", systemImage: "tag")
                 }
                 .controlSize(.small)
+
+                if appState.preferences.vulnerabilityScanningEnabled {
+                    Button {
+                        scanTarget = image
+                    } label: {
+                        Label("Scan for Vulnerabilities", systemImage: "checkmark.shield")
+                    }
+                    .controlSize(.small)
+                    .accessibilityIdentifier(AccessibilityID.imageScanButton)
+                }
 
                 Button {
                     appState.inspectTarget = InspectTarget(kind: .image, resourceID: image.fullReference)

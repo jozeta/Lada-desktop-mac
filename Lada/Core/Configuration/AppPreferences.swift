@@ -132,6 +132,12 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("lada.useSimulationWhenCLIMissing") public var useSimulationWhenCLIMissing: Bool = false
     /// Start containers whose restart policy is Always (or Unless stopped) when Låda launches.
     @AppStorage("lada.autoStartContainersAtLaunch") public var autoStartContainersAtLaunch: Bool = false
+    /// Opt-in image vulnerability scanning with Trivy. Off until you turn it on, because it pulls the
+    /// scanner image and its vulnerability database from the internet.
+    @AppStorage("lada.vulnerabilityScanningEnabled") public var vulnerabilityScanningEnabled: Bool = false
+    @AppStorage("lada.scannerImageReference") public var scannerImageReference: String = ImageScanCommands.defaultScanner
+    /// Scan without updating the vulnerability database first (`--skip-db-update`).
+    @AppStorage("lada.scannerOffline") public var scannerOffline: Bool = false
 
     public init() {}
 

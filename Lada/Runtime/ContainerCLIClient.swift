@@ -435,6 +435,56 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
         _ = try await runCLI(args, timeoutSeconds: 180)
     }
 
+    public func scanImage(reference: String, scanner: String, offline: Bool, onPhase: @escaping @Sendable (ImageScanPhase) -> Void) async throws -> String {
+        if let problem = ValidationUtils.validateImageReference(reference) { throw Self.scanError(problem) }
+        if let problem = ImageScanCommands.validate(scanner: scanner) { throw Self.scanError(problem) }
+        let scannerRef = scanner.trimmingCharacters(in: .whitespacesAndNewlines)
+        let directory = try ImageScanCommands.makeScanDirectory()
+        // Removed on success, failure and cancel alike.
+        defer { try? FileManager.default.removeItem(at: directory) }
+        guard ImageScanCommands.isSafeMountPath(directory.path) else {
+            throw Self.scanError("The temporary folder for the scan has a colon in its path, which a volume mount can't carry.")
+        }
+
+        onPhase(.saving)
+        _ = try await runCLI(
+            ImageScanCommands.saveArguments(reference: reference, tarPath: directory.appendingPathComponent("image.tar").path),
+            timeoutSeconds: 900
+        )
+        try Task.checkCancellation()
+
+        onPhase(.scanning)
+        let name = ImageScanCommands.containerName()
+        let args = ImageScanCommands.scanArguments(containerName: name, scanDirectory: directory.path, scanner: scannerRef, offline: offline)
+        let res = try await runScanner(args, containerName: name)
+        let out = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !out.isEmpty else { throw Self.scanError("The scanner finished without a report.") }
+        return out
+    }
+
+    public func updateScannerDatabase(scanner: String) async throws -> String {
+        if let problem = ImageScanCommands.validate(scanner: scanner) { throw Self.scanError(problem) }
+        let name = ImageScanCommands.containerName()
+        let args = ImageScanCommands.updateDatabaseArguments(containerName: name, scanner: scanner.trimmingCharacters(in: .whitespacesAndNewlines))
+        _ = try await runScanner(args, containerName: name)
+        return "Vulnerability database updated."
+    }
+
+    /// Runs the throwaway scanner container; cancelling the task stops it by name.
+    private func runScanner(_ args: [String], containerName: String) async throws -> CommandExecutionResult {
+        try await withTaskCancellationHandler {
+            try await runCLI(args, timeoutSeconds: 900)
+        } onCancel: {
+            // `--rm` removes the container once it stops.
+            Task { try? await self.stopContainer(id: containerName, timeoutSeconds: 5) }
+        }
+    }
+
+    private static func scanError(_ message: String) -> LadaError {
+        LadaError(category: .internalError, explanation: message,
+                  suggestedRemediation: "Check the scanner image under Settings → Advanced → Vulnerability scanning.", isRetryable: false)
+    }
+
     // MARK: - Builds & Builder
 
     public func getBuilderStatus() async throws -> BuilderStatusModel {

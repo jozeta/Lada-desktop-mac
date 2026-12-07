@@ -890,6 +890,25 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
         try record("loadImage:\(inputPath)")
     }
 
+    public func scanImage(reference: String, scanner: String, offline: Bool, onPhase: @escaping @Sendable (ImageScanPhase) -> Void) async throws -> String {
+        try record("scanImage:\(reference):scanner=\(scanner):offline=\(offline)")
+        onPhase(.saving)
+        onPhase(.scanning)
+        return Self.scanFixture
+    }
+
+    public func updateScannerDatabase(scanner: String) async throws -> String {
+        try record("updateScannerDatabase:\(scanner)")
+        return "Vulnerability database updated."
+    }
+
+    /// A small Trivy report for the mock runtime (the live app only ever shows what a scan reports).
+    static let scanFixture = """
+    {"SchemaVersion":2,"Results":[{"Target":"alpine (alpine 3.19)","Class":"os-pkgs","Type":"alpine","Vulnerabilities":[
+    {"VulnerabilityID":"CVE-2024-0001","PkgName":"openssl","InstalledVersion":"3.1.0-r0","FixedVersion":"3.1.1-r0","Severity":"HIGH","Title":"openssl: buffer overflow"},
+    {"VulnerabilityID":"CVE-2024-0002","PkgName":"busybox","InstalledVersion":"1.36.1-r0","Severity":"LOW","Title":"busybox: minor information leak"}]}]}
+    """
+
     // MARK: - Builds & Builder
 
     public func getBuilderStatus() async throws -> BuilderStatusModel {
