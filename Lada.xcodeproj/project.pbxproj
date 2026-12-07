@@ -48,6 +48,8 @@
 				Tests/UnitTests/TelemetryTests.swift,
 				Tests/UnitTests/TerminalScreenTests.swift,
 				Tests/UnitTests/ValidationAndRedactionTests.swift,
+				Tests/UnitTests/HostCapabilitiesTests.swift,
+				Tests/UnitTests/VirtualMachineTests.swift,
 			);
 			target = A10000020000000000000001 /* Lada */;
 		};
