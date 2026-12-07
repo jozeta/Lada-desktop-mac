@@ -6,6 +6,42 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-07
+
+### Added
+
+- Compose stacks read and apply more of the Compose file: `entrypoint` (string or list), `env_file`
+  (string, list or long form with `required: false`), `labels` (map or list), `user`, and
+  `build:` in its long form (`context`, `dockerfile`, `args`)
+- `env_file` paths are resolved against the compose file's folder. The `.env` format supports
+  comments, an `export` prefix and single or double quotes. `environment:` values win over the
+  file's. A missing file, or a relative path in a compose file that was never saved, stops the
+  start with a plain-words problem before anything is created
+- `healthcheck` (`test` as `CMD`, `CMD-SHELL` or a string; `interval`, `timeout`, `retries`,
+  `start_period`) and `depends_on` with `condition: service_healthy`: Låda runs the test inside
+  the dependency with `container exec` every interval, up to `retries` failures after the start
+  period, and starts the dependent service only once it passes. `CMD-SHELL` and string tests run as
+  `sh -c` inside the container
+- Services with `build:` are built first and tagged `<project>-<service>:latest` (or their
+  `image:`), then started from that image
+- Each stack gets its own network, `<project>_default`, on macOS 26 and later. On older macOS, or
+  when services of the stack already run on another network, the stack uses that network and the
+  stack log says why
+- Keys Låda doesn't apply (for example `restart`, `privileged`, `secrets`, `configs`) are listed in
+  the stack preview and the stack log instead of being dropped silently
+
+### Changed
+
+- Named volumes no longer get a fixed 2 GB size: a size is passed only when the compose file gives
+  one (`driver_opts: size:`), otherwise the runtime's default applies
+
+### Fixed
+
+- A named volume that can't be created is now shown in the stack log and stops the start, instead
+  of being ignored
+- Removing a service from a stack also removes its long-form `depends_on` entries (with their
+  `condition:` lines) from other services
+
 ## [1.13.4] - 2026-12-07
 
 ### Fixed

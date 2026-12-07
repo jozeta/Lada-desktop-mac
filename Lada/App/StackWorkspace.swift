@@ -115,23 +115,140 @@ public final class StackWorkspace: ObservableObject {
 
     // MARK: Lifecycle
 
-    /// Starts every service in dependency order (creating named volumes first).
+    /// How the health wait pauses between probes (tests replace it so they don't wait).
+    var healthSleep: @Sendable (Double) async -> Void = { seconds in
+        try? await Task.sleep(for: .seconds(seconds))
+    }
+
+    /// Starts the stack the way `compose up` does: checks env files and build contexts first, builds
+    /// `build:` services, creates named volumes and the stack's network, then starts every service
+    /// in dependency order, waiting for `service_healthy` dependencies to pass their health check.
     public func start(appState: AppState) async {
         isDeploying = true
-        consoleLines = ["==> Deploying stack '\(parsed.projectName)' (\(parsed.services.count) services)…"]
+        let stack = parsed
+        let composeDirectory = currentFileURL?.deletingLastPathComponent()
+        consoleLines = ["==> Deploying stack '\(stack.projectName)' (\(stack.services.count) services)…"]
         defer { isDeploying = false }
-
-        // 1. Ensure declared named volumes exist
-        let existingVolNames = Set(appState.volumes.map(\.name))
-        for vol in parsed.declaredVolumes where !existingVolNames.contains(vol) {
-            consoleLines.append("==> Creating named volume '\(vol)'…")
-            try? await appState.runtimeService.createVolume(
-                request: VolumeCreateRequest(name: vol, sizeSpec: "2G")
-            )
+        if !stack.unsupportedKeys.isEmpty {
+            consoleLines.append("    ! Not applied by Låda: \(stack.unsupportedKeys.joined(separator: ", "))")
         }
 
-        // 2. Deploy each service in topological order
-        for svc in parsed.topologicalServices {
+        // 0. Check what can be checked before anything is created.
+        let alreadyRunning = Set(stack.services.filter { svc in
+            appState.containers.first { $0.id == svc.containerName }?.state == .running
+        }.map(\.serviceName))
+        var environments: [String: [KeyValueEntry]] = [:]
+        var builds: [(service: ComposeServiceSpec, request: ImageBuildRequest)] = []
+        var problems: [String] = []
+        for svc in stack.topologicalServices {
+            switch ComposeEnvFile.environment(for: svc, composeDirectory: composeDirectory) {
+            case .success(let env): environments[svc.serviceName] = env
+            case .failure(let problem): problems.append(problem.message)
+            }
+            guard !(svc.buildContext ?? "").isEmpty, !alreadyRunning.contains(svc.serviceName) else { continue }
+            switch ComposeParser.buildImageRequest(
+                for: svc,
+                composeDirectory: composeDirectory,
+                cpus: appState.preferences.defaultBuildCPUs,
+                memoryMB: appState.preferences.defaultBuildMemoryMB
+            ) {
+            case .success(let request): builds.append((svc, request))
+            case .failure(let problem): problems.append(problem.message)
+            }
+        }
+        guard problems.isEmpty else {
+            consoleLines += problems.map { "    ✗ \($0)" }
+            consoleLines.append("==> Nothing was started. Fix the problems above, then start the stack again.")
+            return
+        }
+
+        // 1. Build images for `build:` services.
+        var failed = Set<String>()
+        for build in builds {
+            let tag = build.request.tags.first ?? build.service.imageReference
+            consoleLines.append("==> Building image '\(tag)' for '\(build.service.serviceName)'…")
+            do {
+                _ = try await appState.runtimeService.buildImage(request: build.request) { _ in }
+                consoleLines.append("    ✓ Built '\(tag)'")
+            } catch {
+                failed.insert(build.service.serviceName)
+                consoleLines.append("    ✗ Build of '\(build.service.serviceName)' failed: \(SecretRedactor.redact(error.localizedDescription))")
+            }
+        }
+
+        // 2. Named volumes: a size only when the file gives one. A volume that can't be created
+        // stops the deploy, since services would start without their data.
+        let existingVolNames = Set(appState.volumes.map(\.name))
+        for vol in stack.declaredVolumes where !existingVolNames.contains(vol) {
+            consoleLines.append("==> Creating named volume '\(vol)'…")
+            do {
+                try await appState.runtimeService.createVolume(request: stack.volumeCreateRequest(for: vol))
+            } catch {
+                consoleLines.append("    ✗ Could not create volume '\(vol)': \(SecretRedactor.redact(error.localizedDescription))")
+                consoleLines.append("==> Stopped before starting services. Fix the volume, then start the stack again.")
+                await appState.refreshAll(isUserInitiated: false)
+                return
+            }
+        }
+
+        // 3. The stack's own network (macOS 26+).
+        let runningNetworks = stack.services.compactMap { svc in
+            appState.containers.first { $0.id == svc.containerName && $0.state == .running }?.configuration.configuredNetworks.first
+        }
+        var network = ComposeParser.stackNetwork(
+            for: stack,
+            networksSupported: appState.capabilities.networkManagement.isEnabledByDefault,
+            runningMemberNetworks: runningNetworks
+        )
+        if let note = network.note { consoleLines.append("    ! \(note)") }
+        if network.name != "default" && !appState.networks.contains(where: { $0.id == network.name }) {
+            consoleLines.append("==> Creating network '\(network.name)'…")
+            do {
+                try await appState.runtimeService.createNetwork(request: NetworkCreateRequest(
+                    name: network.name,
+                    labels: [KeyValueEntry(key: "com.lada.compose.project", value: stack.projectName)]
+                ))
+            } catch {
+                consoleLines.append("    ! Could not create network '\(network.name)': \(SecretRedactor.redact(error.localizedDescription)) The stack uses the 'default' network instead.")
+                network = ("default", nil)
+            }
+        }
+
+        // 4. Services in dependency order.
+        var healthResults: [String: Bool] = [:]
+        for svc in stack.topologicalServices {
+            if failed.contains(svc.serviceName) { continue }
+            if let blocker = svc.dependsOn.first(where: { failed.contains($0) }) {
+                failed.insert(svc.serviceName)
+                consoleLines.append("    ✗ Not starting '\(svc.serviceName)': '\(blocker)' didn't start.")
+                continue
+            }
+            var unhealthyDependency: String?
+            for dep in svc.dependsOn {
+                switch svc.condition(for: dep) {
+                case .serviceStarted:
+                    continue
+                case .serviceCompletedSuccessfully:
+                    consoleLines.append("    ! '\(svc.serviceName)' waits for '\(dep)' to start, not to finish: Låda doesn't track one-off services.")
+                case .serviceHealthy:
+                    if healthResults[dep] == nil, let depSpec = stack.services.first(where: { $0.serviceName == dep }) {
+                        if let check = depSpec.healthcheck {
+                            healthResults[dep] = await waitForHealth(of: depSpec, check: check, appState: appState)
+                        } else {
+                            consoleLines.append("    ! '\(dep)' has no healthcheck, so '\(svc.serviceName)' starts without waiting for it.")
+                            healthResults[dep] = true
+                        }
+                    }
+                    if healthResults[dep] == false { unhealthyDependency = dep }
+                }
+                if unhealthyDependency != nil { break }
+            }
+            if let dep = unhealthyDependency {
+                failed.insert(svc.serviceName)
+                consoleLines.append("    ✗ Not starting '\(svc.serviceName)': '\(dep)' did not become healthy.")
+                continue
+            }
+
             if let existing = appState.containers.first(where: { $0.id == svc.containerName }) {
                 if existing.state == .running {
                     consoleLines.append("==> Service '\(svc.serviceName)' (\(svc.containerName)) is already running.")
@@ -148,15 +265,17 @@ public final class StackWorkspace: ObservableObject {
             let resolved = ComposeParser.serviceDNSAliases(
                 for: svc,
                 defaultDNSDomain: dnsDomain,
-                claimedNames: ComposeParser.claimedDNSNames(in: appState.containers, network: "default", defaultDNSDomain: dnsDomain, excluding: svc.containerName)
+                claimedNames: ComposeParser.claimedDNSNames(in: appState.containers, network: network.name, defaultDNSDomain: dnsDomain, excluding: svc.containerName)
             )
             for note in resolved.notes {
                 consoleLines.append("    ! \(note)")
             }
+            var deployed = svc
+            deployed.environment = environments[svc.serviceName] ?? svc.environment
             let req = ComposeParser.buildContainerRequest(
-                for: svc,
-                projectName: parsed.projectName,
-                networkName: "default",
+                for: deployed,
+                projectName: stack.projectName,
+                networkName: network.name,
                 defaultCPUs: appState.preferences.defaultContainerCPUs,
                 defaultMemoryMB: appState.preferences.defaultContainerMemoryMB,
                 dnsAliases: resolved.aliases
@@ -170,17 +289,17 @@ public final class StackWorkspace: ObservableObject {
                 let id = try await appState.runtimeService.createOrRunContainer(request: req)
                 consoleLines.append("    ✓ Started '\(id)'")
             } catch {
-                consoleLines.append("    ✗ Failed to start '\(svc.serviceName)': \(error.localizedDescription)")
+                failed.insert(svc.serviceName)
+                consoleLines.append("    ✗ Failed to start '\(svc.serviceName)': \(SecretRedactor.redact(error.localizedDescription))")
             }
         }
 
         await appState.refreshAll(isUserInitiated: false)
-        consoleLines.append("==> Stack '\(parsed.projectName)' orchestration finished.")
+        consoleLines.append("==> Stack '\(stack.projectName)' orchestration finished.")
         await refreshLogs(appState: appState)
 
         // Success = every service's container exists and runs. Then the window is cleared for the
         // next stack; the compose file is remembered so the stack can be reopened from Containers.
-        let stack = parsed
         let allRunning = !stack.services.isEmpty && stack.services.allSatisfy { svc in
             appState.containers.first { $0.id == svc.containerName }?.state == .running
         }
@@ -192,6 +311,41 @@ public final class StackWorkspace: ObservableObject {
             consoleLines = []
             logsText = ""
             tab = .services
+        }
+    }
+
+    /// Runs the service's health check inside its container until it passes or runs out of retries.
+    private func waitForHealth(of svc: ComposeServiceSpec, check: ComposeHealthcheck, appState: AppState) async -> Bool {
+        let shown = SecretRedactor.redact(ShellWords.join(check.test))
+        consoleLines.append("==> Waiting for '\(svc.serviceName)' to be healthy (\(shown), every \(ComposeDuration.format(check.intervalSeconds)), up to \(max(1, check.retries)) failures)…")
+        let runtime = appState.runtimeService
+        let id = svc.containerName
+        let result = await ComposeHealthWaiter.wait(check: check, probe: {
+            await Self.probe(runtime: runtime, containerID: id, command: check.test, timeoutSeconds: check.timeoutSeconds)
+        }, sleep: healthSleep)
+        switch result {
+        case .healthy(let attempts):
+            consoleLines.append("    ✓ '\(svc.serviceName)' is healthy (check \(attempts)).")
+            return true
+        case .unhealthy(let attempts):
+            consoleLines.append("    ✗ '\(svc.serviceName)' failed its health check (\(attempts) checks).")
+            return false
+        }
+    }
+
+    /// One health probe: `container exec <id> <test…>`, passed when it exits 0 within the timeout.
+    nonisolated static func probe(runtime: ContainerRuntimeService, containerID: String, command: [String], timeoutSeconds: Double) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                (try? await runtime.execCommand(containerID: containerID, command: command, user: nil, workdir: nil, env: []))?.exitStatus == 0
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(max(0.1, timeoutSeconds)))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
         }
     }
 

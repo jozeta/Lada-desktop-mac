@@ -21,6 +21,27 @@ public struct ComposeServiceSpec: Identifiable, Codable, Sendable, Equatable {
     public var memoryLimitMB: Int?
     /// `cpus:` rounded up to whole vCPUs (the runtime allots whole CPUs); nil uses the default.
     public var cpuLimit: Int?
+    /// `entrypoint:` as words (string form split like a shell); empty keeps the image's.
+    public var entrypoint: [String] = []
+    /// `env_file:` entries as written (relative paths resolve against the compose file's folder).
+    public var envFiles: [ComposeEnvFileReference] = []
+    /// `healthcheck:`; nil when absent or disabled.
+    public var healthcheck: ComposeHealthcheck?
+    /// `labels:` (map or `key=value` list).
+    public var labels: [KeyValueEntry] = []
+    /// `user:` (`name`, `uid` or `uid:gid`).
+    public var user: String = ""
+    /// `depends_on:` long-form conditions; services not listed here use `service_started`.
+    public var dependsOnConditions: [String: ComposeDependsCondition] = [:]
+    /// `build: dockerfile:` (relative to the build context).
+    public var dockerfile: String?
+    /// `build: args:`.
+    public var buildArgs: [KeyValueEntry] = []
+
+    /// The condition `depends_on` sets for `dependency` (`service_started` unless the long form says otherwise).
+    public func condition(for dependency: String) -> ComposeDependsCondition {
+        dependsOnConditions[dependency] ?? .serviceStarted
+    }
 
     public init(
         serviceName: String,
@@ -61,19 +82,36 @@ public struct ParsedComposeStack: Sendable, Equatable {
     public var declaredNetworks: [String]
     public var declaredVolumes: [String]
     public var warnings: [String]
+    /// Keys Låda doesn't apply, as dotted paths (`services.web.privileged`, `secrets`), in file order.
+    public var unsupportedKeys: [String]
+    /// Sizes given in the file for named volumes (`driver_opts: size:`), by volume name.
+    public var volumeSizes: [String: String]
 
     public init(
         projectName: String,
         services: [ComposeServiceSpec] = [],
         declaredNetworks: [String] = [],
         declaredVolumes: [String] = [],
-        warnings: [String] = []
+        warnings: [String] = [],
+        unsupportedKeys: [String] = [],
+        volumeSizes: [String: String] = [:]
     ) {
         self.projectName = projectName
         self.services = services
         self.declaredNetworks = declaredNetworks
         self.declaredVolumes = declaredVolumes
         self.warnings = warnings
+        self.unsupportedKeys = unsupportedKeys
+        self.volumeSizes = volumeSizes
+    }
+
+    /// The stack's own network, named the way Compose names it: `<project>_default`.
+    public var networkName: String { "\(projectName)_default" }
+
+    /// `volume create` for a named volume: a size only when the file gives one, otherwise the
+    /// runtime's default.
+    public func volumeCreateRequest(for name: String) -> VolumeCreateRequest {
+        VolumeCreateRequest(name: name, sizeSpec: volumeSizes[name] ?? "")
     }
 
     /// Returns services ordered topologically so dependencies (`depends_on`) start first.
@@ -1013,12 +1051,23 @@ public enum ComposeParser {
         }
     }
 
+    /// Top-level keys Låda reads (`version` is obsolete and ignored, as Compose does).
+    static let supportedTopLevelKeys: Set<String> = ["name", "services", "networks", "volumes", "version"]
+    /// Service keys Låda applies when it starts a stack.
+    static let supportedServiceKeys: Set<String> = [
+        "image", "container_name", "build", "command", "entrypoint", "env_file", "environment", "healthcheck",
+        "labels", "user", "working_dir", "mem_limit", "cpus", "ports", "volumes", "depends_on", "networks"
+    ]
+    static let supportedBuildKeys: Set<String> = ["context", "dockerfile", "args"]
+
     public static func parse(yaml: String, defaultProjectName: String = "stack") -> ParsedComposeStack {
         var projectName = defaultProjectName
         var services: [ComposeServiceSpec] = []
         var declaredNetworks: [String] = []
         var declaredVolumes: [String] = []
         var warnings: [String] = []
+        var unsupportedKeys: [String] = []
+        var volumeSizes: [String: String] = [:]
 
         enum TopSection {
             case none
@@ -1035,6 +1084,22 @@ public enum ComposeParser {
             case dependsOn
             case networks
             case command
+            case entrypoint
+            case envFile
+            case healthcheck
+            case labels
+            case build
+        }
+
+        /// `healthcheck:` as read, turned into a `ComposeHealthcheck` when the service ends.
+        struct HealthDraft {
+            var testList: [String]?
+            var testShell: String?
+            var interval: Double?
+            var timeout: Double?
+            var retries: Int?
+            var startPeriod: Double?
+            var disabled = false
         }
 
         var topSection: TopSection = .none
@@ -1043,27 +1108,77 @@ public enum ComposeParser {
         var commandItems: [String] = []
         var subSection: ServiceSubsection = .none
         var inNetworkAliases = false
+        var health = HealthDraft()
+        var healthKey = ""
+        var buildKey = ""
+        var lastDependency: String?
+        /// Indent of the names under top-level `networks:` / `volumes:` (the first entry's).
+        var sectionNameIndent: Int?
+        var currentVolume: String?
+        var inDriverOpts = false
+
+        func finishHealthcheck(_ draft: HealthDraft) -> ComposeHealthcheck? {
+            guard !draft.disabled else { return nil }
+            var test: [String]
+            if let shell = draft.testShell {
+                test = ["sh", "-c", shell]
+            } else if let list = draft.testList, let kind = list.first?.uppercased() {
+                switch kind {
+                case "CMD": test = Array(list.dropFirst())
+                case "CMD-SHELL": test = ["sh", "-c", list.dropFirst().joined(separator: " ")]
+                default: return nil   // NONE, or a form Compose doesn't define
+                }
+            } else {
+                return nil   // no test: the image's own HEALTHCHECK, which the runtime doesn't run
+            }
+            guard !test.isEmpty else { return nil }
+            return ComposeHealthcheck(
+                test: test,
+                intervalSeconds: draft.interval ?? 30,
+                timeoutSeconds: draft.timeout ?? 30,
+                retries: draft.retries ?? 3,
+                startPeriodSeconds: draft.startPeriod ?? 0
+            )
+        }
 
         func flushCurrentService() {
             guard var svc = currentService else { return }
+            svc.healthcheck = finishHealthcheck(health)
+            health = HealthDraft()
+            let builds = !(svc.buildContext ?? "").isEmpty
             if svc.imageReference.isEmpty {
-                svc.imageReference = "docker.io/library/alpine:latest"
-                warnings.append("Service '\(svc.serviceName)' had no 'image:' field; defaulted to alpine:latest.")
-            } else if !svc.imageReference.contains("/") {
+                if builds {
+                    // Compose tags a built image `<project>-<service>`.
+                    svc.imageReference = "\(projectName)-\(svc.serviceName):latest"
+                } else {
+                    svc.imageReference = "docker.io/library/alpine:latest"
+                    warnings.append("Service '\(svc.serviceName)' had no 'image:' field; defaulted to alpine:latest.")
+                }
+            } else if !builds && !svc.imageReference.contains("/") {
                 svc.imageReference = "docker.io/library/\(svc.imageReference)"
             }
-            // Apply Apple container ext4 compatibility defaults for Postgres/MySQL when mounted
-            if svc.imageReference.lowercased().contains("postgres") {
-                let hasPGData = svc.environment.contains { $0.key.uppercased() == "PGDATA" }
-                if !hasPGData {
-                    svc.environment.append(KeyValueEntry(key: "PGDATA", value: "/var/lib/postgresql/data/pgdata"))
+            if !builds {
+                // Apply Apple container ext4 compatibility defaults for Postgres/MySQL when mounted
+                if svc.imageReference.lowercased().contains("postgres") {
+                    let hasPGData = svc.environment.contains { $0.key.uppercased() == "PGDATA" }
+                    if !hasPGData {
+                        svc.environment.append(KeyValueEntry(key: "PGDATA", value: "/var/lib/postgresql/data/pgdata"))
+                    }
                 }
-            }
-            if svc.imageReference.lowercased().contains("mysql") && svc.commandOverride.isEmpty {
-                svc.commandOverride = "--datadir=/var/lib/mysql/data"
+                if svc.imageReference.lowercased().contains("mysql") && svc.commandOverride.isEmpty {
+                    svc.commandOverride = "--datadir=/var/lib/mysql/data"
+                }
             }
             services.append(svc)
             currentService = nil
+        }
+
+        /// `key: value` or `key=value` (list item already stripped of `-`).
+        func keyValue(_ item: String, separator: Character) -> KeyValueEntry? {
+            guard let sep = item.firstIndex(of: separator) else { return nil }
+            let key = unquote(item[..<sep])
+            guard !key.isEmpty else { return nil }
+            return KeyValueEntry(key: key, value: unquote(item[item.index(after: sep)...]))
         }
 
         let rawLines = yaml.components(separatedBy: .newlines)
@@ -1085,6 +1200,10 @@ public enum ComposeParser {
             if indent == 0 {
                 flushCurrentService()
                 subSection = .none
+                sectionNameIndent = nil
+                currentVolume = nil
+                inDriverOpts = false
+                let key = String(trimmed[..<(trimmed.firstIndex(of: ":") ?? trimmed.endIndex)])
                 if trimmed.hasPrefix("name:") {
                     let val = unquote(trimmed.dropFirst("name:".count))
                     if !val.isEmpty { projectName = sanitizeIdentifier(val) }
@@ -1097,23 +1216,38 @@ public enum ComposeParser {
                     topSection = .volumes
                 } else {
                     topSection = .none
+                    if !key.hasPrefix("x-") && !supportedTopLevelKeys.contains(key) && !unsupportedKeys.contains(key) {
+                        unsupportedKeys.append(key)
+                    }
                 }
                 continue
             }
 
             switch topSection {
             case .networks:
-                if indent <= 4, trimmed.hasSuffix(":") {
-                    let netName = unquote(trimmed.dropLast())
+                if sectionNameIndent == nil { sectionNameIndent = indent }
+                if indent == sectionNameIndent, let colon = trimmed.firstIndex(of: ":") {
+                    let netName = unquote(trimmed[..<colon])
                     if !netName.isEmpty && !declaredNetworks.contains(netName) {
                         declaredNetworks.append(netName)
                     }
                 }
             case .volumes:
-                if indent <= 4, trimmed.hasSuffix(":") {
-                    let volName = unquote(trimmed.dropLast())
+                if sectionNameIndent == nil { sectionNameIndent = indent }
+                if indent == sectionNameIndent, let colon = trimmed.firstIndex(of: ":") {
+                    let volName = unquote(trimmed[..<colon])
+                    currentVolume = volName
+                    inDriverOpts = false
                     if !volName.isEmpty && !declaredVolumes.contains(volName) {
                         declaredVolumes.append(volName)
+                    }
+                } else if let volume = currentVolume, let colon = trimmed.firstIndex(of: ":") {
+                    let key = String(trimmed[..<colon]).trimmingCharacters(in: .whitespaces)
+                    if key == "driver_opts" {
+                        inDriverOpts = true
+                    } else if inDriverOpts, key == "size" {
+                        let size = unquote(trimmed[trimmed.index(after: colon)...])
+                        if !size.isEmpty, ByteSizeSpec.bytes(size) != nil { volumeSizes[volume] = size }
                     }
                 }
             case .services:
@@ -1150,6 +1284,9 @@ public enum ComposeParser {
                         case "build":
                             if !val.isEmpty {
                                 currentService?.buildContext = val
+                            } else {
+                                buildKey = ""
+                                subSection = .build
                             }
                         case "command":
                             // Stored as one shell-style string, which is also what the stack
@@ -1163,6 +1300,23 @@ public enum ComposeParser {
                             } else {
                                 currentService?.commandOverride = val
                             }
+                        case "entrypoint":
+                            currentService?.entrypoint = ShellWords.composeCommand(val)
+                            if val.isEmpty { subSection = .entrypoint }
+                        case "env_file":
+                            if val.isEmpty {
+                                subSection = .envFile
+                            } else {
+                                let paths = ShellWords.flowList(val) ?? [val]
+                                currentService?.envFiles = paths.filter { !$0.isEmpty }.map { ComposeEnvFileReference(path: $0) }
+                            }
+                        case "healthcheck":
+                            healthKey = ""
+                            subSection = .healthcheck
+                        case "labels":
+                            subSection = .labels
+                        case "user":
+                            currentService?.user = val
                         case "mem_limit":
                             if let bytes = ByteSizeSpec.bytes(val.replacingOccurrences(of: "\"", with: "")), bytes > 0 {
                                 currentService?.memoryLimitMB = Int(max(1, bytes / 1_048_576))
@@ -1180,11 +1334,15 @@ public enum ComposeParser {
                         case "volumes":
                             subSection = .volumes
                         case "depends_on":
+                            lastDependency = nil
                             subSection = .dependsOn
                         case "networks":
                             subSection = .networks
                         default:
-                            break
+                            if !key.hasPrefix("x-"), let name = currentService?.serviceName {
+                                let path = "services.\(name).\(key)"
+                                if !unsupportedKeys.contains(path) { unsupportedKeys.append(path) }
+                            }
                         }
                     }
                     continue
@@ -1196,6 +1354,76 @@ public enum ComposeParser {
                     if trimmed.hasPrefix("-") {
                         commandItems.append(unquote(trimmed.dropFirst()))
                         currentService?.commandOverride = ShellWords.join(commandItems)
+                    }
+                case .entrypoint:
+                    if trimmed.hasPrefix("-") {
+                        currentService?.entrypoint.append(unquote(trimmed.dropFirst()))
+                    }
+                case .envFile:
+                    if trimmed.hasPrefix("-") {
+                        let item = unquote(trimmed.dropFirst())
+                        if item.hasPrefix("path:") {
+                            let path = unquote(item.dropFirst("path:".count))
+                            if !path.isEmpty { currentService?.envFiles.append(ComposeEnvFileReference(path: path)) }
+                        } else if !item.isEmpty {
+                            currentService?.envFiles.append(ComposeEnvFileReference(path: item))
+                        }
+                    } else if trimmed.hasPrefix("required:"), let last = currentService?.envFiles.indices.last {
+                        let value = unquote(trimmed.dropFirst("required:".count)).lowercased()
+                        currentService?.envFiles[last].required = !["false", "no", "off"].contains(value)
+                    } else if trimmed.hasPrefix("path:"), let last = currentService?.envFiles.indices.last {
+                        currentService?.envFiles[last].path = unquote(trimmed.dropFirst("path:".count))
+                    }
+                case .healthcheck:
+                    if trimmed.hasPrefix("-") {
+                        if healthKey == "test" {
+                            health.testList = (health.testList ?? []) + [unquote(trimmed.dropFirst())]
+                        }
+                    } else if indent == 6, let colon = trimmed.firstIndex(of: ":") {
+                        healthKey = String(trimmed[..<colon]).trimmingCharacters(in: .whitespaces)
+                        let val = unquote(trimmed[trimmed.index(after: colon)...])
+                        switch healthKey {
+                        case "test":
+                            if let list = ShellWords.flowList(val) {
+                                health.testList = list
+                            } else if !val.isEmpty {
+                                health.testShell = val
+                            }
+                        case "interval": health.interval = ComposeDuration.seconds(val)
+                        case "timeout": health.timeout = ComposeDuration.seconds(val)
+                        case "start_period": health.startPeriod = ComposeDuration.seconds(val)
+                        case "retries": health.retries = Int(val)
+                        case "disable": health.disabled = ["true", "yes", "on"].contains(val.lowercased())
+                        default: break
+                        }
+                    }
+                case .labels:
+                    if trimmed.hasPrefix("-") {
+                        if let entry = keyValue(unquote(trimmed.dropFirst()), separator: "=") {
+                            currentService?.labels.append(entry)
+                        }
+                    } else if let entry = keyValue(trimmed, separator: ":") {
+                        currentService?.labels.append(entry)
+                    }
+                case .build:
+                    if indent == 6, !trimmed.hasPrefix("-"), let colon = trimmed.firstIndex(of: ":") {
+                        buildKey = String(trimmed[..<colon]).trimmingCharacters(in: .whitespaces)
+                        let val = unquote(trimmed[trimmed.index(after: colon)...])
+                        switch buildKey {
+                        case "context": currentService?.buildContext = val
+                        case "dockerfile": currentService?.dockerfile = val.isEmpty ? nil : val
+                        case "args": break
+                        default:
+                            if !buildKey.hasPrefix("x-"), let name = currentService?.serviceName {
+                                let path = "services.\(name).build.\(buildKey)"
+                                if !unsupportedKeys.contains(path) { unsupportedKeys.append(path) }
+                            }
+                        }
+                    } else if buildKey == "args" {
+                        let entry = trimmed.hasPrefix("-")
+                            ? keyValue(unquote(trimmed.dropFirst()), separator: "=")
+                            : keyValue(trimmed, separator: ":")
+                        if let entry { currentService?.buildArgs.append(entry) }
                     }
                 case .ports:
                     if trimmed.hasPrefix("-") {
@@ -1237,6 +1465,12 @@ public enum ComposeParser {
                         let dep = sanitizeIdentifier(unquote(trimmed.dropLast()))
                         if !dep.isEmpty {
                             currentService?.dependsOn.append(dep)
+                            lastDependency = dep
+                        }
+                    } else if indent > 6, trimmed.hasPrefix("condition:"), let dep = lastDependency {
+                        let value = unquote(trimmed.dropFirst("condition:".count))
+                        if let condition = ComposeDependsCondition(rawValue: value), condition != .serviceStarted {
+                            currentService?.dependsOnConditions[dep] = condition
                         }
                     }
                 case .networks:
@@ -1286,7 +1520,9 @@ public enum ComposeParser {
             services: services,
             declaredNetworks: declaredNetworks,
             declaredVolumes: declaredVolumes,
-            warnings: warnings
+            warnings: warnings,
+            unsupportedKeys: unsupportedKeys,
+            volumeSizes: volumeSizes
         )
     }
 
@@ -1366,9 +1602,12 @@ public enum ComposeParser {
     ) -> ContainerCreateRequest {
         // Compose semantics: `command:` replaces the image's CMD and keeps its ENTRYPOINT, so
         // entrypoint scripts (database init, config templating) still run. Strings are split
-        // like a shell does (quotes group words); the list form is taken as is.
-        let cmdArgs = ShellWords.composeCommand(service.commandOverride)
-        let entryOverride = ""
+        // like a shell does (quotes group words); the list form is taken as is. An `entrypoint:`
+        // becomes `--entrypoint <first word>` with its other words ahead of the command.
+        let cmdArgs = Array(service.entrypoint.dropFirst()) + ShellWords.composeCommand(service.commandOverride)
+        let entryOverride = service.entrypoint.first ?? ""
+        // The file's own labels, minus any that would pose as Låda's stack bookkeeping.
+        let userLabels = service.labels.filter { !$0.key.hasPrefix("com.lada.compose.") }
 
         return ContainerCreateRequest(
             name: service.containerName,
@@ -1377,6 +1616,7 @@ public enum ComposeParser {
             entrypointOverride: entryOverride,
             commandArguments: cmdArgs,
             workingDirectory: service.workingDirectory,
+            userSpec: service.user,
             publishedPorts: service.publishedPorts,
             networkName: networkName,
             dnsAliases: dnsAliases,
@@ -1384,7 +1624,7 @@ public enum ComposeParser {
             environmentVariables: service.environment,
             cpus: service.cpuLimit ?? defaultCPUs,
             memoryMB: service.memoryLimitMB ?? defaultMemoryMB,
-            labels: [
+            labels: userLabels + [
                 KeyValueEntry(key: "com.lada.compose.project", value: projectName),
                 KeyValueEntry(key: "com.lada.compose.service", value: service.serviceName)
             ] + (service.dependsOn.isEmpty ? [] : [
@@ -1392,6 +1632,55 @@ public enum ComposeParser {
                 KeyValueEntry(key: StackStartOrder.dependsOnLabel, value: service.dependsOn.joined(separator: ","))
             ])
         )
+    }
+
+    /// The image build for a `build:` service: context (and `dockerfile`, relative to it) resolved
+    /// against the compose file's folder, tagged with the service's image.
+    public static func buildImageRequest(
+        for service: ComposeServiceSpec,
+        composeDirectory: URL?,
+        cpus: Int,
+        memoryMB: Int
+    ) -> Result<ImageBuildRequest, ComposeProblem> {
+        let context = (service.buildContext ?? "").trimmingCharacters(in: .whitespaces)
+        guard !context.isEmpty else {
+            return .failure(ComposeProblem("Service '\(service.serviceName)' has no build context."))
+        }
+        guard let contextURL = ComposePaths.resolve(context, composeDirectory: composeDirectory) else {
+            return .failure(ComposeProblem("Service '\(service.serviceName)' builds from '\(context)', a path relative to the compose file. Save the compose file first so Låda knows which folder it is in."))
+        }
+        var containerfile = ""
+        if let dockerfile = service.dockerfile?.trimmingCharacters(in: .whitespaces), !dockerfile.isEmpty {
+            containerfile = ComposePaths.resolve(dockerfile, composeDirectory: contextURL)?.path ?? dockerfile
+        }
+        return .success(ImageBuildRequest(
+            contextDirectory: contextURL.path,
+            containerfilePath: containerfile,
+            tags: [service.imageReference],
+            buildArgs: service.buildArgs,
+            cpus: cpus,
+            memoryMB: memoryMB
+        ))
+    }
+
+    /// The network a stack's services join: its own `<project>_default` where the host supports
+    /// user networks (macOS 26+), else the built-in `default`. Services already running on
+    /// another network keep the stack there, so old and new members can still reach each other.
+    public static func stackNetwork(
+        for stack: ParsedComposeStack,
+        networksSupported: Bool,
+        runningMemberNetworks: [String]
+    ) -> (name: String, note: String?) {
+        if let existing = runningMemberNetworks.first(where: { !$0.isEmpty }), existing != stack.networkName {
+            return (existing, "Services of this stack already run on network '\(existing)', so new ones join it too.")
+        }
+        guard networksSupported else {
+            return ("default", "This Mac doesn't support separate networks (macOS 26 or later), so the stack uses the 'default' network.")
+        }
+        guard ValidationUtils.isValidNetworkName(stack.networkName) else {
+            return ("default", "'\(stack.networkName)' isn't a valid network name, so the stack uses the 'default' network.")
+        }
+        return (stack.networkName, nil)
     }
 
     private static func parsePortSpec(_ raw: String) -> PortMapping? {

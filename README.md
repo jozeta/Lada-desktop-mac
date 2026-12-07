@@ -8,9 +8,13 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.13.4** · [Changelog](CHANGELOG.md)
+**Version: 1.14.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
+
+## What's new in 1.14.0
+
+- **Deeper Compose support:** stacks now apply `entrypoint`, `env_file` (resolved next to the compose file; a missing file is a plain-words problem), `labels`, `user` and long-form `build:`. `build:` services are built first and tagged `<project>-<service>:latest`. `healthcheck` plus `depends_on: condition: service_healthy` work: Låda runs the test inside the container with `container exec` and starts dependents only once it passes. Each stack gets its own `<project>_default` network on macOS 26+. Named volumes use the runtime's default size unless the file sets one, and a volume that can't be created stops the start. Keys Låda doesn't apply are listed in the stack preview.
 
 ## What's new in 1.13.4
 
@@ -90,7 +94,8 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 
 - **Starts Empty**: Build a stack yourself or start from a template. After a stack starts successfully, the screen clears and the stack lives on in Containers (Open in Stacks reopens its compose file).
 - **Two-Way Stack Builder**: Add or edit services with a form (image with autocomplete or an Image Library preset, ports, settings, storage, start order) or type in the Compose File tab. Both stay in sync, and only the affected service is rewritten, so your comments are kept.
-- **Dependency Order & DNS Aliases**: `depends_on` decides the start order, named volumes are created, and each service gets its name (plus Compose `aliases:`) as a DNS alias on the `default` network, so peers reach it as e.g. `db`. Single-label names need a default DNS domain (Settings → Resources & DNS → DNS Domains: Create, then Make Default; the Stacks section shows a Fix button when one is missing); without one the stack log says which aliases were skipped.
+- **Dependency Order & DNS Aliases**: `depends_on` decides the start order (with `condition: service_healthy`, the dependent waits until the dependency's `healthcheck` passes; Låda runs the test with `container exec` every `interval`, up to `retries` failures after `start_period`), `build:` services are built first (tagged `<project>-<service>:latest`), named volumes are created (a size only when `driver_opts: size:` gives one), and each service gets its name (plus Compose `aliases:`) as a DNS alias on the stack's own `<project>_default` network (macOS 26+; `default` on older macOS), so peers reach it as e.g. `db`. Single-label names need a default DNS domain (Settings → Resources & DNS → DNS Domains: Create, then Make Default; the Stacks section shows a Fix button when one is missing); without one the stack log says which aliases were skipped.
+- **Compose Keys**: `image`, `build` (`context`, `dockerfile`, `args`), `container_name`, `command`, `entrypoint`, `environment`, `env_file` (relative paths resolve next to the compose file, so save it first; `required: false` skips a missing file), `labels`, `user`, `working_dir`, `ports`, `volumes`, `depends_on`, `networks` aliases, `healthcheck`, `mem_limit` and `cpus`. Anything else (for example `restart`, `privileged`, `secrets`) is listed in the stack preview as not applied.
 - **25 Templates**: Website + PostgreSQL + Redis, WordPress + MySQL, LAMP (PHP + MariaDB + phpMyAdmin), Ghost + MySQL, Nextcloud + PostgreSQL + Redis, Drupal, Joomla, MediaWiki, Directus, Keycloak, n8n, Matomo, Metabase, Odoo, MongoDB + Mongo Express, PostgreSQL + Adminer, Gitea + PostgreSQL, Prometheus + Grafana, Uptime Kuma, Python API + Redis, NATS + Valkey, RabbitMQ, Caddy reverse proxy, Mailpit + private registry, and Vault (dev mode). Images are pinned to arm64 builds and passwords are generated per use. Apps that reach their database by service name (`db`) need the default DNS domain described above; without it they stop when they can't connect. Open and save any `.yml`/`.yaml` compose file, with recent files.
 
 ### 6. Docker Hub Image Library
@@ -143,7 +148,7 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 | **Local DNS Domains** | `container system dns list \| create \| delete` (create and delete need administrator rights); default domain in `config.toml` `[dns] domain` (`system property set` was removed in 1.0.0) | **Supported** — Settings → Resources & DNS; create and delete run with `sudo` in Terminal.app, Låda never holds the password |
 | **Container Lifecycle** | `container run \| create \| start \| stop \| kill \| delete \| clean \| prune \| ls \| inspect \| logs \| stats \| exec \| export` (Låda's Restart is `stop` + `start`; upstream has no `restart`) | **Supported** — Container table with stack groups, creation wizard, 8-tab inspector, live command preview, Kill submenu with signal choice, Inspect JSON sheet |
 | **In-Container File Browser** | `container copy` for transfers; `container exec` (no shell) for `ls`, `mkdir`, `rm`, `stat` | **Supported** — Directory browser, editor for text files up to 1 MiB (keeps mode and owner on save), byte-exact upload and download |
-| **Multi-Container Stacks** | `docker-compose.yml` / `compose.yaml` orchestration | **Supported** — Topological service ordering, named volumes, service names as DNS aliases on the `default` network (needs a default DNS domain for single-label names) |
+| **Multi-Container Stacks** | `docker-compose.yml` / `compose.yaml` orchestration | **Supported** — Topological service ordering, `build:`, `healthcheck` with `service_healthy` waits (via `container exec`), `env_file`, named volumes, a `<project>_default` network per stack on macOS 26+, service names as DNS aliases (needs a default DNS domain for single-label names) |
 | **DNS Aliases** | `--network <name>,alias=<name>` (1.6.0+) | **Supported** — Create Container wizard (validated against upstream rules), Networking tab, Compose `aliases:` |
 | **Interactive Terminal** | `container exec -i -t <id> <shell>` | **Supported** — Native POSIX pseudo-terminal (`openpty`) with an xterm-compatible screen model, and a macOS `Terminal.app` launcher |
 | **OCI Images & Docker Hub** | `container image list \| inspect \| pull \| push \| tag \| delete \| prune \| save \| load` | **Supported** — Multi-platform variant inspection, layer history, tar archive save/load, Docker Hub catalog |
@@ -181,6 +186,7 @@ Lada/
 │   ├── Utilities/
 │   │   ├── ComposeParser.swift            # Multi-container docker-compose.yml parser & topological planner
 │   │   ├── ComposeDocument.swift          # Edits one service block at a time (two-way Stacks sync)
+│   │   ├── ComposeDeploy.swift            # env_file, healthcheck wait, durations for stack starts
 │   │   ├── DockerfileCompletionEngine.swift # Context-aware Dockerfile completions
 │   │   ├── ResourceGraph.swift            # Node Graph model, relationships and layout algorithms
 │   │   ├── UniversalSearch.swift          # Search across every resource

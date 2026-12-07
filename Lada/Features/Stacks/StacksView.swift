@@ -270,6 +270,9 @@ public struct StacksView: View {
                         }
                     }
                 }
+                if !parsedStack.unsupportedKeys.isEmpty {
+                    unsupportedKeysNote
+                }
                 ForEach(Array(parsedStack.topologicalServices.enumerated()), id: \.element.id) { index, svc in
                     serviceCard(for: svc, stepNumber: index + 1)
                 }
@@ -295,6 +298,21 @@ public struct StacksView: View {
             .padding(NordicTheme.Spacing.l)
             }
         }
+    }
+
+    /// Keys in the compose file that Låda reads but doesn't apply, so nothing is silently dropped.
+    private var unsupportedKeysNote: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Not applied when this stack starts", systemImage: "info.circle")
+                .font(.system(size: 11.5, weight: .semibold))
+            Text(parsedStack.unsupportedKeys.joined(separator: ", "))
+                .font(.system(size: 11.5, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(NordicTheme.statusAmber)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(AccessibilityID.stacksUnsupportedKeys)
     }
 
     /// The empty start: a confirmation after a successful start, then the two ways to begin.

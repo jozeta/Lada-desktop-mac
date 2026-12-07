@@ -74,6 +74,7 @@ public enum AccessibilityID {
     public static let dnsCreateMakeDefault = "lada.dns.create.makeDefault"
     public static let stacksDNSBanner = "lada.stacks.dnsBanner"
     public static let stacksDNSFix = "lada.stacks.dnsBanner.fix"
+    public static let stacksUnsupportedKeys = "lada.stacks.unsupportedKeys"
     public static let reclaimSheet = "lada.reclaim.sheet"
     public static let reclaimAllImages = "lada.reclaim.allImages"
     public static let reclaimFreed = "lada.reclaim.freed"

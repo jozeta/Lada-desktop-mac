@@ -10,13 +10,33 @@ public enum ComposeDocument {
     /// `ComposeParser` reads back.
     public static func serviceBlock(_ svc: ComposeServiceSpec, projectName: String) -> String {
         var lines = ["  \(svc.serviceName):"]
-        if let build = svc.buildContext, !build.isEmpty { lines.append("    build: \(quoted(build))") }
-        if !svc.imageReference.isEmpty { lines.append("    image: \(svc.imageReference)") }
+        if let build = svc.buildContext, !build.isEmpty {
+            let dockerfile = (svc.dockerfile ?? "").trimmingCharacters(in: .whitespaces)
+            if dockerfile.isEmpty && svc.buildArgs.isEmpty {
+                lines.append("    build: \(quoted(build))")
+            } else {
+                lines.append("    build:")
+                lines.append("      context: \(quoted(build))")
+                if !dockerfile.isEmpty { lines.append("      dockerfile: \(quoted(dockerfile))") }
+                if !svc.buildArgs.isEmpty {
+                    lines.append("      args:")
+                    for arg in svc.buildArgs { lines.append("        \(arg.key): \(quoted(arg.value))") }
+                }
+            }
+        }
+        // A built service's generated tag (`<project>-<service>:latest`) isn't written back.
+        let generatedTag = "\(projectName)-\(svc.serviceName):latest"
+        if !svc.imageReference.isEmpty && !(svc.buildContext != nil && svc.imageReference == generatedTag) {
+            lines.append("    image: \(svc.imageReference)")
+        }
         if !svc.containerName.isEmpty && svc.containerName != "\(projectName)-\(svc.serviceName)" {
             lines.append("    container_name: \(svc.containerName)")
         }
+        if !svc.entrypoint.isEmpty { lines.append("    entrypoint: \(flowList(svc.entrypoint))") }
         let command = svc.commandOverride.trimmingCharacters(in: .whitespaces)
         if !command.isEmpty { lines.append("    command: \(quoted(command))") }
+        let user = svc.user.trimmingCharacters(in: .whitespaces)
+        if !user.isEmpty { lines.append("    user: \(quoted(user))") }
         if let cpus = svc.cpuLimit { lines.append("    cpus: \(cpus)") }
         if let mb = svc.memoryLimitMB { lines.append("    mem_limit: \(mb % 1024 == 0 ? "\(mb / 1024)g" : "\(mb)m")") }
         let workdir = svc.workingDirectory.trimmingCharacters(in: .whitespaces)
@@ -26,6 +46,17 @@ public enum ComposeDocument {
             for p in svc.publishedPorts {
                 let host = p.hostAddress.isEmpty || p.hostAddress == "127.0.0.1" ? "\(p.hostPort)" : "\(p.hostAddress):\(p.hostPort)"
                 lines.append("      - \"\(host):\(p.containerPort)\(p.proto == "udp" ? "/udp" : "")\"")
+            }
+        }
+        if !svc.envFiles.isEmpty {
+            lines.append("    env_file:")
+            for ref in svc.envFiles {
+                if ref.required {
+                    lines.append("      - \(quoted(ref.path))")
+                } else {
+                    lines.append("      - path: \(quoted(ref.path))")
+                    lines.append("        required: false")
+                }
             }
         }
         let env = svc.environment.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -40,9 +71,33 @@ public enum ComposeDocument {
                 lines.append("      - \(source):\(m.destination)\(m.readOnly ? ":ro" : "")")
             }
         }
+        if !svc.labels.isEmpty {
+            lines.append("    labels:")
+            for label in svc.labels { lines.append("      \(label.key): \(quoted(label.value))") }
+        }
+        if let hc = svc.healthcheck {
+            lines.append("    healthcheck:")
+            if hc.test.count == 3, hc.test[0] == "sh", hc.test[1] == "-c" {
+                lines.append("      test: \(flowList(["CMD-SHELL", hc.test[2]]))")
+            } else {
+                lines.append("      test: \(flowList(["CMD"] + hc.test))")
+            }
+            let defaults = ComposeHealthcheck(test: [])
+            if hc.intervalSeconds != defaults.intervalSeconds { lines.append("      interval: \(ComposeDuration.format(hc.intervalSeconds))") }
+            if hc.timeoutSeconds != defaults.timeoutSeconds { lines.append("      timeout: \(ComposeDuration.format(hc.timeoutSeconds))") }
+            if hc.retries != defaults.retries { lines.append("      retries: \(hc.retries)") }
+            if hc.startPeriodSeconds != defaults.startPeriodSeconds { lines.append("      start_period: \(ComposeDuration.format(hc.startPeriodSeconds))") }
+        }
         if !svc.dependsOn.isEmpty {
             lines.append("    depends_on:")
-            for d in svc.dependsOn { lines.append("      - \(d)") }
+            if svc.dependsOnConditions.isEmpty {
+                for d in svc.dependsOn { lines.append("      - \(d)") }
+            } else {
+                for d in svc.dependsOn {
+                    lines.append("      \(d):")
+                    lines.append("        condition: \(svc.condition(for: d).rawValue)")
+                }
+            }
         }
         if !svc.networkAliases.isEmpty {
             lines.append("    networks:")
@@ -51,6 +106,20 @@ public enum ComposeDocument {
             for a in svc.networkAliases { lines.append("          - \(a)") }
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// A YAML flow sequence with every item double-quoted (`["a", "b c"]`), as `ShellWords.flowList` reads it.
+    static func flowList(_ items: [String]) -> String {
+        let quotedItems = items.map { item in
+            "\"" + item.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }
+        return "[" + quotedItems.joined(separator: ", ") + "]"
+    }
+
+    /// Keys in the file that Låda doesn't apply when it starts the stack (`services.web.privileged`,
+    /// `secrets`, …), for the stack preview.
+    public static func unsupportedKeys(in yaml: String) -> [String] {
+        ComposeParser.parse(yaml: yaml).unsupportedKeys
     }
 
     /// Quotes a scalar when YAML (or the parser) could misread it; otherwise leaves it bare.
@@ -101,12 +170,19 @@ public enum ComposeDocument {
         // Remove "- name" entries under depends_on.
         var result: [String] = []
         var inDependsOn = false
+        /// Indent of a removed long-form entry (`name:`); its nested `condition:` lines go with it.
+        var removedEntryIndent: Int?
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let indent = line.prefix { $0 == " " }.count
+            if let entryIndent = removedEntryIndent, !trimmed.isEmpty {
+                if indent > entryIndent { continue }
+                removedEntryIndent = nil
+            }
             if trimmed.hasPrefix("depends_on:") { inDependsOn = true; result.append(line); continue }
             if inDependsOn && indent <= 4 && !trimmed.isEmpty { inDependsOn = false }
-            if inDependsOn && (trimmed == "- \(name)" || trimmed == "- \"\(name)\"" || trimmed == "\(name):") { continue }
+            if inDependsOn && (trimmed == "- \(name)" || trimmed == "- \"\(name)\"") { continue }
+            if inDependsOn && (trimmed == "\(name):" || trimmed == "\"\(name)\":") { removedEntryIndent = indent; continue }
             result.append(line)
         }
         // A `depends_on:` left without entries would confuse readers; drop it.
