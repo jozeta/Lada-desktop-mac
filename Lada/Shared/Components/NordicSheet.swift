@@ -139,16 +139,20 @@ struct NordicFormSection<Content: View>: View {
 /// The exact command a sheet will run, selectable, with a copy button. Secrets are redacted.
 struct NordicCommandPreview: View {
     let arguments: [String]
+    /// The command runs with `sudo` in Terminal.app instead of directly from Låda.
+    var withSudoInTerminal = false
 
     var body: some View {
-        let command = SecretRedactor.formatCommandPreview(executable: "container", arguments: arguments)
+        let command = (withSudoInTerminal ? "sudo " : "") + SecretRedactor.formatCommandPreview(executable: "container", arguments: arguments)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 Text("COMMAND")
                     .font(NordicTheme.sectionHeaderFont)
                     .tracking(0.6)
                     .foregroundStyle(NordicTheme.secondaryText)
-                NordicInfoTip("Låda runs exactly this with Apple's `container` CLI, without a shell.", title: "Command")
+                NordicInfoTip(withSudoInTerminal
+                              ? "Terminal runs exactly this, with sudo, after you type your Mac password. Låda never sees the password."
+                              : "Låda runs exactly this with Apple's `container` CLI, without a shell.", title: "Command")
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()

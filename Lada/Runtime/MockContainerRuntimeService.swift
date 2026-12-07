@@ -391,6 +391,16 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
         return lock.withLock { simulatedDNSDomains }
     }
 
+    /// The sandbox stand-in for `sudo container system dns create|delete`, which the live app runs
+    /// in Terminal.app (see `PrivilegedCommandScript`).
+    public func simulateDNSDomainChange(create: Bool, name: String) throws {
+        try record(create ? "createDNSDomain:\(name)" : "deleteDNSDomain:\(name)")
+        lock.withLock {
+            simulatedDNSDomains.removeAll { $0 == name }
+            if create { simulatedDNSDomains.append(name); simulatedDNSDomains.sort() }
+        }
+    }
+
     // MARK: - Containers
 
     public func listContainers(includeStopped: Bool) async throws -> [ContainerModel] {

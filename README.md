@@ -8,21 +8,16 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.10.0** · [Changelog](CHANGELOG.md)
+**Version: 1.11.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.10.0
+## What's new in 1.11.0
 
-- **Kill and signals:** a Kill submenu (TERM by default, plus INT, HUP, USR1, USR2, QUIT, and KILL as its own destructive item) in the container right-click menu, the inspector's More menu and the bulk bar.
-- **Save as Image…:** turns a container's filesystem into an image (`container commit`, runtime 1.6.0 or newer).
-- **Inspect:** the runtime's own JSON for containers, networks, volumes and images, with Copy.
-- **Builder card:** Start, Stop and Delete on the Overview's BuildKit card.
-- **Advanced build options** in the Dockerfile editor: build arguments, target stage, no cache, pull, labels, secrets, SSH and output.
-- **Log In Again** on Registries uses the password saved in your Keychain.
-- **Runtime 1.7.1:** uses the CPU share the runtime reports in `container stats` when it has one; internal networks note that outbound TCP still works on 1.7.1 and older.
-
-Older versions: see [CHANGELOG.md](CHANGELOG.md).
+- **DNS Domains** in Settings → Resources & DNS: list, create and delete local DNS domains, and make one the default. Create and Delete open Terminal, which runs the command with `sudo` (you type your Mac password there); Make Default edits only `[dns] domain` in the runtime's `config.toml` and offers to restart the runtime services.
+- **Stacks:** "This template needs a DNS domain", with a Fix button, when services reach each other by name and no default domain is set.
+- **Error fixes:** common failures are explained in plain words, with buttons to create a DNS domain, start the container system, start the builder, pull a missing image or find a free host port.
+- Hints that still pointed to the removed `container system property set` now point to the DNS Domains card.
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).
 
@@ -80,7 +75,7 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 
 - **Starts Empty**: Build a stack yourself or start from a template. After a stack starts successfully, the screen clears and the stack lives on in Containers (Open in Stacks reopens its compose file).
 - **Two-Way Stack Builder**: Add or edit services with a form (image with autocomplete or an Image Library preset, ports, settings, storage, start order) or type in the Compose File tab. Both stay in sync, and only the affected service is rewritten, so your comments are kept.
-- **Dependency Order & DNS Aliases**: `depends_on` decides the start order, named volumes are created, and each service gets its name (plus Compose `aliases:`) as a DNS alias on the `default` network, so peers reach it as e.g. `db`. Single-label names need a default DNS domain (`container system dns create test`, then `container system property set dns.domain test`); without one the stack log says which aliases were skipped.
+- **Dependency Order & DNS Aliases**: `depends_on` decides the start order, named volumes are created, and each service gets its name (plus Compose `aliases:`) as a DNS alias on the `default` network, so peers reach it as e.g. `db`. Single-label names need a default DNS domain (Settings → Resources & DNS → DNS Domains: Create, then Make Default; the Stacks section shows a Fix button when one is missing); without one the stack log says which aliases were skipped.
 - **25 Templates**: Website + PostgreSQL + Redis, WordPress + MySQL, LAMP (PHP + MariaDB + phpMyAdmin), Ghost + MySQL, Nextcloud + PostgreSQL + Redis, Drupal, Joomla, MediaWiki, Directus, Keycloak, n8n, Matomo, Metabase, Odoo, MongoDB + Mongo Express, PostgreSQL + Adminer, Gitea + PostgreSQL, Prometheus + Grafana, Uptime Kuma, Python API + Redis, NATS + Valkey, RabbitMQ, Caddy reverse proxy, Mailpit + private registry, and Vault (dev mode). Images are pinned to arm64 builds and passwords are generated per use. Apps that reach their database by service name (`db`) need the default DNS domain described above; without it they stop when they can't connect. Open and save any `.yml`/`.yaml` compose file, with recent files.
 
 ### 6. Docker Hub Image Library
@@ -115,6 +110,8 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 - **ⓘ Info Tips**: hover cards explain sections, settings and form fields across the app.
 - **Create Sheets**: networks, volumes, machines and registry logins share one layout with live validation (duplicate names, overlapping subnets, sizes vs. free space), a command preview and plain-language hints.
 - **Appearance**: ten accent themes shown as swatches, light/dark/system, and an Interface Density setting (Compact: smaller controls, tighter panels and rows).
+- **DNS Domains** (Settings → Resources & DNS): list, create and delete local DNS domains, and choose the default domain. Creating or deleting one needs your Mac password: Låda opens Terminal, which runs `sudo container system dns create|delete <name>`, and then watches the domain list for up to 90 seconds. Make Default writes only `[dns] domain` in `~/.config/container/config.toml` (or `$XDG_CONFIG_HOME/container/config.toml` when that is set in Låda's own environment; a value only in your shell profile doesn't reach an app opened from the Dock) and offers to restart the runtime services, which read the file when they start. A symlinked file is edited at its target with its permissions kept. If `dns` is written in a form Låda doesn't edit safely (a dotted key such as `dns.domain = …`, an inline table, a quoted `["dns"]` header, mixed line endings), Låda leaves the file alone and shows the lines to change by hand.
+- **Error fixes**: common failures are explained in plain words with a fix button: create a missing DNS domain, start the container system, start the builder, pull a missing image, or find a free host port.
 - **About**: version, runtime and Mac details with Copy Version Info.
 
 ### 11. Menu Bar Popover
@@ -128,6 +125,7 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 |---|---|---|
 | **Host Baseline** | Apple silicon (`arm64`) + macOS 26+ | **Supported** — Verified by `RuntimeDiscoveryService` & `RuntimeHealthService` |
 | **System Lifecycle** | `container system start \| stop \| status \| version \| df \| logs \| property \| dns \| kernel` | **Supported** — Dashboard, Setup Wizard, Menu Bar Popover, and Settings → System & Runtime |
+| **Local DNS Domains** | `container system dns list \| create \| delete` (create and delete need administrator rights); default domain in `config.toml` `[dns] domain` (`system property set` was removed in 1.0.0) | **Supported** — Settings → Resources & DNS; create and delete run with `sudo` in Terminal.app, Låda never holds the password |
 | **Container Lifecycle** | `container run \| create \| start \| stop \| kill \| delete \| clean \| prune \| ls \| inspect \| logs \| stats \| exec \| export` (Låda's Restart is `stop` + `start`; upstream has no `restart`) | **Supported** — Container table with stack groups, creation wizard, 8-tab inspector, live command preview, Kill submenu with signal choice, Inspect JSON sheet |
 | **In-Container File Browser** | `container copy` for transfers; `container exec` (no shell) for `ls`, `mkdir`, `rm`, `stat` | **Supported** — Directory browser, editor for text files up to 1 MiB (keeps mode and owner on save), byte-exact upload and download |
 | **Multi-Container Stacks** | `docker-compose.yml` / `compose.yaml` orchestration | **Supported** — Topological service ordering, named volumes, service names as DNS aliases on the `default` network (needs a default DNS domain for single-label names) |

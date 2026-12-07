@@ -22,6 +22,12 @@ public final class AppState: ObservableObject {
 
     private var currentInjectedService: ContainerRuntimeService?
 
+    /// The built-in Mock Sandbox (no CLI installed): privileged commands change the mock instead
+    /// of opening Terminal.
+    var sandboxMock: MockContainerRuntimeService? {
+        (runtimeService as? MockContainerRuntimeService).flatMap { $0 === mockService ? $0 : nil }
+    }
+
     // MARK: - Navigation & Global UI State
 
     @Published public var selectedSection: NavigationSection = .overview
@@ -66,6 +72,18 @@ public final class AppState: ObservableObject {
     @Published public var containerDisks: [String: ContainerDiskSnapshot] = [:]
     @Published public var systemProperties: SystemProperties = .init()
     @Published public var dnsDomains: [String] = []
+    /// The Create DNS Domain sheet, with this name filled in, while non-nil.
+    @Published public var dnsDomainCreateDraft: String?
+    /// Set after Låda wrote `[dns] domain` to `config.toml`: the services only read it on start.
+    @Published public var dnsDefaultNeedsRestart = false
+    /// The DNS domain being created or deleted in Terminal, while Låda waits for it.
+    @Published public internal(set) var dnsChangeInFlight: String?
+    /// A Settings tab to show the next time Settings appears (fix buttons, banners).
+    @Published public var requestedSettingsTab: String?
+    /// Opens a privileged `.command` script; Terminal.app runs it. Replaced in tests.
+    public var privilegedScriptLauncher: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// The runtime's user `config.toml` (see `ContainerConfigFile`). Replaced in tests.
+    public var containerConfigURL: URL = ContainerConfigFile.userConfigURL()
     @Published public var latestReleaseInfo: ReleaseAssetInfo?
 
     // MARK: - Resource Inventories

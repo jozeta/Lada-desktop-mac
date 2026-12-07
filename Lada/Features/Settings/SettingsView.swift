@@ -214,6 +214,15 @@ public struct SettingsView: View {
             }
             .frame(minWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onAppear(perform: openRequestedTab)
+        .onChange(of: appState.requestedSettingsTab) { _, _ in openRequestedTab() }
+    }
+
+    /// A fix button or banner asked for a particular tab.
+    private func openRequestedTab() {
+        guard let tab = appState.requestedSettingsTab else { return }
+        appState.requestedSettingsTab = nil
+        if Self.tabs.contains(where: { $0.id == tab }) { selectedTab = tab }
     }
 
     private var generalSection: some View {
@@ -377,8 +386,10 @@ public struct SettingsView: View {
             }
             .nordicFormPanel()
 
+            DNSDomainsCard(appState: appState)
+
             VStack(alignment: .leading, spacing: 8) {
-                NordicSectionHeader("Runtime System Properties (`container system property list`)", info: "Defaults the runtime applies to new containers and machines, read from `container system property list`. Change them with `container system property set`.")
+                NordicSectionHeader("Runtime System Properties (`container system property list`)", info: "Defaults the runtime applies to new containers and machines, read from `container system property list`. Change them in the runtime's config.toml (~/.config/container/config.toml), then restart the runtime services. Set the default DNS domain in DNS Domains above.")
                 LabeledContent("container.cpus", value: "\(appState.systemProperties.container.cpus)")
                     .font(NordicTheme.monoFontSmall)
                 LabeledContent("container.memory", value: appState.systemProperties.container.memory)

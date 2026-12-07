@@ -141,6 +141,18 @@ public enum ValidationUtils {
         }
     }
 
+    /// A local DNS domain for `container system dns create|delete` and the `[dns] domain` key:
+    /// lowercase labels of 1–63 letters, digits or hyphens (not starting or ending with a
+    /// hyphen), separated by single dots, with no leading or trailing dot. Checked before Låda
+    /// writes a name into a privileged Terminal script or into `config.toml`.
+    public static func isValidDNSDomainName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 253 else { return false }
+        let label = #"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"#
+        return name.split(separator: ".", omittingEmptySubsequences: false).allSatisfy {
+            String($0).range(of: label, options: .regularExpression) != nil
+        }
+    }
+
     /// Number of labels in an alias, ignoring a leading (subtree) or trailing dot.
     public static func dnsLabelCount(_ alias: String) -> Int {
         alias.split(separator: ".").count

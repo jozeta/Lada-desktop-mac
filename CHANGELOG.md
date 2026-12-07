@@ -6,6 +6,26 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-07
+
+- Settings → Resources & DNS: a DNS Domains card lists the local domains (`container system dns
+  list`) with Create…, Delete and Make Default. Create and Delete need administrator rights: Låda
+  opens Terminal, which runs `sudo container system dns create|delete <name>` (the name is checked
+  first), then checks the list every 2 seconds for up to 90 seconds and reports the result
+- Default DNS domain: Make Default writes only the `[dns] domain` key of the runtime's
+  `~/.config/container/config.toml` (`$XDG_CONFIG_HOME/container/config.toml` when set), leaving
+  every other line as it was, and offers Restart Runtime Services. A symlinked file is edited at
+  its target with its permissions kept, CRLF line endings are kept, and a file that sets `dns` in
+  another form (dotted key, inline table, quoted header) is left alone with the lines to change
+  by hand
+- Stacks: "This template needs a DNS domain" with a Fix button when services reach each other by
+  name and no default domain is set
+- Errors: a fixed set of rules explains common failures in plain words with fix buttons (create a
+  DNS domain, start the container system, start the builder, pull a missing image, find a free
+  host port)
+- Hints that still said `container system property set dns.domain` (removed in container 1.0.0)
+  now point to the DNS Domains card
+
 ## [1.10.0] - 2026-12-07
 
 - Containers: a Kill submenu (TERM is the default; INT, HUP, USR1, USR2, QUIT; KILL as a separate

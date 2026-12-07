@@ -1319,7 +1319,7 @@ public enum ComposeParser {
             let isSubtree = alias.hasPrefix(".")
             let singleLabel = ValidationUtils.dnsLabelCount(alias) < 2
             if singleLabel && (domain ?? "").isEmpty {
-                notes.append("'\(alias)' is not resolvable by name: set a default DNS domain (`container system dns create test`, then `container system property set dns.domain test`) or use a name like '\(alias).test'.")
+                notes.append("'\(alias)' is not resolvable by name: set a default DNS domain (Settings → Resources & DNS → DNS Domains: Create, then Make Default) or use a name like '\(alias).test'.")
                 continue
             }
             var canonical = alias.trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -1333,6 +1333,13 @@ public enum ComposeParser {
             aliases.append(alias)
         }
         return (Array(aliases.prefix(ValidationUtils.maximumDNSAliasesPerNetwork)), notes)
+    }
+
+    /// True when services would reach each other by a single-label name (their service name,
+    /// e.g. `db`) but no default DNS domain is set, so those names can't be registered.
+    public static func stackNeedsDNSDomain(_ stack: ParsedComposeStack, defaultDNSDomain: String?) -> Bool {
+        let domain = defaultDNSDomain?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) ?? ""
+        return domain.isEmpty && stack.services.count >= 2
     }
 
     /// Canonical alias names (see `serviceDNSAliases`) used by `containers`, for conflict checks.

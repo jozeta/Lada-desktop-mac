@@ -26,7 +26,8 @@ public struct MainWindowView: View {
                         NordicErrorBanner(
                             error: error,
                             onRetry: error.isRetryable ? { Task { await appState.refreshAll() } } : nil,
-                            onDismiss: { appState.activeError = nil }
+                            onDismiss: { appState.activeError = nil },
+                            onFix: { fix in Task { await appState.perform(fix) } }
                         )
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -66,6 +67,12 @@ public struct MainWindowView: View {
         }
         .sheet(isPresented: $appState.showSetupWizard) {
             SetupWizardView(appState: appState)
+        }
+        .sheet(item: Binding(
+            get: { appState.dnsDomainCreateDraft.map(DNSDomainDraft.init) },
+            set: { appState.dnsDomainCreateDraft = $0?.name }
+        )) { draft in
+            CreateDNSDomainSheet(appState: appState, suggested: draft.name) { appState.dnsDomainCreateDraft = nil }
         }
         .sheet(item: $appState.inspectTarget) { target in
             InspectSheet(appState: appState, target: target) { appState.inspectTarget = nil }

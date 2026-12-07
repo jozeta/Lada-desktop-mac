@@ -255,6 +255,9 @@ public struct StacksView: View {
                 emptyStart
             } else {
             VStack(alignment: .leading, spacing: NordicTheme.Spacing.m) {
+                if ComposeParser.stackNeedsDNSDomain(parsedStack, defaultDNSDomain: appState.systemProperties.dns.domain) {
+                    dnsDomainBanner
+                }
                 if existingCountInStack == 0 && !work.isDeploying {
                     howItWorks
                 }
@@ -419,11 +422,52 @@ public struct StacksView: View {
         .nordicPanel()
     }
 
+    /// Services reach each other by service name only with a default DNS domain.
+    private var dnsDomainBanner: some View {
+        HStack(alignment: .top, spacing: NordicTheme.Spacing.s) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(NordicTheme.statusAmber)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("This template needs a DNS domain")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(NordicTheme.primaryText)
+                Text("Services can reach each other by service name (such as db) only when a default DNS domain is set. If this stack's services connect to each other by name, set one before you start it.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(NordicTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button("Fix") {
+                if appState.dnsDomains.isEmpty {
+                    appState.presentCreateDNSDomain(suggested: FailureExplainer.suggestedDomain)
+                } else {
+                    // A domain exists but isn't the default: Make Default is in Settings.
+                    appState.requestedSettingsTab = "resources"
+                    appState.selectedSection = .settings
+                }
+            }
+            .controlSize(.small)
+            .help(appState.dnsDomains.isEmpty ? "Create a local DNS domain and make it the default" : "Choose the default DNS domain in Settings")
+            .accessibilityIdentifier(AccessibilityID.stacksDNSFix)
+        }
+        .padding(NordicTheme.Spacing.m)
+        .background(
+            RoundedRectangle(cornerRadius: NordicTheme.Radius.card, style: .continuous)
+                .fill(NordicTheme.statusAmber.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: NordicTheme.Radius.card, style: .continuous)
+                .strokeBorder(NordicTheme.statusAmber.opacity(0.3), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AccessibilityID.stacksDNSBanner)
+    }
+
     private var dnsHint: String {
         if let domain = appState.systemProperties.dns.domain, !domain.isEmpty {
             return "Services reach each other by service name (for example db), because the default DNS domain .\(domain) is set."
         }
-        return "To let services reach each other by name (for example db), set a default DNS domain once: container system dns create test, then container system property set dns.domain test."
+        return "To let services reach each other by name (for example db), set a default DNS domain once: Settings → Resources & DNS → DNS Domains, Create, then Make Default."
     }
 
     private func guideLine(_ number: String, _ text: String) -> some View {

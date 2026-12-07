@@ -97,7 +97,7 @@ final class DNSAliasTests: XCTestCase {
         let result = ComposeParser.serviceDNSAliases(for: db, defaultDNSDomain: nil, claimedNames: [])
         XCTAssertEqual(result.aliases, ["pg.test"])
         XCTAssertEqual(result.notes.count, 2)
-        XCTAssertTrue(result.notes[0].contains("dns.domain"))
+        XCTAssertTrue(result.notes[0].contains("DNS Domains"))
     }
 
     func testAliasesClaimedByOtherContainersAreSkipped() throws {

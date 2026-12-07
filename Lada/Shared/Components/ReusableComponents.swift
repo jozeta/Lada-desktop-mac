@@ -184,12 +184,15 @@ public struct NordicErrorBanner: View {
     public let error: LadaError
     public var onRetry: (() -> Void)?
     public var onDismiss: (() -> Void)?
+    /// Runs a fix from `FailureExplainer`; without it no fix buttons are shown.
+    public var onFix: ((FixAction) -> Void)?
     @State private var showTechnicalDetails = true
 
-    public init(error: LadaError, onRetry: (() -> Void)? = nil, onDismiss: (() -> Void)? = nil) {
+    public init(error: LadaError, onRetry: (() -> Void)? = nil, onDismiss: (() -> Void)? = nil, onFix: ((FixAction) -> Void)? = nil) {
         self.error = error
         self.onRetry = onRetry
         self.onDismiss = onDismiss
+        self.onFix = onFix
     }
 
     public var body: some View {
@@ -214,6 +217,22 @@ public struct NordicErrorBanner: View {
                     Text(error.explanation)
                         .font(.system(size: 12))
                         .foregroundStyle(NordicTheme.primaryText)
+                    if let explanation = FailureExplainer.explain(error) {
+                        Text(explanation.cause)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(NordicTheme.primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let onFix, !explanation.fixes.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(explanation.fixes, id: \.self) { fix in
+                                    Button(fix.title) { onFix(fix) }
+                                        .controlSize(.small)
+                                        .accessibilityIdentifier(AccessibilityID.errorFix(fix))
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
                     Text(error.suggestedRemediation)
                         .font(.system(size: 11))
                         .foregroundStyle(NordicTheme.secondaryText)

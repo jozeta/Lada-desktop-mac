@@ -62,4 +62,17 @@ public enum AccessibilityID {
     public static let buildOutput = "lada.editor.build.output"
     public static let registryLogInAgain = "lada.registries.logInAgain"
     public static let imageReferenceField = "lada.wizard.imageReference"
+    public static let dnsDomainsCard = "lada.settings.dns.card"
+    public static let dnsDomainCreateButton = "lada.settings.dns.create"
+    public static func dnsDomainDelete(_ name: String) -> String { "lada.settings.dns.delete.\(name)" }
+    public static func dnsDomainMakeDefault(_ name: String) -> String { "lada.settings.dns.makeDefault.\(name)" }
+    public static let dnsDomainClearDefault = "lada.settings.dns.clearDefault"
+    public static let dnsDomainConfirmDelete = "lada.settings.dns.confirmDelete"
+    public static let dnsRestartServices = "lada.settings.dns.restartServices"
+    public static let dnsCreateSheet = "lada.dns.create.sheet"
+    public static let dnsCreateName = "lada.dns.create.name"
+    public static let dnsCreateMakeDefault = "lada.dns.create.makeDefault"
+    public static let stacksDNSBanner = "lada.stacks.dnsBanner"
+    public static let stacksDNSFix = "lada.stacks.dnsBanner.fix"
+    public static func errorFix(_ fix: FixAction) -> String { "lada.error.fix.\(fix.identifierSuffix)" }
 }
