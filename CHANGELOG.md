@@ -6,6 +6,14 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.16.3] - 2026-12-07
+
+### Fixed
+
+- This Mac: the virtualization row now reads "Not signed for virtualization" when the build lacks
+  the entitlement, instead of a heading that said the opposite of its warning
+- README screenshots refreshed, with Virtual Machines added
+
 ## [1.16.2] - 2026-12-07
 
 ### Fixed

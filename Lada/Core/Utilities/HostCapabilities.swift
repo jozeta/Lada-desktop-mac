@@ -82,7 +82,7 @@ public struct HostCapabilities: Equatable, Sendable {
         let noVZ = "This Mac doesn't support Apple's Virtualization framework."
         var list: [HostFeature] = []
         list.append(HostFeature(
-            id: "entitlement", title: "Signed for virtualization", isAvailable: hasVirtualizationEntitlement,
+            id: "entitlement", title: hasVirtualizationEntitlement ? "Signed for virtualization" : "Not signed for virtualization", isAvailable: hasVirtualizationEntitlement,
             detail: hasVirtualizationEntitlement ? "Låda may start virtual machines." : Self.missingEntitlementMessage))
         list.append(HostFeature(
             id: "linuxGuests", title: "Linux virtual machines", isAvailable: virtualizationSupported,

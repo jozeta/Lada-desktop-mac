@@ -8,7 +8,7 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.16.2** · [Changelog](CHANGELOG.md)
+**Version: 1.16.3** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
@@ -44,7 +44,7 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 <tr>
 <td align="center"><img src="docs/screenshots/machines.png" width="300" alt="Machines"><br>Machines</td>
 <td align="center"><img src="docs/screenshots/node-graph.png" width="300" alt="Node graph"><br>Node graph</td>
-<td></td>
+<td align="center"><img src="docs/screenshots/virtual-machines.png" width="300" alt="Virtual machines"><br>Virtual machines</td>
 </tr>
 </table>
 
