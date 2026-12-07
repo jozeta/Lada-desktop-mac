@@ -6,6 +6,21 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.15.3] - 2026-12-07
+
+### Fixed
+
+- Bind mounts in a compose stack that point outside the compose file's folder (`../`, absolute or
+  `~` paths, or links that lead out) are listed with the other outside files and need Allow before
+  the stack starts. In a compose file that was never saved, every absolute or `~` bind mount needs
+  Allow, and a relative one is a plain-words problem. Relative bind mounts (`./data`) now resolve
+  against the compose file's folder, as in Compose
+- Editing a service in the stack builder keeps long-syntax `ports:` and `volumes:` entries
+  (`target:`/`published:`, `type:`/`source:`/`target:`), port ranges and anonymous volumes as they
+  were written, instead of deleting them. They are listed as not applied in the stack preview
+- An optional env file (`required: false`) that isn't a regular file or is over 1 MB is skipped
+  with a note in the stack log instead of stopping the start
+
 ## [1.15.2] - 2026-12-07
 
 ### Fixed

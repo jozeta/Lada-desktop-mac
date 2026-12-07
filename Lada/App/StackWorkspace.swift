@@ -184,9 +184,14 @@ public final class StackWorkspace: ObservableObject {
         var builds: [(service: ComposeServiceSpec, request: ImageBuildRequest)] = []
         var problems: [String] = []
         for svc in stack.topologicalServices {
-            switch ComposeEnvFile.environment(for: svc, composeDirectory: composeDirectory) {
+            var envNotes: [String] = []
+            switch ComposeEnvFile.environment(for: svc, composeDirectory: composeDirectory, notes: &envNotes) {
             case .success(let env): environments[svc.serviceName] = env
             case .failure(let problem): problems.append(problem.message)
+            }
+            consoleLines += envNotes.map { "    ! \($0)" }
+            if let problem = ComposeParser.relativeBindProblem(of: svc, composeDirectory: composeDirectory) {
+                problems.append(problem.message)
             }
             guard !(svc.buildContext ?? "").isEmpty, !alreadyRunning.contains(svc.serviceName) else { continue }
             switch ComposeParser.buildImageRequest(
@@ -317,7 +322,7 @@ public final class StackWorkspace: ObservableObject {
             for note in resolved.notes {
                 consoleLines.append("    ! \(note)")
             }
-            var deployed = svc
+            var deployed = ComposeParser.resolvingBindSources(of: svc, composeDirectory: composeDirectory)
             deployed.environment = environments[svc.serviceName] ?? svc.environment
             let req = ComposeParser.buildContainerRequest(
                 for: deployed,

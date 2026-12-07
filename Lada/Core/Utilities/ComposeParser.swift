@@ -39,7 +39,8 @@ public struct ComposeServiceSpec: Identifiable, Codable, Sendable, Equatable {
     public var buildArgs: [KeyValueEntry] = []
     /// Lines of the file Låda doesn't model, kept as written so editing the service in the form
     /// doesn't delete them. Keyed by where they go back: `""` (service level), `build`,
-    /// `healthcheck`, `depends_on.<service>`, and `networks` (the whole block).
+    /// `healthcheck`, `depends_on.<service>`, `ports` / `volumes` (long-syntax items), and
+    /// `networks` (the whole block).
     public var unmodelledLines: [String: [String]] = [:]
 
     /// The condition `depends_on` sets for `dependency` (`service_started` unless the long form says otherwise).
@@ -1118,6 +1119,8 @@ public enum ComposeParser {
         var healthKey = ""
         /// The whole `healthcheck:` block as written, kept when it turns into no check (disabled).
         var healthRaw: [String] = []
+        /// Indent of a kept (long-syntax) `ports:`/`volumes:` item; deeper lines belong to it.
+        var keptItemIndent: Int?
         var buildKey = ""
         var lastDependency: String?
         /// Indent of the names under top-level `networks:` / `volumes:` (the first entry's).
@@ -1362,10 +1365,12 @@ public enum ComposeParser {
                         case "working_dir":
                             currentService?.workingDirectory = val
                         case "ports":
+                            keptItemIndent = nil
                             subSection = .ports
                         case "environment":
                             subSection = .environment
                         case "volumes":
+                            keptItemIndent = nil
                             subSection = .volumes
                         case "depends_on":
                             lastDependency = nil
@@ -1476,10 +1481,18 @@ public enum ComposeParser {
                     }
                 case .ports:
                     if trimmed.hasPrefix("-") {
+                        keptItemIndent = nil
                         let spec = unquote(trimmed.dropFirst())
-                        if let pm = parsePortSpec(spec) {
+                        if !isLongFormItem(trimmed), let pm = parsePortSpec(spec) {
                             currentService?.publishedPorts.append(pm)
+                        } else {
+                            // Long syntax, ranges and the like: not applied, kept as written.
+                            noteUnsupported("ports (long syntax or ranges)")
+                            keep(verbatim, under: "ports")
+                            keptItemIndent = indent
                         }
+                    } else if let itemIndent = keptItemIndent, indent > itemIndent {
+                        keep(verbatim, under: "ports")
                     }
                 case .environment:
                     if trimmed.hasPrefix("-") {
@@ -1496,13 +1509,21 @@ public enum ComposeParser {
                     }
                 case .volumes:
                     if trimmed.hasPrefix("-") {
+                        keptItemIndent = nil
                         let spec = unquote(trimmed.dropFirst())
-                        if let mount = parseVolumeSpec(spec, projectName: projectName) {
+                        if !isLongFormItem(trimmed), let mount = parseVolumeSpec(spec, projectName: projectName) {
                             currentService?.volumes.append(mount)
                             if mount.kind == .volume && !declaredVolumes.contains(mount.source) {
                                 declaredVolumes.append(mount.source)
                             }
+                        } else {
+                            // Long syntax, anonymous volumes and the like: not applied, kept as written.
+                            noteUnsupported("volumes (long syntax or anonymous)")
+                            keep(verbatim, under: "volumes")
+                            keptItemIndent = indent
                         }
+                    } else if let itemIndent = keptItemIndent, indent > itemIndent {
+                        keep(verbatim, under: "volumes")
                     }
                 case .dependsOn:
                     if trimmed.hasPrefix("-") {
@@ -1736,6 +1757,13 @@ public enum ComposeParser {
             return ("default", "'\(stack.networkName)' isn't a valid network name, so the stack uses the 'default' network.")
         }
         return (stack.networkName, nil)
+    }
+
+    /// A list item in mapping form (`- target: 80`, `- {target: 80}`), not a short `a:b` string.
+    static func isLongFormItem(_ trimmedItem: String) -> Bool {
+        let item = trimmedItem.dropFirst().trimmingCharacters(in: .whitespaces)
+        if item.hasPrefix("{") { return true }
+        return item.range(of: #"^[A-Za-z_][A-Za-z0-9_]*:(\s|$)"#, options: .regularExpression) != nil
     }
 
     private static func parsePortSpec(_ raw: String) -> PortMapping? {

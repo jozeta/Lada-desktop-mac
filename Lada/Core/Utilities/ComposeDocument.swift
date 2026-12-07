@@ -7,7 +7,8 @@ public enum ComposeDocument {
     // MARK: - Serialization
 
     /// YAML lines (indented for the `services:` section) for one service, in the subset that
-    /// `ComposeParser` reads back, plus the lines it kept as written (`unmodelledLines`).
+    /// `ComposeParser` reads back, plus the lines it kept as written (`unmodelledLines`, including
+    /// long-syntax `ports:`/`volumes:` items, which follow the short ones).
     public static func serviceBlock(_ svc: ComposeServiceSpec, projectName: String) -> String {
         var lines = ["  \(svc.serviceName):"]
         let kept = svc.unmodelledLines
@@ -43,12 +44,13 @@ public enum ComposeDocument {
         if let mb = svc.memoryLimitMB { lines.append("    mem_limit: \(mb % 1024 == 0 ? "\(mb / 1024)g" : "\(mb)m")") }
         let workdir = svc.workingDirectory.trimmingCharacters(in: .whitespaces)
         if !workdir.isEmpty { lines.append("    working_dir: \(quoted(workdir))") }
-        if !svc.publishedPorts.isEmpty {
+        if !svc.publishedPorts.isEmpty || !(kept["ports"] ?? []).isEmpty {
             lines.append("    ports:")
             for p in svc.publishedPorts {
                 let host = p.hostAddress.isEmpty || p.hostAddress == "127.0.0.1" ? "\(p.hostPort)" : "\(p.hostAddress):\(p.hostPort)"
                 lines.append("      - \"\(host):\(p.containerPort)\(p.proto == "udp" ? "/udp" : "")\"")
             }
+            lines += kept["ports"] ?? []
         }
         if !svc.envFiles.isEmpty {
             lines.append("    env_file:")
@@ -66,12 +68,13 @@ public enum ComposeDocument {
             lines.append("    environment:")
             for e in env { lines.append("      \(e.key.trimmingCharacters(in: .whitespaces)): \(quoted(e.value))") }
         }
-        if !svc.volumes.isEmpty {
+        if !svc.volumes.isEmpty || !(kept["volumes"] ?? []).isEmpty {
             lines.append("    volumes:")
             for m in svc.volumes {
                 let source = m.kind == .volume ? (m.volumeName ?? m.source) : m.source
                 lines.append("      - \(source):\(m.destination)\(m.readOnly ? ":ro" : "")")
             }
+            lines += kept["volumes"] ?? []
         }
         if !svc.labels.isEmpty {
             lines.append("    labels:")

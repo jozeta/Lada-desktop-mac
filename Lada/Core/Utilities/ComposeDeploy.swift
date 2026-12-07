@@ -236,6 +236,17 @@ public enum ComposeEnvFile {
     /// replacing earlier ones (as in Compose). Missing required files and relative paths without
     /// a saved compose file are problems, not crashes.
     public static func environment(for service: ComposeServiceSpec, composeDirectory: URL?) -> Result<[KeyValueEntry], ComposeProblem> {
+        var notes: [String] = []
+        return environment(for: service, composeDirectory: composeDirectory, notes: &notes)
+    }
+
+    /// As above; optional (`required: false`) files that can't be used are skipped and explained
+    /// in `notes`.
+    public static func environment(
+        for service: ComposeServiceSpec,
+        composeDirectory: URL?,
+        notes: inout [String]
+    ) -> Result<[KeyValueEntry], ComposeProblem> {
         var merged: [KeyValueEntry] = []
         func set(_ entry: KeyValueEntry) {
             if let index = merged.firstIndex(where: { $0.key == entry.key }) {
@@ -256,10 +267,14 @@ public enum ComposeEnvFile {
                 return .failure(ComposeProblem("Service '\(service.serviceName)' needs env file '\(path)', but there is no file at \(url.path)."))
             }
             guard attributes[.type] as? FileAttributeType == .typeRegular else {
-                return .failure(ComposeProblem("Service '\(service.serviceName)' reads env file '\(path)', but \(url.path) isn't a regular file."))
+                let message = "Service '\(service.serviceName)' reads env file '\(path)', but \(url.path) isn't a regular file"
+                if !ref.required { notes.append(message + "; skipped (it is optional)."); continue }
+                return .failure(ComposeProblem(message + "."))
             }
             guard ((attributes[.size] as? NSNumber)?.intValue ?? 0) <= maximumFileBytes else {
-                return .failure(ComposeProblem("Service '\(service.serviceName)' reads env file '\(path)', which is larger than 1 MB; env files are short lists of settings."))
+                let message = "Service '\(service.serviceName)' reads env file '\(path)', which is larger than 1 MB"
+                if !ref.required { notes.append(message + "; skipped (it is optional)."); continue }
+                return .failure(ComposeProblem(message + "; env files are short lists of settings."))
             }
             guard let text = try? String(contentsOf: url, encoding: .utf8) else {
                 return .failure(ComposeProblem("Service '\(service.serviceName)' can't read env file '\(path)' (\(url.path)). Check that it is a UTF-8 text file you can open."))
@@ -274,7 +289,27 @@ public enum ComposeEnvFile {
 // MARK: - Files outside the stack's folder
 
 extension ComposeParser {
-    /// Build contexts, Dockerfiles and env files that resolve outside the compose file's folder,
+    /// The service with relative bind sources (`./data`) resolved against the compose file's
+    /// folder, as Compose does. Without a folder they stay as written (`relativeBindProblem`).
+    public static func resolvingBindSources(of service: ComposeServiceSpec, composeDirectory: URL?) -> ComposeServiceSpec {
+        var svc = service
+        for index in svc.volumes.indices where svc.volumes[index].kind == .bind {
+            if let url = ComposePaths.resolve(svc.volumes[index].source, composeDirectory: composeDirectory) {
+                svc.volumes[index].source = url.path
+            }
+        }
+        return svc
+    }
+
+    /// A plain-words problem when a never-saved compose file bind-mounts a relative path.
+    public static func relativeBindProblem(of service: ComposeServiceSpec, composeDirectory: URL?) -> ComposeProblem? {
+        guard composeDirectory == nil,
+              let mount = service.volumes.first(where: { $0.kind == .bind && ComposePaths.resolve($0.source, composeDirectory: nil) == nil })
+        else { return nil }
+        return ComposeProblem("Service '\(service.serviceName)' mounts '\(mount.source)', a path relative to the compose file. Save the compose file first so Låda knows which folder it is in.")
+    }
+
+    /// Build contexts, Dockerfiles, env files and bind mounts that resolve outside the compose file's folder,
     /// as `service: what path` lines. Låda shows these and asks before it reads or builds them,
     /// since a downloaded compose file could point at, say, `~/.aws/credentials`. Relative paths
     /// in a never-saved file can't be resolved (that is a separate problem) and aren't listed.
@@ -297,6 +332,11 @@ extension ComposeParser {
                 let path = ref.path.trimmingCharacters(in: .whitespaces)
                 guard !path.isEmpty else { continue }
                 check(ComposePaths.resolve(path, composeDirectory: composeDirectory), "env file", svc.serviceName)
+            }
+            // Bind mounts expose Mac folders to the container, so they count too (without a saved
+            // file, every absolute or `~` bind is outside).
+            for mount in svc.volumes where mount.kind == .bind && !mount.source.isEmpty {
+                check(ComposePaths.resolve(mount.source, composeDirectory: composeDirectory), "bind mount", svc.serviceName)
             }
         }
         return lines

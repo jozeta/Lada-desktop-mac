@@ -918,3 +918,124 @@ final class StackDeployHardeningTests: XCTestCase {
         XCTAssertTrue(mock.recordedOperations.contains("deleteNetwork:nettest_default"), "\(mock.recordedOperations)")
     }
 }
+
+// MARK: - Review fixes (1.15.3)
+
+final class ComposeDepthRound2Tests: XCTestCase {
+    private let dir = URL(fileURLWithPath: "/Users/me/shop")
+
+    func testBindMountsOutsideTheFolderNeedAllow() {
+        let stack = ComposeParser.parse(yaml: """
+        services:
+          app:
+            image: alpine
+            volumes:
+              - ./data:/data
+              - ../secrets:/secrets:ro
+              - /Library/Fonts:/host-fonts
+              - ~/.ssh:/root/.ssh
+              - named:/named
+        """)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        XCTAssertEqual(ComposeParser.pathsOutsideFolder(of: stack, composeDirectory: dir), [
+            "app: bind mount /Users/me/secrets",
+            "app: bind mount /Library/Fonts",
+            "app: bind mount \(home)/.ssh"
+        ])
+        // Never saved: every absolute or ~ bind counts as outside.
+        XCTAssertEqual(ComposeParser.pathsOutsideFolder(of: stack, composeDirectory: nil), [
+            "app: bind mount /Library/Fonts",
+            "app: bind mount \(home)/.ssh"
+        ])
+    }
+
+    func testRelativeBindSourcesResolveAgainstTheComposeFolderOnDeploy() throws {
+        let stack = ComposeParser.parse(yaml: "services:\n  app:\n    image: alpine\n    volumes:\n      - ./data:/data\n")
+        let svc = try XCTUnwrap(stack.services.first)
+        let resolved = ComposeParser.resolvingBindSources(of: svc, composeDirectory: dir)
+        XCTAssertEqual(resolved.volumes.first?.source, "/Users/me/shop/data")
+    }
+
+    private let longForm = """
+    services:
+      app:
+        image: nginx
+        ports:
+          - "8080:80"
+          - target: 443
+            published: 8443
+            protocol: tcp
+          - "3000-3005:3000-3005"
+        volumes:
+          - data:/data
+          - type: bind
+            source: ./site
+            target: /usr/share/nginx/html
+            read_only: true
+          - /cache
+    volumes:
+      data:
+    """
+
+    func testLongFormPortsAndVolumesSurviveAnEdit() throws {
+        let stack = ComposeParser.parse(yaml: longForm)
+        var app = try XCTUnwrap(stack.services.first)
+        XCTAssertEqual(app.publishedPorts.map(\.hostPort), [8080])
+        XCTAssertEqual(app.volumes.map(\.destination), ["/data"])
+        app.imageReference = "docker.io/library/nginx:1.31"
+        let rewritten = ComposeDocument.upsert(app, in: longForm)
+        for line in [
+            "      - target: 443", "        published: 8443", "        protocol: tcp", "      - \"3000-3005:3000-3005\"",
+            "      - type: bind", "        source: ./site", "        target: /usr/share/nginx/html", "        read_only: true",
+            "      - /cache", "      - \"8080:80\"", "      - data:/data"
+        ] {
+            XCTAssertTrue(rewritten.contains(line + "\n") || rewritten.hasSuffix(line), "missing '\(line)' in:\n\(rewritten)")
+        }
+        let again = try XCTUnwrap(ComposeParser.parse(yaml: rewritten).services.first)
+        XCTAssertEqual(again.unmodelledLines, app.unmodelledLines)
+        XCTAssertEqual(again.publishedPorts.map(\.hostPort), [8080])
+        XCTAssertEqual(ComposeDocument.upsert(again, in: rewritten), rewritten, "a second write changes nothing")
+    }
+
+    func testLongFormEntriesAreListedAsNotApplied() {
+        let keys = ComposeParser.parse(yaml: longForm).unsupportedKeys
+        XCTAssertTrue(keys.contains("services.app.ports (long syntax or ranges)"), "\(keys)")
+        XCTAssertTrue(keys.contains("services.app.volumes (long syntax or anonymous)"), "\(keys)")
+    }
+
+    func testOptionalEnvFileThatIsNotUsableIsSkippedWithANote() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("optenv-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try Data(repeating: 0x41, count: ComposeEnvFile.maximumFileBytes + 1).write(to: tmp.appendingPathComponent("big.env"))
+        var svc = ComposeServiceSpec(serviceName: "app", containerName: "p-app", imageReference: "alpine")
+        svc.envFiles = [
+            ComposeEnvFileReference(path: "/dev/zero", required: false),
+            ComposeEnvFileReference(path: "big.env", required: false)
+        ]
+        svc.environment = [KeyValueEntry(key: "A", value: "1")]
+        var notes: [String] = []
+        let env = try ComposeEnvFile.environment(for: svc, composeDirectory: tmp, notes: &notes).get()
+        XCTAssertEqual(env.map(\.key), ["A"])
+        XCTAssertEqual(notes.count, 2, "\(notes)")
+        XCTAssertTrue(notes[0].contains("regular file") && notes[0].contains("skipped"), notes[0])
+        XCTAssertTrue(notes[1].contains("1 MB") && notes[1].contains("skipped"), notes[1])
+    }
+}
+
+@MainActor
+final class StackDeployRound2Tests: XCTestCase {
+    func testUnsavedStackWithAnAbsoluteBindNeedsAllow() async throws {
+        let mock = MockContainerRuntimeService()
+        let preferences = AppPreferences()
+        preferences.hasCompletedFirstLaunchSetup = true
+        let state = AppState(preferences: preferences, injectedService: mock)
+        await state.refreshAll(isUserInitiated: false)
+        let work = StackWorkspace()
+        work.yamlText = "name: bindtest\nservices:\n  app:\n    image: alpine\n    volumes:\n      - /Library/Fonts:/host-fonts:ro\n"
+        XCTAssertEqual(work.pathsOutsideFolder, ["app: bind mount /Library/Fonts"])
+        await work.start(appState: state)
+        XCTAssertFalse(mock.recordedOperations.contains("createOrRunContainer:bindtest-app"))
+        XCTAssertTrue(work.consoleLines.contains { $0.contains("/Library/Fonts") }, "\(work.consoleLines)")
+    }
+}
