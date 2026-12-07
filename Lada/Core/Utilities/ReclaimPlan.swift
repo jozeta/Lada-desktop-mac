@@ -19,7 +19,8 @@ public struct ReclaimPlan: Equatable, Sendable {
     public var isEmpty: Bool { stoppedContainers.isEmpty && images.isEmpty && volumes.isEmpty && networks.isEmpty }
 
     public static func make(containers: [ContainerModel], images: [ImageModel], volumes: [VolumeModel],
-                            networks: [NetworkModel], includeAllUnusedImages: Bool) -> ReclaimPlan {
+                            networks: [NetworkModel], includeAllUnusedImages: Bool,
+                            protectedImageReferences: [String] = []) -> ReclaimPlan {
         // Any container, stopped ones too, keeps its image, volumes and networks: the prunes run
         // images, volumes and networks first and stopped containers last, so this preview is what
         // those prunes will find.
@@ -27,6 +28,7 @@ public struct ReclaimPlan: Equatable, Sendable {
         // they still count as users of images, volumes and networks.
         let stopped = containers.filter { ($0.state == .stopped || $0.state == .exited) && !$0.isRuntimeManaged }
         let unusedImages = images.filter { image in
+            !Self.isInfrastructure(image, protectedReferences: protectedImageReferences) &&
             !containers.contains { ImageReferenceMatch.isUsed(imageReference: image.fullReference, digest: image.digest, by: $0) }
         }
         let imagesToRemove = includeAllUnusedImages ? unusedImages : unusedImages.filter(Self.isDangling)
@@ -63,9 +65,33 @@ public struct ReclaimPlan: Equatable, Sendable {
         return (confirmed.filter { still.contains($0) }, confirmed.filter { !still.contains($0) })
     }
 
-    /// A tagged image is deleted by its reference, an untagged one by its digest.
-    static func deleteTarget(_ image: ImageModel) -> String {
-        isDangling(image) && !image.digest.isEmpty ? image.digest : image.fullReference
+    /// `image delete` takes references only, never digests.
+    static func deleteTarget(_ image: ImageModel) -> String { image.fullReference }
+
+    /// Repositories of the images the runtime itself needs: the init image every container VM boots
+    /// from and the BuildKit builder. Never listed, whatever the tag.
+    static let infrastructureRepositories: [String] = [
+        "ghcr.io/apple/containerization/vminit",
+        "ghcr.io/apple/container-builder-shim/builder"
+    ]
+    /// Anything else Apple publishes under this path (kernel, init) is runtime infrastructure too.
+    static let infrastructurePrefix = "ghcr.io/apple/containerization/"
+
+    /// `docker.io/library/nginx` for `nginx:1.27` (no tag, no digest).
+    static func repository(of reference: String) -> String {
+        var normalized = ImageReferenceMatch.normalized(reference)
+        if let at = normalized.firstIndex(of: "@") { normalized = String(normalized[..<at]) }
+        if let colon = normalized.lastIndex(of: ":"), !normalized[colon...].contains("/") {
+            normalized = String(normalized[..<colon])
+        }
+        return normalized
+    }
+
+    static func isInfrastructure(_ image: ImageModel, protectedReferences: [String]) -> Bool {
+        let repo = repository(of: image.fullReference)
+        if repo.hasPrefix(infrastructurePrefix) { return true }
+        let protected = Set((infrastructureRepositories + protectedReferences.filter { !$0.isEmpty }.map(repository(of:))))
+        return protected.contains(repo)
     }
 
     /// An image with no tag (`<none>`).

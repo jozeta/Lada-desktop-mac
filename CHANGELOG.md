@@ -6,6 +6,18 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.13.4] - 2026-12-07
+
+### Fixed
+
+- Reclaim Space with "Remove all unused images" no longer lists the runtime's own images: the init
+  image every container VM boots from (`ghcr.io/apple/containerization/vminit`), the builder image
+  (`container-builder-shim/builder`, also the one configured in the runtime's build and vminit
+  properties) and anything else under `ghcr.io/apple/containerization/`, whatever the tag
+- Reclaim Space deletes images by reference only, never by digest
+- Command palette: Start all and Stop all now ask inside the palette, before it closes, so the
+  confirmation is always shown
+
 ## [1.13.3] - 2026-12-07
 
 ### Changed

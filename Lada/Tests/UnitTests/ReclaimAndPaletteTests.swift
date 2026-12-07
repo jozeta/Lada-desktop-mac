@@ -234,17 +234,110 @@ final class CommandPaletteTests: XCTestCase {
     }
 }
 
-@MainActor
+final class ReclaimInfrastructureImageTests: XCTestCase {
+    private let vminit = ImageModel(fullReference: "ghcr.io/apple/containerization/vminit:0.34.0", digest: "sha256:v1")
+    private let builder = ImageModel(fullReference: "ghcr.io/apple/container-builder-shim/builder:0.13.1", digest: "sha256:b1")
+    private let other = ImageModel(fullReference: "docker.io/library/redis:7", digest: "sha256:r1")
+
+    func testInfrastructureImagesAreNeverListedByKnownRepository() {
+        let plan = ReclaimPlan.make(containers: [], images: [vminit, builder, other], volumes: [], networks: [],
+                                    includeAllUnusedImages: true)
+        XCTAssertEqual(plan.images.map(\.fullReference), ["docker.io/library/redis:7"])
+    }
+
+    func testAnyTagOfAnInfrastructureRepositoryIsProtected() {
+        let newer = ImageModel(fullReference: "ghcr.io/apple/containerization/vminit:9.9.9", digest: "sha256:v2")
+        let kernel = ImageModel(fullReference: "ghcr.io/apple/containerization/kernel:1", digest: "sha256:k1")
+        let plan = ReclaimPlan.make(containers: [], images: [newer, kernel], volumes: [], networks: [], includeAllUnusedImages: true)
+        XCTAssertTrue(plan.images.isEmpty)
+    }
+
+    func testConfiguredBuilderAndInitImagesAreProtectedWhateverTheirRepository() {
+        let custom = ImageModel(fullReference: "registry.example.com/team/builder:2", digest: "sha256:c1")
+        let plan = ReclaimPlan.make(containers: [], images: [custom, other], volumes: [], networks: [],
+                                    includeAllUnusedImages: true,
+                                    protectedImageReferences: ["registry.example.com/team/builder:1"])
+        XCTAssertEqual(plan.images.map(\.fullReference), ["docker.io/library/redis:7"])
+    }
+
+    func testImagesAreDeletedByReferenceNeverDigest() {
+        let untagged = ImageModel(fullReference: "docker.io/library/old:<none>", tag: "<none>", digest: "sha256:d1")
+        let plan = ReclaimPlan.make(containers: [], images: [untagged, other], volumes: [], networks: [], includeAllUnusedImages: true)
+        XCTAssertEqual(plan.items(for: [.images]).map(\.target), ["docker.io/library/old:<none>", "docker.io/library/redis:7"])
+    }
+}
+
 final class PaletteConfirmationTests: XCTestCase {
-    func testBulkActionsWaitForConfirmation() {
-        let state = AppState()
-        state.perform(.stopAll)
-        XCTAssertEqual(state.pendingPaletteAction, .stopAll)
-        state.pendingPaletteAction = nil
-        state.perform(.startAll)
-        XCTAssertEqual(state.pendingPaletteAction, .startAll)
-        state.pendingPaletteAction = nil
-        state.perform(.settings)
-        XCTAssertNil(state.pendingPaletteAction)
+    func testOnlyBulkActionsNeedConfirmation() {
+        XCTAssertTrue(PaletteAction.stopAll.needsConfirmation)
+        XCTAssertTrue(PaletteAction.startAll.needsConfirmation)
+        for action in [PaletteAction.settings, .reclaimSpace, .newContainer, .stop("a"), .start("a"), .restart("a")] {
+            XCTAssertFalse(action.needsConfirmation)
+        }
+    }
+
+    @MainActor
+    func testUnconfirmedBulkActionDoesNothing() async {
+        let mock = MockContainerRuntimeService()
+        let state = AppState(injectedService: mock)
+        state.containers = mock.simulatedContainers
+        state.perform(.stopAll)   // not confirmed: nothing may run
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(mock.recordedOperations.contains { $0.hasPrefix("stopContainer") })
+    }
+}
+
+@MainActor
+final class ReclaimSpaceRunTests: XCTestCase {
+    func testRunDeletesOnlyConfirmedUnusedItemsAndKeepsInfrastructure() async {
+        let mock = MockContainerRuntimeService()
+        let old = ContainerModel(id: "old", imageReference: "docker.io/library/redis:7", state: .stopped, rawInspectJSON: "{}")
+        let props = mock.simulatedProperties
+        mock.simulatedContainers = [old]
+        mock.simulatedImages = [
+            ImageModel(fullReference: "docker.io/library/redis:7", digest: "sha256:r1"),
+            ImageModel(fullReference: "docker.io/library/orphan:1", digest: "sha256:o1"),
+            ImageModel(fullReference: props.build.image, digest: "sha256:b1"),
+            ImageModel(fullReference: props.vminit.image, digest: "sha256:v1")
+        ]
+        mock.simulatedVolumes = []
+        mock.simulatedNetworks = []
+        let state = AppState(injectedService: mock)
+        let managed = (try? await mock.listRuntimeManagedContainers()) ?? []
+        XCTAssertEqual(managed.first?.imageReference, props.build.image)
+        state.containers = mock.simulatedContainers
+        state.images = mock.simulatedImages
+        state.systemProperties = props
+        let plan = state.reclaimPlan(includeAllUnusedImages: true, runtimeManaged: managed)
+        XCTAssertEqual(plan.images.map(\.fullReference), ["docker.io/library/orphan:1"])
+        XCTAssertEqual(plan.stoppedContainers.map(\.id), ["old"])
+
+        let outcome = await state.reclaimSpace(confirmed: plan.items(for: Set(ReclaimStep.allCases)), allUnusedImages: true)
+        XCTAssertEqual(outcome.removed.map(\.target), ["docker.io/library/orphan:1", "old"])
+        XCTAssertTrue(outcome.skipped.isEmpty)
+        XCTAssertTrue(outcome.failed.isEmpty)
+        XCTAssertNotNil(outcome.before)
+        XCTAssertNotNil(outcome.after)
+        XCTAssertTrue(mock.simulatedContainers.isEmpty)
+        XCTAssertEqual(mock.simulatedImages.count, 3)
+    }
+
+    func testItemsConfirmedButNoLongerUnusedAreSkipped() async {
+        let mock = MockContainerRuntimeService()
+        let old = ContainerModel(id: "old", imageReference: "docker.io/library/redis:7", state: .stopped, rawInspectJSON: "{}")
+        mock.simulatedContainers = [old]
+        mock.simulatedImages = []
+        mock.simulatedVolumes = []
+        mock.simulatedNetworks = []
+        let state = AppState(injectedService: mock)
+        state.containers = [old]
+        let confirmed = state.reclaimPlan(includeAllUnusedImages: false).items(for: [.containers])
+        XCTAssertEqual(confirmed.map(\.target), ["old"])
+        // The container was started after the preview.
+        mock.simulatedContainers = [ContainerModel(id: "old", imageReference: "docker.io/library/redis:7", state: .running, rawInspectJSON: "{}")]
+        let outcome = await state.reclaimSpace(confirmed: confirmed, allUnusedImages: false)
+        XCTAssertTrue(outcome.removed.isEmpty)
+        XCTAssertEqual(outcome.skipped.map(\.target), ["old"])
+        XCTAssertEqual(mock.simulatedContainers.count, 1)
     }
 }

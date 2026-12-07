@@ -412,6 +412,17 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
 
     // MARK: - Containers
 
+    /// The BuildKit builder, which the live runtime also lists apart from the user's containers.
+    public func listRuntimeManagedContainers() async throws -> [ContainerModel] {
+        try record("listRuntimeManagedContainers")
+        let image = lock.withLock { simulatedProperties.build.image }
+        return [ContainerModel(
+            id: "buildkit", imageReference: image, state: .running,
+            configuration: ContainerConfigurationModel(labels: ["com.apple.container.plugin": "builder"]),
+            rawInspectJSON: "{}"
+        )]
+    }
+
     public func listContainers(includeStopped: Bool) async throws -> [ContainerModel] {
         try record("listContainers")
         return lock.withLock {

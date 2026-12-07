@@ -8,9 +8,13 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.13.3** · [Changelog](CHANGELOG.md)
+**Version: 1.13.4** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
+
+## What's new in 1.13.4
+
+- **Reclaim Space:** never lists the runtime's own images (the VM init image, the builder image) and deletes images by reference only. Start all / Stop all in the command palette now ask inside the palette, so the confirmation always shows.
 
 ## What's new in 1.13.3
 

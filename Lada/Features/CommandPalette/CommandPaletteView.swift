@@ -7,6 +7,7 @@ struct CommandPaletteView: View {
 
     @State private var query = ""
     @State private var selection = 0
+    @State private var confirming: PaletteAction?
     @FocusState private var focused: Bool
 
     private var items: [PaletteItem] {
@@ -65,6 +66,19 @@ struct CommandPaletteView: View {
         }
         .frame(width: 560, height: 420)
         .nordicPageBackground()
+        .confirmationDialog(
+            confirming == .stopAll ? "Stop all running containers?" : "Start all stopped containers?",
+            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+            presenting: confirming
+        ) { action in
+            Button(action == .stopAll ? "Stop All" : "Start All", role: action == .stopAll ? .destructive : nil) {
+                onClose()
+                appState.perform(action, confirmed: true)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { action in
+            Text(confirmationMessage(action))
+        }
         .onAppear { focused = true }
         .onChange(of: query) { _, _ in selection = 0 }
     }
@@ -77,11 +91,26 @@ struct CommandPaletteView: View {
     private func run(_ items: [PaletteItem]) {
         guard items.indices.contains(selection) else { return }
         let item = items[selection]
-        onClose()
         switch item {
-        case .navigation(let result): appState.open(result.destination)
-        case .action(let action): appState.perform(action)
+        case .navigation(let result):
+            onClose()
+            appState.open(result.destination)
+        case .action(let action):
+            // Bulk actions ask first, inside the palette, so the dialog is not lost while the sheet closes.
+            if action.needsConfirmation {
+                confirming = action
+            } else {
+                onClose()
+                appState.perform(action)
+            }
         }
+    }
+
+    private func confirmationMessage(_ action: PaletteAction) -> String {
+        let n = action == .stopAll
+            ? appState.containers.filter { $0.state == .running && !$0.isRuntimeManaged }.count
+            : appState.containers.filter { $0.state != .running && !$0.isRuntimeManaged }.count
+        return action == .stopAll ? "This stops \(n) running container(s)." : "This starts \(n) stopped container(s)."
     }
 
     private func row(_ item: PaletteItem, selected: Bool) -> some View {

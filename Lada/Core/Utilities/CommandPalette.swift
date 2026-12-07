@@ -60,6 +60,9 @@ public enum PaletteAction: Equatable, Hashable, Sendable {
         }
     }
 
+    /// Bulk actions that stop or start many containers at once ask first.
+    public var needsConfirmation: Bool { self == .stopAll || self == .startAll }
+
     public var symbol: String {
         switch self {
         case .newContainer: return "plus.square"

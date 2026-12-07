@@ -323,15 +323,10 @@ public final class AppState: ObservableObject {
                        recentActionIDs: UserDefaults.standard.stringArray(forKey: Self.recentPaletteKey) ?? [])
     }
 
-    /// Runs a palette action and remembers it (newest first, ten kept).
-    /// Bulk actions from the palette wait here until the user confirms them.
-    @Published public var pendingPaletteAction: PaletteAction?
-
+    /// Runs a palette action and remembers it (newest first, ten kept). Bulk actions only run once
+    /// the palette has asked the user (`confirmed: true`); without that they do nothing.
     public func perform(_ action: PaletteAction, confirmed: Bool = false) {
-        if !confirmed, action == .stopAll || action == .startAll {
-            pendingPaletteAction = action
-            return
-        }
+        if action.needsConfirmation && !confirmed { return }
         var recent = (UserDefaults.standard.stringArray(forKey: Self.recentPaletteKey) ?? []).filter { $0 != action.id }
         recent.insert(action.id, at: 0)
         UserDefaults.standard.set(Array(recent.prefix(10)), forKey: Self.recentPaletteKey)
@@ -371,7 +366,8 @@ public final class AppState: ObservableObject {
     /// The reclaim plan for what Låda currently lists, plus the runtime's own containers.
     public func reclaimPlan(includeAllUnusedImages: Bool, runtimeManaged: [ContainerModel] = []) -> ReclaimPlan {
         ReclaimPlan.make(containers: containers + runtimeManaged, images: images, volumes: volumes, networks: networks,
-                         includeAllUnusedImages: includeAllUnusedImages)
+                         includeAllUnusedImages: includeAllUnusedImages,
+                         protectedImageReferences: [systemProperties.build.image, systemProperties.vminit.image])
     }
 
     /// What a Reclaim Space run did.
@@ -397,8 +393,10 @@ public final class AppState: ObservableObject {
            let i = try? await service.listImages(),
            let v = try? await service.listVolumes(),
            let n = try? await service.listNetworks() {
+            let props = (try? await service.getSystemProperties()) ?? systemProperties
             let fresh = ReclaimPlan.make(containers: c + managed, images: i, volumes: v, networks: n,
-                                         includeAllUnusedImages: allUnusedImages)
+                                         includeAllUnusedImages: allUnusedImages,
+                                         protectedImageReferences: [props.build.image, props.vminit.image])
             let split = ReclaimPlan.recheck(confirmed: confirmed, fresh: fresh)
             outcome.skipped = split.skipped
             for item in split.delete {
