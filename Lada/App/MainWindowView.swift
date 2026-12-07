@@ -223,6 +223,7 @@ public struct MainWindowView: View {
                     sidebarRow(for: .networks, icon: .networks, badge: appState.networks.isEmpty ? nil : "\(appState.networks.count)")
                     sidebarRow(for: .volumes, icon: .volumes, badge: appState.volumes.isEmpty ? nil : "\(appState.volumes.count)")
                     sidebarRow(for: .machines, icon: .machines, badge: appState.machines.isEmpty ? nil : "\(appState.machines.count)")
+                    sidebarRow(for: .virtualMachines, icon: .virtualMachines, badge: virtualMachineBadge)
                     sidebarRow(for: .nodeGraph, icon: .nodeGraph, badge: nil)
                     sidebarRow(for: .registries, icon: .registries, badge: appState.registries.isEmpty ? nil : "\(appState.registries.count)")
 
@@ -247,6 +248,13 @@ public struct MainWindowView: View {
         guard !appState.containers.isEmpty else { return nil }
         let running = appState.containers.filter { $0.state == .running }.count
         return "\(running)/\(appState.containers.count)"
+    }
+
+    /// Running / total virtual machines.
+    private var virtualMachineBadge: String? {
+        let machines = appState.virtualMachines.machines
+        guard !machines.isEmpty else { return nil }
+        return "\(machines.filter { $0.state.isActive }.count)/\(machines.count)"
     }
 
     private func sidebarGroup(_ title: String) -> some View {
@@ -336,6 +344,8 @@ public struct MainWindowView: View {
             VolumesView(appState: appState)
         case .machines:
             MachinesView(appState: appState)
+        case .virtualMachines:
+            VirtualMachinesView(appState: appState)
         case .nodeGraph:
             NodeGraphView(appState: appState)
         case .registries:

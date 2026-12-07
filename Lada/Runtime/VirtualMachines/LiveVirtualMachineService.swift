@@ -1,0 +1,473 @@
+import Foundation
+import Observation
+@preconcurrency import Virtualization
+
+/// Virtual machines on Apple's Virtualization framework, run in Låda's own process on the main
+/// actor. Bundles live in `~/Library/Application Support/Lada/VirtualMachines/`.
+@MainActor
+@Observable
+public final class LiveVirtualMachineService: VirtualMachineService {
+    public private(set) var machines: [VMSummary] = []
+
+    @ObservationIgnored private let root: URL
+    @ObservationIgnored private var instances: [UUID: VZVirtualMachine] = [:]
+    @ObservationIgnored private var delegates: [UUID: VMDelegateProxy] = [:]
+    @ObservationIgnored private var hasScanned = false
+    @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
+    @ObservationIgnored private var downloadWaiters: Set<UUID> = []
+
+    public init(root: URL = VMBundle.defaultRoot()) {
+        self.root = root
+    }
+
+    // MARK: Inventory
+
+    public func refresh() {
+        hasScanned = true
+        let entries = VMBundleScanner.scan(root: root)
+        let previous = Dictionary(machines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        machines = entries.map { entry in
+            var summary = VMSummary(entry: entry)
+            if let old = previous[entry.id] {
+                summary.note = old.note
+                if instances[entry.id] != nil || old.state == .installing || old.state == .starting {
+                    summary.state = old.state
+                    summary.progress = old.progress
+                }
+            }
+            return summary
+        }
+    }
+
+    private func ensureScanned() {
+        if !hasScanned { refresh() }
+    }
+
+    /// The folder the VM was listed from (a new VM's canonical folder before the first scan).
+    private func bundle(_ id: UUID) -> VMBundle {
+        VMBundle(url: machine(id)?.bundleURL ?? VMBundle.url(for: id, in: root))
+    }
+
+    private func existing(_ id: UUID) throws -> VMSummary {
+        ensureScanned()
+        guard let vm = machine(id) else { throw VMErrors.failure("That virtual machine no longer exists.") }
+        return vm
+    }
+
+    private func usable(_ id: UUID) throws -> (VMSummary, VMConfig) {
+        let vm = try existing(id)
+        if let reason = vm.damageReason {
+            throw VMErrors.failure("“\(vm.name)” is damaged: \(reason)", remedy: "Delete it and create it again.")
+        }
+        guard let config = vm.config else { throw VMErrors.failure("“\(vm.name)” has no settings.") }
+        return (vm, config)
+    }
+
+    private func update(_ id: UUID, _ change: (inout VMSummary) -> Void) {
+        guard let index = machines.firstIndex(where: { $0.id == id }) else { return }
+        change(&machines[index])
+    }
+
+    private func requireEntitlement() throws {
+        guard HostCapabilities.hasEntitlement("com.apple.security.virtualization") else { throw VMErrors.missingEntitlement }
+    }
+
+    // MARK: Create and install
+
+    public func create(_ config: VMConfig) async throws {
+        ensureScanned()
+        if let problem = VMConfigurationBuilder.problem(for: config, existingNames: machines.map(\.name)) {
+            throw VMErrors.failure(problem)
+        }
+        let bundle = bundle(config.id)
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try bundle.create(config)
+            try VMBundle.createSparseDisk(at: bundle.diskURL, sizeGB: config.diskGB)
+        } catch {
+            try? FileManager.default.removeItem(at: bundle.url)
+            throw Self.mapped(error)
+        }
+        refresh()
+    }
+
+    public func installMacOS(id: UUID, ipsw: URL, progress: @escaping @MainActor (Double) -> Void) async throws {
+        try requireEntitlement()
+        let (vm, config) = try usable(id)
+        guard config.kind == .macOS else { throw VMErrors.failure("Only macOS virtual machines install from a restore image.") }
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "install macOS on", vm.state) }
+        let bundle = bundle(id)
+        update(id) { $0.state = .installing; $0.progress = 0; $0.note = nil }
+        var observation: NSKeyValueObservation?
+        defer {
+            observation?.invalidate()
+            instances[id] = nil
+            update(id) { $0.state = .stopped; $0.progress = nil }
+        }
+        do {
+            let image = try await VZMacOSRestoreImage.image(from: ipsw)
+            guard let requirements = image.mostFeaturefulSupportedConfiguration, requirements.hardwareModel.isSupported else {
+                throw VMErrors.failure("This Mac can't run the macOS version in \(ipsw.lastPathComponent).",
+                                       remedy: "Use a restore image for this Mac's macOS version or older.")
+            }
+            if config.cpus < requirements.minimumSupportedCPUCount {
+                throw VMErrors.failure("This macOS version needs at least \(requirements.minimumSupportedCPUCount) CPUs; the VM has \(config.cpus).")
+            }
+            if UInt64(config.memoryMB) * 1_048_576 < requirements.minimumSupportedMemorySize {
+                throw VMErrors.failure("This macOS version needs at least \(HostCapabilities.gigabytes(requirements.minimumSupportedMemorySize)) of memory.")
+            }
+            let platform = VZMacPlatformConfiguration()
+            platform.hardwareModel = requirements.hardwareModel
+            platform.machineIdentifier = VZMacMachineIdentifier()
+            platform.auxiliaryStorage = try VZMacAuxiliaryStorage(creatingStorageAt: bundle.auxiliaryStorageURL,
+                                                                  hardwareModel: requirements.hardwareModel,
+                                                                  options: [.allowOverwrite])
+            let vzConfig = try VMConfigurationBuilder.makeConfiguration(for: config, bundle: bundle, macPlatform: platform)
+            let machine = VZVirtualMachine(configuration: vzConfig)
+            instances[id] = machine
+            let installer = VZMacOSInstaller(virtualMachine: machine, restoringFromImageAt: ipsw)
+            let throttle = LockedProgressThrottle()
+            observation = installer.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] p, _ in
+                let fraction = p.fractionCompleted
+                guard throttle.shouldPublish(fraction) else { return }
+                Task { @MainActor in
+                    self?.update(id) { $0.progress = fraction }
+                    progress(fraction)
+                }
+            }
+            try await installer.install()
+            try platform.hardwareModel.dataRepresentation.write(to: bundle.hardwareModelURL, options: .atomic)
+            try platform.machineIdentifier.dataRepresentation.write(to: bundle.machineIdentifierURL, options: .atomic)
+            update(id) { $0.needsInstall = false }
+        } catch {
+            try? FileManager.default.removeItem(at: bundle.auxiliaryStorageURL)
+            throw Self.mapped(error)
+        }
+    }
+
+    public func downloadLatestRestoreImage(for id: UUID) async throws -> URL {
+        let vm = try existing(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "download macOS for", vm.state) }
+        downloadWaiters.insert(id)
+        update(id) { $0.state = .downloading; $0.progress = 0 }
+        defer {
+            downloadWaiters.remove(id)
+            update(id) { $0.state = .stopped; $0.progress = nil }
+        }
+        // One download at a time: a second caller waits for the one already running, so two
+        // downloads never race on the same file.
+        if let inFlight = inFlightDownload { return try await inFlight.value }
+        let task = Task<URL, Error> { @MainActor [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.fetchLatestRestoreImage()
+        }
+        inFlightDownload = task
+        defer { inFlightDownload = nil }
+        return try await task.value
+    }
+
+    private func fetchLatestRestoreImage() async throws -> URL {
+        let image: VZMacOSRestoreImage
+        do {
+            image = try await VZMacOSRestoreImage.latestSupported
+        } catch {
+            throw VMErrors.failure("Couldn't ask Apple for the latest macOS restore image: \(error.localizedDescription)",
+                                   remedy: "Check the internet connection, or choose a .ipsw file you already have.")
+        }
+        let folder = VMBundle.restoreImagesFolder()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destination = folder.appendingPathComponent(image.url.lastPathComponent)
+        if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        let throttle = LockedProgressThrottle()
+        try await RestoreImageDownloader.download(image.url, to: destination) { [weak self] fraction in
+            guard throttle.shouldPublish(fraction) else { return }
+            Task { @MainActor in self?.publishDownloadProgress(fraction) }
+        }
+        return destination
+    }
+
+    private func publishDownloadProgress(_ fraction: Double) {
+        for id in downloadWaiters { update(id) { $0.progress = fraction } }
+    }
+
+    // MARK: Lifecycle
+
+    public func start(id: UUID) async throws {
+        try requireEntitlement()
+        let (vm, config) = try usable(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "start", vm.state) }
+        if vm.needsInstall { throw VMErrors.failure("macOS isn't installed in “\(vm.name)” yet.", remedy: "Install macOS first.") }
+        let bundle = bundle(id)
+        update(id) { $0.state = .starting; $0.note = nil }
+        do {
+            var machine = try makeMachine(id, config: config, bundle: bundle)
+            var note: String?
+            if FileManager.default.fileExists(atPath: bundle.saveFileURL.path) {
+                do {
+                    try await machine.restoreMachineStateFrom(url: bundle.saveFileURL)
+                    try await machine.resume()
+                    note = "Restored from the saved state."
+                } catch {
+                    note = "The saved state couldn't be restored (\(error.localizedDescription)), so “\(vm.name)” started fresh."
+                    machine = try makeMachine(id, config: config, bundle: bundle)
+                    try await machine.start()
+                }
+                try? FileManager.default.removeItem(at: bundle.saveFileURL)
+            } else {
+                try await machine.start()
+            }
+            update(id) { $0.state = .running; $0.hasSavedState = false; $0.note = note }
+        } catch {
+            release(id)
+            throw Self.mapped(error)
+        }
+    }
+
+    private func makeMachine(_ id: UUID, config: VMConfig, bundle: VMBundle) throws -> VZVirtualMachine {
+        let vzConfig = try VMConfigurationBuilder.makeConfiguration(for: config, bundle: bundle)
+        let machine = VZVirtualMachine(configuration: vzConfig)
+        let proxy = VMDelegateProxy { [weak self] error in
+            self?.guestStopped(id, error: error)
+        }
+        machine.delegate = proxy
+        instances[id] = machine
+        delegates[id] = proxy
+        return machine
+    }
+
+    public func pause(id: UUID) async throws {
+        let (vm, machine) = try running(id, action: "pause")
+        guard machine.canPause else { throw VMErrors.invalidState(vm.name, "pause", vm.state) }
+        try await machine.pause()
+        update(id) { $0.state = .paused }
+    }
+
+    public func resume(id: UUID) async throws {
+        let (vm, machine) = try running(id, action: "resume")
+        guard machine.canResume else { throw VMErrors.invalidState(vm.name, "resume", vm.state) }
+        try await machine.resume()
+        update(id) { $0.state = .running }
+    }
+
+    public func saveAndStop(id: UUID) async throws {
+        let (vm, machine) = try running(id, action: "save")
+        guard vm.state == .running || vm.state == .paused else { throw VMErrors.invalidState(vm.name, "save", vm.state) }
+        let wasRunning = vm.state == .running
+        let saveURL = bundle(id).saveFileURL
+        update(id) { $0.state = .saving }
+        do {
+            if machine.canPause { try await machine.pause() }
+            try await machine.saveMachineStateTo(url: saveURL)
+        } catch {
+            try? FileManager.default.removeItem(at: saveURL)
+            if wasRunning, machine.canResume { try? await machine.resume() }
+            update(id) { $0.state = machine.state == .running ? .running : .paused }
+            throw VMErrors.failure("Couldn't save the state of “\(vm.name)”: \(error.localizedDescription)",
+                                   remedy: "Shut it down instead. Some guests (and older macOS versions) can't be saved.")
+        }
+        do {
+            try await machine.stop()
+        } catch {
+            // Saved but still alive: show its real state so Force Stop stays reachable.
+            update(id) { $0.state = machine.state == .running ? .running : .paused; $0.hasSavedState = true }
+            throw Self.mapped(error)
+        }
+        release(id)
+        update(id) { $0.hasSavedState = true }
+    }
+
+    public func stop(id: UUID) async throws {
+        let (vm, machine) = try running(id, action: "shut down")
+        if machine.state == .paused { try await machine.resume() }
+        guard machine.canRequestStop else {
+            throw VMErrors.failure("“\(vm.name)” can't be asked to shut down right now.", remedy: "Use Force Stop.")
+        }
+        try machine.requestStop()
+        update(id) { $0.state = .stopping }
+    }
+
+    public func forceStop(id: UUID) async throws {
+        let (vm, machine) = try running(id, action: "force stop")
+        guard machine.canStop else { throw VMErrors.invalidState(vm.name, "force stop", vm.state) }
+        try await machine.stop()
+        release(id)
+    }
+
+    private func running(_ id: UUID, action: String) throws -> (VMSummary, VZVirtualMachine) {
+        let vm = try existing(id)
+        guard let machine = instances[id], vm.state != .installing else { throw VMErrors.invalidState(vm.name, action, vm.state) }
+        return (vm, machine)
+    }
+
+    private func guestStopped(_ id: UUID, error: Error?) {
+        release(id)
+        if let error {
+            update(id) { $0.note = "Stopped with an error: \(error.localizedDescription)" }
+        }
+    }
+
+    /// Drops the instance and marks the VM stopped.
+    private func release(_ id: UUID) {
+        instances[id]?.delegate = nil
+        instances[id] = nil
+        delegates[id] = nil
+        let hasSave = FileManager.default.fileExists(atPath: bundle(id).saveFileURL.path)
+        update(id) { $0.state = .stopped; $0.progress = nil; $0.hasSavedState = hasSave }
+    }
+
+    // MARK: Library
+
+    public func duplicate(id: UUID, newName: String) async throws -> UUID {
+        let (vm, config) = try usable(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "duplicate", vm.state) }
+        if let problem = VMConfigurationBuilder.nameProblem(newName, existingNames: machines.map(\.name)) {
+            throw VMErrors.failure(problem)
+        }
+        var copy = config
+        copy.id = UUID()
+        copy.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = bundle(id)
+        let target = bundle(copy.id)
+        do {
+            // An APFS clone: instant, and blocks are shared until either VM writes them.
+            try FileManager.default.copyItem(at: source.url, to: target.url)
+            // The saved state is tied to the original's identity; the copy gets its own network
+            // address and machine identity.
+            for url in [target.saveFileURL, target.macAddressURL, target.machineIdentifierURL] {
+                try? FileManager.default.removeItem(at: url)
+            }
+            if copy.kind == .macOS, !vm.needsInstall {
+                try VZMacMachineIdentifier().dataRepresentation.write(to: target.machineIdentifierURL, options: .atomic)
+            }
+            try target.writeConfig(copy)
+        } catch {
+            try? FileManager.default.removeItem(at: target.url)
+            throw Self.mapped(error)
+        }
+        refresh()
+        return copy.id
+    }
+
+    public func delete(id: UUID) async throws {
+        let vm = try existing(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
+        // To the Trash, so a mistaken delete can be undone in Finder.
+        try FileManager.default.trashItem(at: vm.bundleURL, resultingItemURL: nil)
+        refresh()
+    }
+
+    public func detachInstaller(id: UUID) async throws {
+        let (vm, config) = try usable(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "detach the installer from", vm.state) }
+        if vm.hasSavedState { throw VMErrors.savedStateNeedsInstaller(vm.name) }
+        var changed = config
+        changed.installerPath = nil
+        try bundle(id).writeConfig(changed)
+        refresh()
+    }
+
+    public func virtualMachine(for id: UUID) -> VZVirtualMachine? { instances[id] }
+
+    // MARK: Errors
+
+    static func mapped(_ error: Error) -> Error {
+        if error is LadaError { return error }
+        let nsError = error as NSError
+        if nsError.domain == VZErrorDomain, nsError.code == VZError.Code.virtualMachineLimitExceeded.rawValue {
+            return VMErrors.limitExceeded
+        }
+        let text = "\(nsError.localizedDescription) \(nsError.localizedFailureReason ?? "")"
+        if text.contains("com.apple.security.virtualization") { return VMErrors.missingEntitlement }
+        return VMErrors.failure(nsError.localizedDescription)
+    }
+}
+
+/// A `ProgressThrottle` that progress callbacks on any thread can share.
+final class LockedProgressThrottle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var throttle = ProgressThrottle()
+
+    func shouldPublish(_ value: Double) -> Bool {
+        lock.withLock { throttle.shouldPublish(value) }
+    }
+}
+
+/// Forwards guest stop events to the service (the framework calls back on the VM's queue, which
+/// is the main queue for VMs created on the main actor).
+@MainActor
+private final class VMDelegateProxy: NSObject, VZVirtualMachineDelegate {
+    private let onStop: @MainActor (Error?) -> Void
+
+    init(onStop: @escaping @MainActor (Error?) -> Void) {
+        self.onStop = onStop
+    }
+
+    nonisolated func guestDidStop(_ virtualMachine: VZVirtualMachine) {
+        MainActor.assumeIsolated { onStop(nil) }
+    }
+
+    nonisolated func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
+        let message = error.localizedDescription
+        MainActor.assumeIsolated { onStop(VMErrors.failure(message)) }
+    }
+}
+
+/// Downloads a restore image with progress, moving it into place only when complete.
+private final class RestoreImageDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let destination: URL
+    private let onProgress: @Sendable (Double) -> Void
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var moveError: Error?
+    private let lock = NSLock()
+
+    private init(destination: URL, onProgress: @escaping @Sendable (Double) -> Void) {
+        self.destination = destination
+        self.onProgress = onProgress
+    }
+
+    static func download(_ source: URL, to destination: URL, onProgress: @escaping @Sendable (Double) -> Void) async throws {
+        let downloader = RestoreImageDownloader(destination: destination, onProgress: onProgress)
+        let session = URLSession(configuration: .default, delegate: downloader, delegateQueue: nil)
+        let task = session.downloadTask(with: source)
+        defer { session.finishTasksAndInvalidate() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                downloader.lock.withLock { downloader.continuation = continuation }
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        onProgress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            lock.withLock { moveError = VMErrors.failure("Apple's server answered \(http.statusCode) for the restore image.") }
+            return
+        }
+        do {
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: location, to: destination)
+        } catch {
+            lock.withLock { moveError = error }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let continuation = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+            defer { self.continuation = nil }
+            return self.continuation
+        }
+        if let error = error ?? lock.withLock({ moveError }) {
+            continuation?.resume(throwing: error)
+        } else {
+            continuation?.resume()
+        }
+    }
+}

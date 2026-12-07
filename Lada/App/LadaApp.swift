@@ -63,6 +63,8 @@ public struct LadaApp: App {
                     .keyboardShortcut("6", modifiers: [.command])
                 Button("Machines") { appState.selectedSection = .machines }
                     .keyboardShortcut("7", modifiers: [.command])
+                Button("Virtual Machines") { appState.selectedSection = .virtualMachines }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
                 Button("Registries") { appState.selectedSection = .registries }
                     .keyboardShortcut("8", modifiers: [.command])
                 Button("Activity") { appState.selectedSection = .activity }
@@ -82,6 +84,13 @@ public struct LadaApp: App {
                 .keyboardShortcut(",", modifiers: [.command])
             }
         }
+
+        WindowGroup("Virtual Machine", id: VMDisplayWindow.windowID, for: UUID.self) { $id in
+            if let id {
+                VMDisplayWindow(appState: appState, id: id)
+            }
+        }
+        .defaultSize(width: 1280, height: 820)
 
         MenuBarExtra("Låda", systemImage: "shippingbox.fill") {
             MenuBarPopoverView(appState: appState)

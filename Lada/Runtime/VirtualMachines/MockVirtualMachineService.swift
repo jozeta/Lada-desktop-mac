@@ -1,0 +1,158 @@
+import Foundation
+import Observation
+@preconcurrency import Virtualization
+
+/// In-memory virtual machines for tests, snapshots and the Mock Sandbox: the same state machine as
+/// the live service, with no disk, no framework and no network.
+@MainActor
+@Observable
+public final class MockVirtualMachineService: VirtualMachineService {
+    public private(set) var machines: [VMSummary] = []
+
+    public init() {}
+
+    /// Two sample VMs (mock only) so the section has something to show.
+    public static func withSampleMachines() -> MockVirtualMachineService {
+        let service = MockVirtualMachineService()
+        let linux = VMConfig(id: UUID(uuidString: "7A1F0C55-2B1E-4B7A-9C11-000000000001")!, name: "ubuntu-dev", kind: .linux,
+                             cpus: 4, memoryMB: 4096, diskGB: 64,
+                             shares: [VMShare(path: "/Users/demo/Projects", readOnly: false)],
+                             rosetta: true, clipboard: true, installerPath: nil, displayWidth: 1920, displayHeight: 1200)
+        let mac = VMConfig(id: UUID(uuidString: "7A1F0C55-2B1E-4B7A-9C11-000000000002")!, name: "macos-test", kind: .macOS,
+                           cpus: 4, memoryMB: 8192, diskGB: 80, shares: [], rosetta: false, clipboard: false,
+                           installerPath: nil, displayWidth: 1920, displayHeight: 1200)
+        service.machines = [
+            VMSummary(id: mac.id, config: mac, bundleURL: service.bundleURL(mac.id), hasSavedState: true),
+            VMSummary(id: linux.id, config: linux, bundleURL: service.bundleURL(linux.id), state: .running)
+        ]
+        return service
+    }
+
+    private func bundleURL(_ id: UUID) -> URL {
+        VMBundle.url(for: id, in: URL(fileURLWithPath: "/tmp/lada-mock-vms", isDirectory: true))
+    }
+
+    /// Test hook: pretend macOS finished installing.
+    public func markInstalled(_ id: UUID) {
+        update(id) { $0.needsInstall = false }
+    }
+
+    public func refresh() {}
+
+    public func create(_ config: VMConfig) async throws {
+        if let problem = VMConfigurationBuilder.problem(for: config, existingNames: machines.map(\.name)) {
+            throw VMErrors.failure(problem)
+        }
+        machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id), needsInstall: config.kind == .macOS))
+    }
+
+    public func installMacOS(id: UUID, ipsw: URL, progress: @escaping @MainActor (Double) -> Void) async throws {
+        let vm = try existing(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "install macOS on", vm.state) }
+        for step in [0.25, 0.5, 0.75, 1.0] { progress(step) }
+        update(id) { $0.needsInstall = false }
+    }
+
+    public func downloadLatestRestoreImage(for id: UUID) async throws -> URL {
+        let vm = try existing(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "download macOS for", vm.state) }
+        update(id) { $0.state = .downloading; $0.progress = 0 }
+        defer { update(id) { $0.state = .stopped; $0.progress = nil } }
+        if let inFlight = inFlightDownload { return try await inFlight.value }
+        downloadsStarted += 1
+        let duration = downloadDuration
+        let task = Task<URL, Error> {
+            try await Task.sleep(for: duration)
+            return VMBundle.restoreImagesFolder().appendingPathComponent("UniversalMac_Restore.ipsw")
+        }
+        inFlightDownload = task
+        defer { inFlightDownload = nil }
+        return try await task.value
+    }
+
+    /// Test hooks: how long a mock download takes, and how many really started.
+    @ObservationIgnored public var downloadDuration: Duration = .zero
+    @ObservationIgnored public private(set) var downloadsStarted = 0
+    @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
+
+    public func start(id: UUID) async throws {
+        let vm = try existing(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "start", vm.state) }
+        if vm.kind == .macOS {
+            guard !vm.needsInstall else { throw VMErrors.failure("macOS isn't installed in this virtual machine yet.") }
+            if machines.filter({ $0.kind == .macOS && $0.state.isActive }).count >= 2 { throw VMErrors.limitExceeded }
+        }
+        let restored = vm.hasSavedState
+        update(id) {
+            $0.state = .running
+            $0.hasSavedState = false
+            $0.note = restored ? "Restored from the saved state." : nil
+        }
+    }
+
+    public func pause(id: UUID) async throws {
+        try transition(id, from: [.running], to: .paused, action: "pause")
+    }
+
+    public func resume(id: UUID) async throws {
+        try transition(id, from: [.paused], to: .running, action: "resume")
+    }
+
+    public func saveAndStop(id: UUID) async throws {
+        try transition(id, from: [.running, .paused], to: .stopped, action: "save")
+        update(id) { $0.hasSavedState = true }
+    }
+
+    public func stop(id: UUID) async throws {
+        try transition(id, from: [.running, .paused], to: .stopped, action: "shut down")
+    }
+
+    public func forceStop(id: UUID) async throws {
+        try transition(id, from: [.running, .paused, .starting, .stopping, .saving], to: .stopped, action: "force stop")
+    }
+
+    public func duplicate(id: UUID, newName: String) async throws -> UUID {
+        let vm = try existing(id)
+        guard vm.state == .stopped, var config = vm.config else { throw VMErrors.invalidState(vm.name, "duplicate", vm.state) }
+        config.id = UUID()
+        if let problem = VMConfigurationBuilder.nameProblem(newName, existingNames: machines.map(\.name)) {
+            throw VMErrors.failure(problem)
+        }
+        config.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id), needsInstall: vm.needsInstall))
+        return config.id
+    }
+
+    public func delete(id: UUID) async throws {
+        let vm = try existing(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
+        machines.removeAll { $0.id == id }
+    }
+
+    public func detachInstaller(id: UUID) async throws {
+        let vm = try existing(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "detach the installer from", vm.state) }
+        if vm.hasSavedState { throw VMErrors.savedStateNeedsInstaller(vm.name) }
+        update(id) { $0.config?.installerPath = nil }
+    }
+
+    public func virtualMachine(for id: UUID) -> VZVirtualMachine? { nil }
+
+    // MARK: Helpers
+
+    private func existing(_ id: UUID) throws -> VMSummary {
+        guard let vm = machine(id) else { throw VMErrors.failure("That virtual machine no longer exists.") }
+        return vm
+    }
+
+    private func transition(_ id: UUID, from: Set<VMState>, to: VMState, action: String) throws {
+        let vm = try existing(id)
+        guard from.contains(vm.state) else { throw VMErrors.invalidState(vm.name, action, vm.state) }
+        update(id) { $0.state = to }
+    }
+
+    private func update(_ id: UUID, _ change: (inout VMSummary) -> Void) {
+        guard let index = machines.firstIndex(where: { $0.id == id }) else { return }
+        change(&machines[index])
+    }
+}

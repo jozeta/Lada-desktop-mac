@@ -8,50 +8,21 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.15.3** · [Changelog](CHANGELOG.md)
+**Version: 1.16.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.15.3
+## What's new in 1.16.0
 
-- **Compose fixes:** bind mounts outside the stack's folder now need Allow like other outside files (relative ones resolve next to the compose file). Editing a service keeps long-syntax `ports:`/`volumes:` entries. An optional env file that can't be used is skipped with a note.
+This release adds a whole round of features (1.10.0 to 1.16.0; details in [CHANGELOG.md](CHANGELOG.md)):
 
-## What's new in 1.15.2
-
-- **Vulnerability scanning, privacy fix:** Trivy's version check and usage data are switched off for scans and database updates, and Offline also skips the Java database. Reclaim Space never lists the scanner's cache volume or image. A scanner that times out is stopped, and the scan action appears as soon as you turn scanning on.
-
-## What's new in 1.15.1
-
-- **Safer Compose stacks:** unusable health check timings (0, negative, over 24 h) fall back to Compose's defaults instead of hanging or crashing the start. A stack start can be cancelled. Files a stack would read or build from outside its folder are listed and need an Allow first. Env files are limited to regular files of 1 MB. Editing a service keeps the keys Låda doesn't apply. Deleting a stack removes the network Låda created for it.
-
-## What's new in 1.15.0
-
-- **Vulnerability scanning (opt-in):** Settings → Advanced → Vulnerability Scanning, off by default. When on, Images gets **Scan for Vulnerabilities**: Låda saves the image to a private temporary folder and runs Trivy (`docker.io/aquasec/trivy:latest` by default, changeable) in a throwaway container, then shows severity counts, a filterable table and the version that fixes each finding. Enabling it pulls the scanner image and downloads Trivy's vulnerability database from the internet (Offline skips the refresh). **Offline (skip database update)** and **Update Database** are in the same card.
-
-## What's new in 1.14.0
-
-- **Deeper Compose support:** stacks now apply `entrypoint`, `env_file` (resolved next to the compose file; a missing file is a plain-words problem), `labels`, `user` and long-form `build:`. `build:` services are built first and tagged `<project>-<service>:latest`. `healthcheck` plus `depends_on: condition: service_healthy` work: Låda runs the test inside the container with `container exec` and starts dependents only once it passes. Each stack gets its own `<project>_default` network on macOS 26+. Named volumes use the runtime's default size unless the file sets one, and a volume that can't be created stops the start. Keys Låda doesn't apply are listed in the stack preview.
-
-## What's new in 1.13.4
-
-- **Reclaim Space:** never lists the runtime's own images (the VM init image, the builder image) and deletes images by reference only. Start all / Stop all in the command palette now ask inside the palette, so the confirmation always shows.
-
-## What's new in 1.13.3
-
-- **Restart policies after a runtime outage:** if the container system stops on its own and comes back, containers with a restart policy that were running are started again (not ones you stopped in Låda). While a container has a policy, macOS no longer puts Låda's background checks to sleep (App Nap).
-
-## What's new in 1.13.2
-
-- **Restart policy fixes:** deletes, redeploys and stopping or restarting the container system are no longer mistaken for crashes. Policies of deleted containers are dropped, and a new container with an old name doesn't inherit one. A damaged `restart-policies.json` is kept aside and reported. Auto-start waits for the container system at login.
-
-## What's new in 1.13.1
-
-- **Reclaim Space fix:** it now deletes exactly the items it lists, one by one (never `prune`), skips anything that stopped being unused, never touches machines or the builder, and shows disk usage before and after straight from the runtime. Start all / Stop all in the command palette ask first.
-
-## What's new in 1.13.0
-
-- **Restart policies:** No, On failure, Always or Unless stopped per container (create wizard, or the container's Overview). Apple's `container` 1.6.1 has no `--restart`, so Låda restarts a container that stops on its own, waiting 2, 4, 8, 16, 32, then 60 s, and gives up after 5 restarts in 10 minutes (noted in Activity). Stops you make in Låda are never undone. The runtime reports no exit code, so On failure works like Always. When a newer runtime lists `--restart` in `container run --help`, the wizard passes the flag and the runtime takes over.
-- **Startup** (Settings → General): **Open Låda at Login**, and **Auto-start Containers When Låda Opens** for containers with Always (or Unless stopped, if you didn't stop them).
+- **Virtual Machines:** run Linux and macOS guests in their own window on Apple's Virtualization framework, with save and resume, shared folders, Rosetta, clipboard sharing and instant duplicates. A **This Mac** panel shows what your Mac supports.
+- **Compose:** `build:` services, a network per stack, `env_file`, `entrypoint`, health-check waits for `depends_on: service_healthy`, unsupported keys listed in the preview, and files outside the stack's folder need your OK first.
+- **Restart policies:** Låda restarts crashed containers (Always, On failure, Unless stopped) with backoff and a crash-loop cap, can open at login and auto-start containers.
+- **DNS domains:** create, delete and set the default local domain from Settings (the admin step runs in Terminal), plus plain-words error explanations with fix buttons.
+- **Reclaim Space** wizard that deletes exactly what it lists, and a **⌘K command palette**.
+- **Opt-in vulnerability scanning** of images with Trivy (off by default; version check and telemetry disabled).
+- Kill with a signal, Save as Image (`container commit`), Inspect, builder start/stop/delete, advanced build options, Log In Again from the Keychain, `container` 1.7.1 support.
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).
 
@@ -78,6 +49,11 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 ---
 
 ## Key Features
+
+### Virtual Machines
+
+Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's restore image) virtual machines using Apple's Virtualization framework. They run while Låda is open: when you quit, Låda asks whether to save their state or shut them down. Each VM is a bundle in `~/Library/Application Support/Lada/VirtualMachines/`. Networking is NAT. macOS allows at most two macOS VMs at the same time, a limit shared with apps such as UTM and VirtualBuddy. Building from source? Run `Scripts/sign-debug.sh` after `swift build` so the debug binary may use virtualization.
+
 
 ### 1. Overview Dashboard
 - **Live Telemetry Charts**: CPU (weighted by each container's vCPUs), memory, network RX/TX and block I/O across all running containers, with a 5-minute history, hover readouts and peak/average.

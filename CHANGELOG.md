@@ -6,6 +6,22 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-07
+
+### Added
+
+- Virtual Machines: a new section that runs Linux and macOS virtual machines on Apple's
+  Virtualization framework, each in a window of its own
+  - Linux installs from an ARM64 ISO, with shared folders, Rosetta for x86-64 programs and
+    clipboard sharing; Låda shows the commands to mount them in the guest
+  - macOS installs from Apple's latest restore image (downloaded with progress) or a local .ipsw
+  - Save state and resume, shut down, force stop, duplicate (an instant APFS clone) and move to the
+    Trash; damaged virtual machines are listed with the reason
+  - When you quit with virtual machines running, Låda asks whether to save or stop them
+- This Mac: a panel in Settings and in Virtual Machines showing the chip, macOS, the container
+  runtime and which virtualization features this Mac supports, with the reason when one isn't
+- `Scripts/sign-debug.sh` signs debug builds with the virtualization entitlement
+
 ## [1.15.3] - 2026-12-07
 
 ### Fixed
