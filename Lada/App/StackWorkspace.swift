@@ -274,6 +274,11 @@ public final class StackWorkspace: ObservableObject {
         for svc in stack.topologicalServices {
             if await stopIfCancelled() { return }
             if failed.contains(svc.serviceName) { continue }
+            // Already running (Start Missing Services): nothing to wait for before it.
+            if appState.containers.contains(where: { $0.id == svc.containerName && $0.state == .running }) {
+                consoleLines.append("==> Service '\(svc.serviceName)' (\(svc.containerName)) is already running.")
+                continue
+            }
             if let blocker = svc.dependsOn.first(where: { failed.contains($0) }) {
                 failed.insert(svc.serviceName)
                 consoleLines.append("    ✗ Not starting '\(svc.serviceName)': '\(blocker)' didn't start.")
@@ -306,14 +311,9 @@ public final class StackWorkspace: ObservableObject {
                 continue
             }
 
-            if let existing = appState.containers.first(where: { $0.id == svc.containerName }) {
-                if existing.state == .running {
-                    consoleLines.append("==> Service '\(svc.serviceName)' (\(svc.containerName)) is already running.")
-                    continue
-                } else {
-                    consoleLines.append("==> Removing stopped container '\(svc.containerName)' before re-creating…")
-                    try? await appState.deleteContainer(id: svc.containerName, force: true)
-                }
+            if let existing = appState.containers.first(where: { $0.id == svc.containerName }), existing.state != .running {
+                consoleLines.append("==> Removing stopped container '\(svc.containerName)' before re-creating…")
+                try? await appState.deleteContainer(id: svc.containerName, force: true)
             }
 
             // Give each service its name (plus Compose `aliases:`) as DNS aliases so peers can

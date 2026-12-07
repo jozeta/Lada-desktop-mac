@@ -24,13 +24,18 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func refresh() {
         hasScanned = true
-        let entries = VMBundleScanner.scan(root: root)
-        let previous = Dictionary(machines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        machines = entries.map { entry in
+        machines = Self.merge(entries: VMBundleScanner.scan(root: root), previous: machines, liveIDs: Set(instances.keys))
+    }
+
+    /// A fresh scan, keeping what only this process knows: notes, and the state and progress of
+    /// VMs with a live instance or an install, start or restore-image download under way.
+    nonisolated static func merge(entries: [VMBundleEntry], previous: [VMSummary], liveIDs: Set<UUID>) -> [VMSummary] {
+        let previous = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return entries.map { entry in
             var summary = VMSummary(entry: entry)
             if let old = previous[entry.id] {
                 summary.note = old.note
-                if instances[entry.id] != nil || old.state == .installing || old.state == .starting {
+                if liveIDs.contains(entry.id) || [.installing, .starting, .downloading].contains(old.state) {
                     summary.state = old.state
                     summary.progress = old.progress
                 }

@@ -277,7 +277,9 @@ public enum ComposeEnvFile {
                 return .failure(ComposeProblem(message + "; env files are short lists of settings."))
             }
             guard let text = try? String(contentsOf: url, encoding: .utf8) else {
-                return .failure(ComposeProblem("Service '\(service.serviceName)' can't read env file '\(path)' (\(url.path)). Check that it is a UTF-8 text file you can open."))
+                let message = "Service '\(service.serviceName)' can't read env file '\(path)' (\(url.path))"
+                if !ref.required { notes.append(message + " as UTF-8 text; skipped (it is optional)."); continue }
+                return .failure(ComposeProblem(message + ". Check that it is a UTF-8 text file you can open."))
             }
             parse(text).forEach(set)
         }

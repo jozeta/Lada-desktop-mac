@@ -312,7 +312,7 @@ final class RestartSupervisorAppStateTests: XCTestCase {
     }
 
     func testStopsInitiatedInLadaAreNeverRestarted() async {
-        for path in ["single", "bulk", "kill", "restart", "stack", "delete", "bulk delete"] {
+        for path in ["single", "bulk", "kill", "stack", "delete", "bulk delete"] {
             let (state, mock) = makeState(policy: .always, id: "demo-web")
             state.supervisorStartsRestarts = true
             let running = mock.simulatedContainers
@@ -322,7 +322,6 @@ final class RestartSupervisorAppStateTests: XCTestCase {
             case "single": try? await state.stopContainer(id: "demo-web")
             case "bulk": await state.stopContainers(ids: ["demo-web"])
             case "kill": await state.killContainers(ids: ["demo-web"], signal: "KILL")
-            case "restart": try? await state.restartContainer(id: "demo-web")
             case "stack":
                 state.stacks.yamlText = "name: demo\nservices:\n  web:\n    image: nginx:latest\n"
                 XCTAssertEqual(state.stacks.parsed.services.first?.containerName, "demo-web")
@@ -338,6 +337,25 @@ final class RestartSupervisorAppStateTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(50))
             XCTAssertEqual(mock.recordedOperations.filter { $0 == "startContainer:demo-web" }.count, startsBefore, path)
         }
+    }
+
+    func testACrashAfterLadasOwnRestartIsStillRestarted() async throws {
+        let (state, _) = makeState(policy: .always)
+        await state.refreshAll(isUserInitiated: false)
+        try await state.restartContainer(id: "web")
+        XCTAssertNil(state.userStopRequests["web"], "a finished restart is a start, not a stop")
+        XCTAssertFalse(state.restartPolicyStore.userStopped.contains("web"), "Auto-start must not skip it")
+        state.containers = [web(.running)]
+        state.containers = [web(.stopped)]
+        XCTAssertEqual(state.lastRestartDecisions, [.restart("web", after: 2)])
+    }
+
+    func testFailedRestartKeepsTheStopRequest() async {
+        let (state, mock) = makeState(policy: .always)
+        await state.refreshAll(isUserInitiated: false)
+        mock.failingOperations = ["restartContainer:web"]
+        try? await state.restartContainer(id: "web")
+        XCTAssertNotNil(state.userStopRequests["web"])
     }
 
     func testKillWithANonTerminatingSignalIsNotAStop() async {
@@ -481,14 +499,18 @@ final class RestartSupervisorAppStateTests: XCTestCase {
 /// Every stop, kill, restart or delete from the UI goes through AppState's helpers, which tell
 /// the restart supervisor; a direct runtime call would be restarted as a crash.
 final class SupervisorChokePointTests: XCTestCase {
+    /// Receivers that are AppState (its helpers); any other receiver, a local alias of the
+    /// runtime included (`let service = runtimeService`), is a direct runtime call.
+    private static let helperReceivers: Set<String> = ["appState", "self", "state"]
+
     func testNoDirectRuntimeStopOrDeleteOutsideTheHelpers() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let calls = ["runtimeService.stopContainer(", "runtimeService.killContainer(", "runtimeService.deleteContainer(",
-                     "runtimeService.restartContainer(", "runtimeService.stopSystemService("]
+        let operations = ["stopContainer", "killContainer", "deleteContainer", "restartContainer", "stopSystemService"]
         let allowed: [String: Set<String>] = [
-            "App/AppState+RestartSupervisor.swift": Set(calls.dropLast()),
+            "App/AppState+RestartSupervisor.swift": Set(operations.dropLast().map { "runtimeService.\($0)(" }),
             "App/AppState.swift": ["runtimeService.stopSystemService("],   // the suspension-aware system stop/restart
         ]
+        let pattern = try NSRegularExpression(pattern: "([A-Za-z_][A-Za-z0-9_]*)\\??\\.(\(operations.joined(separator: "|")))\\(")
         var offenders: [String] = []
         let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
         while let url = enumerator?.nextObject() as? URL {
@@ -496,7 +518,14 @@ final class SupervisorChokePointTests: XCTestCase {
             let relative = String(url.path.dropFirst(root.path.count + 1))
             guard !relative.hasPrefix("Tests/"), !relative.hasPrefix("Runtime/") else { continue }
             let text = try String(contentsOf: url, encoding: .utf8)
-            for call in calls where text.contains(call) && !(allowed[relative]?.contains(call) ?? false) {
+            let range = NSRange(text.startIndex..., in: text)
+            for match in pattern.matches(in: text, range: range) {
+                guard let receiverRange = Range(match.range(at: 1), in: text),
+                      let operationRange = Range(match.range(at: 2), in: text) else { continue }
+                let receiver = String(text[receiverRange])
+                let call = "\(receiver).\(text[operationRange])("
+                if Self.helperReceivers.contains(receiver) && !call.hasSuffix("stopSystemService(") { continue }
+                if allowed[relative]?.contains(call) ?? false { continue }
                 offenders.append("\(relative): \(call)")
             }
         }

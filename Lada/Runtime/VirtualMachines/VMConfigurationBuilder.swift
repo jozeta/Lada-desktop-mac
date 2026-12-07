@@ -84,12 +84,19 @@ public enum VMConfigurationBuilder {
 
     /// Folder names for a multiple-directory share: the last path component, made unique.
     public static func shareNames(for shares: [VMShare]) -> [String] {
-        var used: [String: Int] = [:]
+        // Checked against every name handed out, so a folder already called `data-2` can't
+        // collide with the second `data` (the share dictionary needs unique keys).
+        var used: Set<String> = []
         return shares.map { share in
             let base = URL(fileURLWithPath: share.path).lastPathComponent
-            let count = (used[base] ?? 0) + 1
-            used[base] = count
-            return count == 1 ? base : "\(base)-\(count)"
+            var name = base
+            var suffix = 2
+            while used.contains(name) {
+                name = "\(base)-\(suffix)"
+                suffix += 1
+            }
+            used.insert(name)
+            return name
         }
     }
 
@@ -117,9 +124,10 @@ public enum VMConfigurationBuilder {
         vz.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
 
         var fileSystems: [VZDirectorySharingDeviceConfiguration] = []
-        let shareDirectories = Dictionary(uniqueKeysWithValues: zip(shareNames(for: config.shares), config.shares).map { name, share in
+        // `shareNames` is unique; keeping the first on a clash anyway means a bad name can never trap.
+        let shareDirectories = Dictionary(zip(shareNames(for: config.shares), config.shares).map { name, share in
             (name, VZSharedDirectory(url: URL(fileURLWithPath: share.path, isDirectory: true), readOnly: share.readOnly))
-        })
+        }, uniquingKeysWith: { first, _ in first })
 
         switch config.kind {
         case .linux:

@@ -6,6 +6,26 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.16.2] - 2026-12-07
+
+### Fixed
+
+- A container with a restart policy is restarted again after it crashes following Låda's own
+  Restart, and Auto-start no longer skips it: a successful Restart now ends the stop request
+- Virtual machines: two shared folders with the same name next to one called `<name>-2` no longer
+  get the same share name, which stopped Låda when the VM started
+- Start Missing Services skips services that are already running before checking their
+  dependencies, so a running service is no longer held up or marked failed by a `service_healthy`
+  wait
+- An optional (`required: false`) Compose env file that isn't UTF-8 text is skipped with a note
+  instead of stopping the deploy
+- Virtual machines: refreshing the list during a macOS download keeps it Downloading with its
+  progress, so Start and Delete stay unavailable until it finishes
+- CPU from `container` 1.7.1+ (`cpuUtilization`) is read as cores used, as upstream documents it,
+  and shown as a share of the container's CPUs (it was shown as a tiny percentage)
+- Reclaim Space deletes stopped containers through the same path as Delete, so their restart
+  policies go with them
+
 ## [1.16.1] - 2026-12-07
 
 ### Fixed

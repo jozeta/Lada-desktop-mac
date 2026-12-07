@@ -88,14 +88,23 @@ final class FeatureRoundBatch1Tests: XCTestCase {
 
     // MARK: Stats: cpuUtilization (1.7.1)
 
-    private static let stats171 = #"[{"blockReadBytes":4096,"blockWriteBytes":0,"cpuUsageUsec":7968,"cpuUtilization":37.5,"id":"web","memoryLimitBytes":1073741824,"memoryUsageBytes":6148096,"networkRxBytes":1400,"networkTxBytes":602,"numProcesses":7}]"#
+    // Real `container stats --format json --no-stream` output from apple/container #2146: two CPUs,
+    // two busy loops. `cpuUtilization` is a fraction of one core (2.0 = two cores fully used).
+    private static let stats171 = #"[{"blockReadBytes":1679360,"blockWriteBytes":0,"cpuUsageUsec":11660531,"cpuUtilization":2.0004153297179847,"id":"stats2146","memoryLimitBytes":1073741824,"memoryUsageBytes":2617344,"networkRxBytes":12744,"networkTxBytes":602,"numProcesses":3}]"#
     private static let stats161 = #"[{"blockReadBytes":4096,"blockWriteBytes":0,"cpuUsageUsec":7968,"id":"web","memoryLimitBytes":1073741824,"memoryUsageBytes":6148096,"networkRxBytes":1400,"networkTxBytes":602,"numProcesses":7}]"#
 
     func testStatsWithCPUUtilizationParsesAndIsUsed() throws {
         let s = try XCTUnwrap(ContainerOutputParser.parseContainerStats(jsonString: Self.stats171).first)
-        XCTAssertEqual(s.cpuUtilization, 37.5)
-        let prev = ContainerStatsModel(id: "web", cpuUsageUsec: 1_000)
-        let rates = AppState.telemetryRates(current: s, previous: prev, interval: 2, cpus: 4)
+        XCTAssertEqual(try XCTUnwrap(s.cpuUtilization), 2.0004, accuracy: 0.0001)
+        let prev = ContainerStatsModel(id: "stats2146", cpuUsageUsec: 11_000_000)
+        let rates = AppState.telemetryRates(current: s, previous: prev, interval: 2, cpus: 2)
+        XCTAssertEqual(rates.cpuPercent, 100, accuracy: 0.0001, "two of two cores: 100 % of the allotment")
+        XCTAssertEqual(rates.cpuCoresUsed, 2.0004, accuracy: 0.0001)
+    }
+
+    func testReportedUtilizationIsAFractionOfOneCoreSharedOverTheAllottedCPUs() {
+        let cur = ContainerStatsModel(id: "w", cpuUsageUsec: 0, cpuUtilization: 1.5)
+        let rates = AppState.telemetryRates(current: cur, previous: ContainerStatsModel(id: "w", cpuUsageUsec: 0), interval: 2, cpus: 4)
         XCTAssertEqual(rates.cpuPercent, 37.5, accuracy: 0.0001, "reported value wins over the usec delta")
         XCTAssertEqual(rates.cpuCoresUsed, 1.5, accuracy: 0.0001)
     }
@@ -109,7 +118,7 @@ final class FeatureRoundBatch1Tests: XCTestCase {
     }
 
     func testReportedUtilizationIsClampedToAPercentage() {
-        let cur = ContainerStatsModel(id: "w", cpuUtilization: 250)
+        let cur = ContainerStatsModel(id: "w", cpuUtilization: 2.5)
         XCTAssertEqual(AppState.telemetryRates(current: cur, previous: ContainerStatsModel(id: "w"), interval: 2, cpus: 2).cpuPercent, 100)
     }
 

@@ -437,8 +437,9 @@ public struct ContainerStatsModel: Identifiable, Codable, Sendable, Equatable {
     public let blockReadBytes: UInt64
     public let blockWriteBytes: UInt64
     public let numProcesses: Int
-    /// CPU share in percent as the runtime reports it (`container` 1.7.1 and newer). Absent on
-    /// older runtimes, where the share is computed from `cpuUsageUsec` deltas.
+    /// CPU use as the runtime reports it (`container` 1.7.1 and newer): a fraction of one core
+    /// (`1.0` is one fully used core, `2.5` two and a half; apple/container #2146), not a
+    /// percentage. Absent on older runtimes, where it is computed from `cpuUsageUsec` deltas.
     public let cpuUtilization: Double?
 
     public init(

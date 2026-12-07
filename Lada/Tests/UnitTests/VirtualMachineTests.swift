@@ -125,6 +125,25 @@ final class VMBundleScanTests: XCTestCase {
         XCTAssertLessThan(values.totalFileAllocatedSize ?? 0, 1_048_576)
     }
 
+    func testRefreshKeepsADownloadInProgress() throws {
+        let mac = VMConfigTests.macOS()
+        try makeBundle(mac)
+        let entries = VMBundleScanner.scan(root: root)
+        let entry = try XCTUnwrap(entries.first)
+        var downloading = VMSummary(entry: entry)
+        downloading.state = .downloading
+        downloading.progress = 0.42
+        let merged = try XCTUnwrap(LiveVirtualMachineService.merge(entries: entries, previous: [downloading], liveIDs: []).first)
+        XCTAssertEqual(merged.state, .downloading)
+        XCTAssertEqual(merged.progress, 0.42)
+
+        var stopped = VMSummary(entry: entry)
+        stopped.note = "kept"
+        let plain = try XCTUnwrap(LiveVirtualMachineService.merge(entries: entries, previous: [stopped], liveIDs: []).first)
+        XCTAssertEqual(plain.state, .stopped)
+        XCTAssertEqual(plain.note, "kept")
+    }
+
     func testSavedStateIsDetected() throws {
         let config = VMConfigTests.linux()
         let bundle = try makeBundle(config)
@@ -194,6 +213,28 @@ final class VMConfigurationBuilderTests: XCTestCase {
             VMShare(path: "/Users/a/Music", readOnly: false)
         ])
         XCTAssertEqual(names, ["Projects", "Projects-2", "Music"])
+    }
+
+    func testShareNamesNeverCollideWithAFolderAlreadyNamedLikeASuffix() {
+        let names = VMConfigurationBuilder.shareNames(for: [
+            VMShare(path: "/a/data", readOnly: false),
+            VMShare(path: "/b/data", readOnly: false),
+            VMShare(path: "/c/data-2", readOnly: false),
+            VMShare(path: "/d/data-2", readOnly: false),
+            VMShare(path: "/e/data", readOnly: false)
+        ])
+        XCTAssertEqual(names.count, 5)
+        XCTAssertEqual(Set(names).count, 5, "\(names)")
+        XCTAssertEqual(names.first, "data")
+    }
+
+    func testShareNamesSuffixedFolderFirstStillUnique() {
+        let names = VMConfigurationBuilder.shareNames(for: [
+            VMShare(path: "/c/data-2", readOnly: false),
+            VMShare(path: "/a/data", readOnly: false),
+            VMShare(path: "/b/data", readOnly: false)
+        ])
+        XCTAssertEqual(Set(names).count, 3, "\(names)")
     }
 
     func testLinuxGuestMountCommands() {

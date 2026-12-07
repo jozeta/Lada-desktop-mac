@@ -57,6 +57,15 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   (it ad-hoc signs `.build/debug/Lada`) before starting VMs from a debug build. Test the pure parts
   (`VMConfig`, bundle scan, `VMConfigurationBuilder`, the mock); never boot VMs or download restore
   images in tests.
+- **Exception: Terminal scripts.** For commands that need an administrator
+  (`container system dns create|delete`), `PrivilegedCommandScript` writes a `sudo` `.command`
+  script (mode 0700, in a private 0700 temp folder) and `AppState.privilegedScriptLauncher` hands
+  it to Terminal.app with `NSWorkspace.open`; Terminal runs it and the user types their password
+  there. Låda never executes the script, runs `sudo` or sees the password; it polls
+  `container system dns list` for the result and then deletes the folder. "Open in Terminal"
+  (`ExternalTerminalScript`) uses the same hand-off without `sudo`. Script words are quoted with
+  `ShellWords.join`/`ExternalTerminalScript.quote`, and user values (DNS names) are validated
+  before a script is built.
 - Every new runtime operation needs both a live (`ContainerCLIClient`) and mock implementation,
   plus parser tests against real `container` output.
 - Pass anything that may contain credentials through `SecretRedactor` before logging or showing

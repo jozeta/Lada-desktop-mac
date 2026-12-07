@@ -21,10 +21,13 @@ extension AppState {
 
     static let terminatingSignals: Set<String> = ["KILL", "TERM", "INT", "QUIT", "SIGKILL", "SIGTERM", "SIGINT", "SIGQUIT"]
 
-    /// Låda's Restart (`stop` + `start`).
+    /// Låda's Restart (`stop` + `start`). The stop half is Låda's own; once the container is
+    /// started again the stop request is over, so a later crash is restarted and Auto-start
+    /// doesn't skip it. A failed restart keeps the request (the container may be left stopped).
     public func restartContainer(id: String) async throws {
         noteStopRequested(ids: [id])
         try await runtimeService.restartContainer(id: id)
+        noteStartRequested(id: id)
     }
 
     /// `container delete`; on success the container's restart policy goes with it, so a new

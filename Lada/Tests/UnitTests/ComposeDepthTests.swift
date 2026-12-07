@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import Lada
 
@@ -584,6 +585,42 @@ final class StackDeployDepthTests: XCTestCase {
         try? await state.deleteContainer(id: "depthsick-db", force: true)
     }
 
+    func testStartMissingServicesSkipsRunningServicesBeforeWaitingOnTheirDependencies() async throws {
+        let mock = MockContainerRuntimeService()
+        let state = await makeState(mock)
+        let work = StackWorkspace()
+        work.healthSleep = { _ in }
+        let yaml = """
+        name: depthagain
+        services:
+          db:
+            image: redis
+            healthcheck:
+              test: ["CMD", "redis-cli", "ping"]
+              retries: 1
+          web:
+            image: nginx
+            depends_on:
+              db:
+                condition: service_healthy
+        """
+        work.yamlText = yaml
+        await work.start(appState: state)
+        XCTAssertEqual(state.containers.filter { $0.id.hasPrefix("depthagain-") && $0.state == .running }.count, 2, "\(work.consoleLines)")
+        // Both run now; a second start must not probe db for web's sake or mark web failed.
+        mock.failingOperations = ["execCommand:depthagain-db:redis-cli ping"]
+        work.yamlText = yaml   // a full start clears the workspace; reopen it as Start Missing Services would
+        var seen: [String] = []
+        let watcher = work.$consoleLines.sink { if !$0.isEmpty { seen = $0 } }   // the last lines before a full start clears them
+        await work.start(appState: state)
+        watcher.cancel()
+        XCTAssertFalse(seen.contains { $0.contains("Waiting for") }, "\(seen)")
+        XCTAssertFalse(seen.contains { $0.contains("✗") }, "\(seen)")
+        XCTAssertTrue(seen.contains { $0.contains("'web'") && $0.contains("already running") }, "\(seen)")
+        try? await state.deleteContainer(id: "depthagain-web", force: true)
+        try? await state.deleteContainer(id: "depthagain-db", force: true)
+    }
+
     func testVolumeCreateFailureIsShownAndStopsTheDeploy() async throws {
         let mock = MockContainerRuntimeService()
         mock.failingOperations = ["createVolume:depthvol"]
@@ -1001,6 +1038,27 @@ final class ComposeDepthRound2Tests: XCTestCase {
         let keys = ComposeParser.parse(yaml: longForm).unsupportedKeys
         XCTAssertTrue(keys.contains("services.app.ports (long syntax or ranges)"), "\(keys)")
         XCTAssertTrue(keys.contains("services.app.volumes (long syntax or anonymous)"), "\(keys)")
+    }
+
+    func testOptionalEnvFileThatIsNotUTF8IsSkippedWithANote() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("optenv-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try Data([0x41, 0x3D, 0xFF, 0xFE, 0x0A]).write(to: tmp.appendingPathComponent("latin.env"))
+        var svc = ComposeServiceSpec(serviceName: "app", containerName: "p-app", imageReference: "alpine")
+        svc.envFiles = [ComposeEnvFileReference(path: "latin.env", required: false)]
+        svc.environment = [KeyValueEntry(key: "B", value: "2")]
+        var notes: [String] = []
+        let env = try ComposeEnvFile.environment(for: svc, composeDirectory: tmp, notes: &notes).get()
+        XCTAssertEqual(env.map(\.key), ["B"])
+        XCTAssertEqual(notes.count, 1, "\(notes)")
+        XCTAssertTrue(notes[0].contains("UTF-8") && notes[0].contains("skipped"), notes.first ?? "")
+
+        svc.envFiles = [ComposeEnvFileReference(path: "latin.env", required: true)]
+        var requiredNotes: [String] = []
+        if case .success = ComposeEnvFile.environment(for: svc, composeDirectory: tmp, notes: &requiredNotes) {
+            XCTFail("a required file that can't be read still stops the deploy")
+        }
     }
 
     func testOptionalEnvFileThatIsNotUsableIsSkippedWithANote() throws {

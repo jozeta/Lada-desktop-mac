@@ -427,7 +427,8 @@ public final class AppState: ObservableObject {
                     case .images: try await service.deleteImage(reference: item.target, force: false)
                     case .volumes: try await service.deleteVolume(name: item.target)
                     case .networks: try await service.deleteNetwork(name: item.target)
-                    case .containers: try await service.deleteContainer(id: item.target, force: false)
+                    // Through the supervisor's choke point: the policy goes with the container.
+                    case .containers: try await deleteContainer(id: item.target, force: false)
                     }
                     outcome.removed.append(item)
                     recordActivity(category: item.step.category, title: item.step.title, detail: "Deleted '\(item.label)'.",
@@ -776,16 +777,18 @@ public final class AppState: ObservableObject {
     /// Rates between two cumulative `container stats` snapshots taken `interval` seconds apart.
     /// CPU is a share of the container's allotted vCPUs, clamped to 0–100 %.
     static func telemetryRates(current s: ContainerStatsModel, previous p: ContainerStatsModel, interval: TimeInterval, cpus: Int) -> TelemetryRates {
-        let availableUsec = interval * 1_000_000 * Double(max(1, cpus))
-        let usedUsec = Double(s.cpuUsageUsec - p.cpuUsageUsec)
-        // A runtime that reports its own CPU share (1.7.1+) is believed over our usec arithmetic.
-        let cpu = s.cpuUtilization ?? (usedUsec / availableUsec * 100)
-        let cpuPercent = min(100, max(0, cpu))
+        let allotted = Double(max(1, cpus))
+        let usedUsec = Double(s.cpuUsageUsec) - Double(p.cpuUsageUsec)
+        // A runtime that reports its own CPU use (1.7.1+) is believed over our usec arithmetic.
+        // Its `cpuUtilization` is cores used, not a percentage: "a fraction of one core. `1.0` is
+        // one fully utilized core, `2.5` is two and a half" (apple/container docs/resource-usage.md,
+        // added by https://github.com/apple/container/pull/2146), so it is shared over the
+        // container's allotted CPUs here.
+        let coresUsed = s.cpuUtilization ?? (usedUsec / (interval * 1_000_000))
+        let cpuPercent = min(100, max(0, coresUsed / allotted * 100))
         return TelemetryRates(
             cpuPercent: cpuPercent,
-            cpuCoresUsed: s.cpuUtilization != nil
-                ? cpuPercent / 100 * Double(max(1, cpus))
-                : max(0, usedUsec / (interval * 1_000_000)),
+            cpuCoresUsed: max(0, coresUsed),
             rxBps: Double(s.networkRxBytes - p.networkRxBytes) / interval,
             txBps: Double(s.networkTxBytes - p.networkTxBytes) / interval,
             readBps: Double(s.blockReadBytes - p.blockReadBytes) / interval,
