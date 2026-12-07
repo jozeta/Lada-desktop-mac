@@ -228,8 +228,8 @@ public struct RegistriesView: View {
                 title: "Login Registry \(server)",
                 redactedCommand: "container registry login --username \(user) --password-stdin --scheme \(scheme) \(server)"
             ) {
-                try await appState.runtimeService.loginRegistry(server: server, username: user, password: pass, scheme: scheme)
-                return "Authenticated with '\(server)' as '\(user)'."
+                let note = try await appState.runtimeService.loginRegistry(server: server, username: user, password: pass, scheme: scheme)
+                return "Authenticated with '\(server)' as '\(user)'." + (note.map { " \($0)" } ?? "")
             }
         }
     }

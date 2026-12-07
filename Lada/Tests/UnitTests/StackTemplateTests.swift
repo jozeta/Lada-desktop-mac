@@ -51,6 +51,37 @@ final class StackTemplateTests: XCTestCase {
 }
 
 final class ComposeCommandTests: XCTestCase {
+    private func commandArgs(_ commandLines: String) -> [String] {
+        let yaml = "services:\n  app:\n    image: node:22\n" + commandLines
+        let svc = ComposeParser.parse(yaml: yaml).services.first!
+        return ComposeParser.buildContainerRequest(for: svc, projectName: "p", networkName: "default",
+                                                   defaultCPUs: 1, defaultMemoryMB: 512).commandArguments
+    }
+
+    /// The block-sequence form used to be dropped, so the image's default command ran instead.
+    func testBlockListCommand() {
+        XCTAssertEqual(commandArgs("    command:\n      - npm\n      - start\n"), ["npm", "start"])
+        XCTAssertEqual(commandArgs("    command:\n      - sh\n      - -c\n      - \"echo 'hi there' && sleep 5\"\n"),
+                       ["sh", "-c", "echo 'hi there' && sleep 5"])
+    }
+
+    /// YAML flow lists aren't always JSON: single quotes, plain words and numbers are allowed.
+    func testYAMLFlowListCommand() {
+        XCTAssertEqual(commandArgs("    command: ['npm', 'run', 'dev']\n"), ["npm", "run", "dev"])
+        XCTAssertEqual(commandArgs("    command: [sleep, 10]\n"), ["sleep", "10"])
+        XCTAssertEqual(ShellWords.composeCommand(#"["sleep", 10]"#), ["sleep", "10"])
+        XCTAssertEqual(ShellWords.composeCommand(#"["a, b", 'it''s', "q\"x"]"#), ["a, b", "it's", "q\"x"])
+        XCTAssertEqual(ShellWords.composeCommand("[]"), [])
+    }
+
+    /// A list command survives the stack builder writing it back and parsing it again.
+    func testListCommandRoundTrips() {
+        let svc = ComposeParser.parse(yaml: "services:\n  app:\n    image: node:22\n    command:\n      - sh\n      - -c\n      - echo \"a b\" 'c'\n").services.first!
+        let written = "services:\n" + ComposeDocument.serviceBlock(svc, projectName: "p")
+        let again = ComposeParser.parse(yaml: written).services.first!
+        XCTAssertEqual(ShellWords.composeCommand(again.commandOverride), ["sh", "-c", #"echo "a b" 'c'"#])
+    }
+
     func testShellWords() {
         XCTAssertEqual(ShellWords.split(#"sh -c "echo '<?php phpinfo();' > x && run""#), ["sh", "-c", "echo '<?php phpinfo();' > x && run"])
         XCTAssertEqual(ShellWords.split("a  'b c'  d\\ e"), ["a", "b c", "d e"])

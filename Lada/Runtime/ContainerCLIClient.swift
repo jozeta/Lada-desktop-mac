@@ -662,7 +662,8 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
         return try ContainerOutputParser.parseRegistries(jsonString: res.stdout)
     }
 
-    public func loginRegistry(server: String, username: String, password: String, scheme: String = "https") async throws {
+    @discardableResult
+    public func loginRegistry(server: String, username: String, password: String, scheme: String = "https") async throws -> String? {
         let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedServer.isEmpty, !trimmedUser.isEmpty, !password.isEmpty else {
@@ -680,7 +681,14 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
         args.append(trimmedServer)
         let stdinData = (password + "\n").data(using: .utf8)
         _ = try await runCLI(args, stdinData: stdinData, timeoutSeconds: 30)
-        try? credentialStore.savePassword(password, for: trimmedServer, account: trimmedUser)
+        do {
+            try credentialStore.savePassword(password, for: trimmedServer, account: trimmedUser)
+            return nil
+        } catch {
+            StructuredLogger.shared.log(.warning, subsystem: "Registries", correlationID: "keychain",
+                                        "Keychain save failed for \(trimmedServer): \(error.localizedDescription)")
+            return "The password couldn't be saved in the Keychain (\(error.localizedDescription)); the login itself worked."
+        }
     }
 
     public func logoutRegistry(server: String) async throws {

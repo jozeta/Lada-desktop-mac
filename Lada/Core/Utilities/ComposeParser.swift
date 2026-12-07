@@ -1034,10 +1034,13 @@ public enum ComposeParser {
             case volumes
             case dependsOn
             case networks
+            case command
         }
 
         var topSection: TopSection = .none
         var currentService: ComposeServiceSpec?
+        /// Items of a block-sequence `command:` (one `- word` per line).
+        var commandItems: [String] = []
         var subSection: ServiceSubsection = .none
         var inNetworkAliases = false
 
@@ -1149,7 +1152,17 @@ public enum ComposeParser {
                                 currentService?.buildContext = val
                             }
                         case "command":
-                            currentService?.commandOverride = val
+                            // Stored as one shell-style string, which is also what the stack
+                            // builder writes back: list forms are joined with quoting.
+                            if val.isEmpty {
+                                commandItems = []
+                                currentService?.commandOverride = ""
+                                subSection = .command
+                            } else if let items = ShellWords.flowList(val) {
+                                currentService?.commandOverride = ShellWords.join(items)
+                            } else {
+                                currentService?.commandOverride = val
+                            }
                         case "mem_limit":
                             if let bytes = ByteSizeSpec.bytes(val.replacingOccurrences(of: "\"", with: "")), bytes > 0 {
                                 currentService?.memoryLimitMB = Int(max(1, bytes / 1_048_576))
@@ -1179,6 +1192,11 @@ public enum ComposeParser {
 
                 // Subsection items (indent >= 4)
                 switch subSection {
+                case .command:
+                    if trimmed.hasPrefix("-") {
+                        commandItems.append(unquote(trimmed.dropFirst()))
+                        currentService?.commandOverride = ShellWords.join(commandItems)
+                    }
                 case .ports:
                     if trimmed.hasPrefix("-") {
                         let spec = unquote(trimmed.dropFirst())
@@ -1362,7 +1380,10 @@ public enum ComposeParser {
             labels: [
                 KeyValueEntry(key: "com.lada.compose.project", value: projectName),
                 KeyValueEntry(key: "com.lada.compose.service", value: service.serviceName)
-            ]
+            ] + (service.dependsOn.isEmpty ? [] : [
+                // Lets Containers start the stack's members in dependency order later.
+                KeyValueEntry(key: StackStartOrder.dependsOnLabel, value: service.dependsOn.joined(separator: ","))
+            ])
         )
     }
 
@@ -1465,11 +1486,81 @@ public enum ShellWords {
     public static func composeCommand(_ value: String) -> [String] {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        if trimmed.hasPrefix("["), trimmed.hasSuffix("]"),
-           let data = trimmed.data(using: .utf8),
-           let list = try? JSONSerialization.jsonObject(with: data) as? [String] {
-            return list
-        }
+        if let list = flowList(trimmed) { return list }
         return split(trimmed)
+    }
+
+    /// A YAML flow sequence such as `["sh", "-c", "x"]`, `['npm', 'start']` or `[sleep, 10]`:
+    /// double-quoted items take `\"`, `\\`, `\n` and `\t` escapes, single-quoted items take `''`,
+    /// plain items are trimmed. Nil when `value` isn't a bracketed list.
+    public static func flowList(_ value: String) -> [String]? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, trimmed.hasPrefix("["), trimmed.hasSuffix("]") else { return nil }
+        let chars = Array(trimmed.dropFirst().dropLast())
+        var items: [String] = []
+        var current = ""
+        var quote: Character?
+        var wasQuoted = false
+        var escaping = false
+        var index = 0
+
+        func finishItem() {
+            let item = wasQuoted ? current : current.trimmingCharacters(in: .whitespaces)
+            if wasQuoted || !item.isEmpty { items.append(item) }
+            current = ""
+            wasQuoted = false
+        }
+
+        while index < chars.count {
+            let ch = chars[index]
+            switch quote {
+            case "\"":
+                if escaping {
+                    current.append(ch == "n" ? "\n" : (ch == "t" ? "\t" : ch))
+                    escaping = false
+                } else if ch == "\\" {
+                    escaping = true
+                } else if ch == "\"" {
+                    quote = nil
+                } else {
+                    current.append(ch)
+                }
+            case "'":
+                if ch == "'" {
+                    if index + 1 < chars.count, chars[index + 1] == "'" {
+                        current.append("'")
+                        index += 1
+                    } else {
+                        quote = nil
+                    }
+                } else {
+                    current.append(ch)
+                }
+            default:
+                if ch == "\"" || ch == "'" {
+                    // Whitespace before an opening quote isn't part of the item.
+                    if current.trimmingCharacters(in: .whitespaces).isEmpty { current = "" }
+                    quote = ch
+                    wasQuoted = true
+                } else if ch == "," {
+                    finishItem()
+                } else if !(wasQuoted && ch.isWhitespace) {
+                    current.append(ch)
+                }
+            }
+            index += 1
+        }
+        finishItem()
+        return items
+    }
+
+    /// The inverse of `split`: words joined with spaces, single-quoting any word with characters a
+    /// shell would treat specially, so `split(join(words)) == words`.
+    public static func join(_ words: [String]) -> String {
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-")
+        return words.map { word in
+            if !word.isEmpty, word.unicodeScalars.allSatisfy(safe.contains) { return word }
+            return "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }.joined(separator: " ")
     }
 }

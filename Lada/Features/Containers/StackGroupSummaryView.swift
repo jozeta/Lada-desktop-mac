@@ -136,22 +136,13 @@ struct StackGroupSummaryView: View {
         .background(Color.clear)
     }
 
+    /// Dependencies first, failures collected (see `AppState.startContainers`).
     static func startAll(_ group: ContainerStackGroup, appState: AppState) async {
-        for member in group.members where member.state != .running {
-            await appState.startContainerWithVerification(id: member.id)
-        }
+        await appState.startContainers(ids: group.members.filter { $0.state != .running }.map(\.id))
     }
 
+    /// Stops every running member, carrying on past one that fails to stop.
     static func stopAll(_ group: ContainerStackGroup, appState: AppState) async {
-        await appState.performOperation(
-            category: "Containers",
-            title: "Stop stack \(group.name)",
-            redactedCommand: "container stop \(group.members.map(\.id).joined(separator: " "))"
-        ) {
-            for member in group.members where member.state == .running {
-                try await appState.runtimeService.stopContainer(id: member.id, timeoutSeconds: 5)
-            }
-            return "Stopped stack '\(group.name)'."
-        }
+        await appState.stopContainers(ids: group.members.filter { $0.state == .running }.map(\.id))
     }
 }

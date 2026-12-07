@@ -146,15 +146,11 @@ public actor CommandRunner: CommandExecuting {
         let accumulator = StreamAccumulator()
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            accumulator.appendStdout(data).forEach(onStdoutLine)
+            accumulator.drainStdout(handle).forEach(onStdoutLine)
         }
 
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            accumulator.appendStderr(data).forEach(onStderrLine)
+            accumulator.drainStderr(handle).forEach(onStderrLine)
         }
 
         return try await withTaskCancellationHandler {
@@ -162,8 +158,8 @@ public actor CommandRunner: CommandExecuting {
                 process.terminationHandler = { proc in
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
-                    accumulator.appendStdout(stdoutPipe.fileHandleForReading.readDataToEndOfFile()).forEach(onStdoutLine)
-                    accumulator.appendStderr(stderrPipe.fileHandleForReading.readDataToEndOfFile()).forEach(onStderrLine)
+                    accumulator.drainStdout(stdoutPipe.fileHandleForReading, toEnd: true).forEach(onStdoutLine)
+                    accumulator.drainStderr(stderrPipe.fileHandleForReading, toEnd: true).forEach(onStderrLine)
                     let (lastOut, lastErr) = accumulator.flushPartialLines()
                     lastOut.forEach(onStdoutLine)
                     lastErr.forEach(onStderrLine)
@@ -239,12 +235,10 @@ public actor CommandRunner: CommandExecuting {
 
         let accumulator = StreamAccumulator()
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if !data.isEmpty { _ = accumulator.appendStdout(data) }
+            _ = accumulator.drainStdout(handle)
         }
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if !data.isEmpty { _ = accumulator.appendStderr(data) }
+            _ = accumulator.drainStderr(handle)
         }
 
         let timeoutBox = TimeoutFlagBox()
@@ -271,8 +265,8 @@ public actor CommandRunner: CommandExecuting {
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
 
-                    _ = accumulator.appendStdout(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
-                    _ = accumulator.appendStderr(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+                    _ = accumulator.drainStdout(stdoutPipe.fileHandleForReading, toEnd: true)
+                    _ = accumulator.drainStderr(stderrPipe.fileHandleForReading, toEnd: true)
 
                     let durationMs = Int(Date().timeIntervalSince(startTime) * 1000)
                     let (outStr, errStr) = accumulator.snapshot()
@@ -345,6 +339,25 @@ final class StreamAccumulator: @unchecked Sendable {
     private var stderr = Data()
     private var pendingStdout = Data()
     private var pendingStderr = Data()
+    /// One per stream: a read and its append happen together, so a readability callback still in
+    /// flight when the process exits can't append its chunk after the final read's (out of order).
+    private let stdoutReadLock = NSLock()
+    private let stderrReadLock = NSLock()
+
+    /// Reads what's available (or, at exit, everything left) and appends it in order.
+    func drainStdout(_ handle: FileHandle, toEnd: Bool = false) -> [String] {
+        stdoutReadLock.lock()
+        defer { stdoutReadLock.unlock() }
+        let data = toEnd ? handle.readDataToEndOfFile() : handle.availableData
+        return data.isEmpty ? [] : appendStdout(data)
+    }
+
+    func drainStderr(_ handle: FileHandle, toEnd: Bool = false) -> [String] {
+        stderrReadLock.lock()
+        defer { stderrReadLock.unlock() }
+        let data = toEnd ? handle.readDataToEndOfFile() : handle.availableData
+        return data.isEmpty ? [] : appendStderr(data)
+    }
 
     /// Appends a chunk and returns any lines it completed (non-empty, without line terminators).
     func appendStdout(_ chunk: Data) -> [String] {

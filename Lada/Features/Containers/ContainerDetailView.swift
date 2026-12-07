@@ -212,7 +212,9 @@ public struct ContainerDetailView: View {
         .onChange(of: appState.refreshGeneration) { _, _ in
             Task { await loadLogs() }
         }
-        .task(id: container.id) {
+        // Keyed on the state too: the loop reads the `container` it started with, so a container
+        // started or stopped while selected needs a new loop to begin or end the live tail.
+        .task(id: "\(container.id)-\(container.state.rawValue)") {
             // Cached logs of this container show at once; then refresh.
             // Telemetry comes from AppState's single poll loop; this loop only tails logs.
             await loadLogs()

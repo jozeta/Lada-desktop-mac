@@ -82,6 +82,9 @@ public protocol ContainerRuntimeService: Sendable {
 
     // Registries
     func listRegistries() async throws -> [RegistryModel]
-    func loginRegistry(server: String, username: String, password: String, scheme: String) async throws
+    /// Logs in; returns a note when the login worked but something around it didn't (for
+    /// example the Keychain copy of the password couldn't be saved).
+    @discardableResult
+    func loginRegistry(server: String, username: String, password: String, scheme: String) async throws -> String?
     func logoutRegistry(server: String) async throws
 }

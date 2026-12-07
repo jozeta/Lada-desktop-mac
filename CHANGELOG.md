@@ -6,6 +6,29 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.8.4] - 2026-12-07
+
+- Stacks: a Compose `command:` written as a list (`- npm` / `- start` on separate lines) was
+  ignored, so the image's default command ran instead; YAML lists such as `['npm', 'run', 'dev']`
+  or `[sleep, 10]` were split into broken words. Both now work, and the stack builder writes them
+  back as one quoted command line
+- Containers: starting several containers (bulk Start, a stack's ▶) cleared each failure when the
+  next container started; failures are now collected and shown together. Stack members start in
+  `depends_on` order (new stacks record it in a `com.lada.compose.depends_on` label; older ones
+  start databases and caches first), and a stack's ■ carries on past a container that fails to stop
+- Containers: the Logs tab now starts its live tail when the selected container is started (and
+  stops polling when it stops); it used to keep the state from when the container was selected
+- Images: "In Use" and the delete warnings counted containers on any tag of the same repository
+  (`postgres:16` showed as used by a `postgres:18` container); only the same image or digest
+  counts now
+- Lists refresh after a failed action too, so a batch that failed part-way shows what did change
+- Chart history and stats of deleted containers are dropped, so a new container with an old name
+  starts a fresh chart
+- Command output: the last chunk could be appended before an earlier one when a process exited,
+  which could corrupt large JSON listings; reads are now kept in order
+- Registries: if the login worked but the Keychain copy of the password couldn't be saved, Activity
+  now says so instead of ignoring it
+
 ## [1.8.3] - 2026-11-12
 
 - README: shows the current version, a "What's new" section and the screenshots in a captioned grid

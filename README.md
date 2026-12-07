@@ -8,15 +8,16 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.8.3** · [Changelog](CHANGELOG.md)
+**Version: 1.8.4** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.8.3
+## What's new in 1.8.4
 
-- README: shows the current version, a "What's new" section and the screenshots in a captioned grid.
-- SwiftLint clean: redundant enum raw values removed, `for … where` loops, the PTY code says controlling/terminal side instead of master/slave (also in two error messages).
-- SwiftLint runs in CI before the tests.
+- **Stacks:** Compose `command:` lists (block or `['a', 'b']` form) now run as written instead of being ignored or split wrongly.
+- **Containers:** starting several containers or a stack reports every failure, starts dependencies first (`depends_on`), and a stack's stop carries on past one that fails. The Logs tab's live tail follows a container you start while it's selected.
+- **Images:** "In Use" counts only containers on that exact image or digest, not other tags of the repository.
+- **Reliability:** lists refresh after failed actions, charts of deleted containers are cleared, command output stays in order, and a failed Keychain save after a registry login is reported.
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).
 

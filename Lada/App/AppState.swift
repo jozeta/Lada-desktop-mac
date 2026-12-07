@@ -68,7 +68,10 @@ public final class AppState: ObservableObject {
     // MARK: - Resource Inventories
 
     @Published public var containers: [ContainerModel] = [] {
-        didSet { workspaces.reconcile(with: containers) }
+        didSet {
+            workspaces.reconcile(with: containers)
+            pruneTelemetry()
+        }
     }
     @Published public var selectedContainerID: String?
     /// Per-container inspector state (tab, terminal session, files, logs) that survives switching
@@ -97,7 +100,10 @@ public final class AppState: ObservableObject {
     @Published public var selectedVolumeID: String?
 
     @Published public var machines: [MachineModel] = [] {
-        didSet { machineWorkspaces.reconcile(with: machines) }
+        didSet {
+            machineWorkspaces.reconcile(with: machines)
+            pruneTelemetry()
+        }
     }
     /// Per-machine inspector state (tab, terminal session, files, logs).
     public let machineWorkspaces = MachineWorkspaceStore()
@@ -493,6 +499,20 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Drops stats and chart history of containers that no longer exist (machines report stats under
+    /// their container ID, so those stay), so a new container with an old name starts a fresh chart.
+    private func pruneTelemetry() {
+        let live = Set(containers.map(\.id)).union(machines.compactMap(\.containerID))
+        let isGone: (String) -> Bool = { !live.contains($0) }
+        if containerTelemetryHistory.keys.contains(where: isGone) {
+            containerTelemetryHistory = containerTelemetryHistory.filter { live.contains($0.key) }
+        }
+        if containerStats.keys.contains(where: isGone) {
+            containerStats = containerStats.filter { live.contains($0.key) }
+        }
+        previousStatsTimestamp = previousStatsTimestamp.filter { live.contains($0.key) }
+    }
+
     /// vCPUs behind a `container stats` row: a container's, or a machine's (machines report stats
     /// under their underlying container ID).
     nonisolated static func allocatedCPUs(forStatsID id: String, containers: [ContainerModel], machines: [MachineModel]) -> Int? {
@@ -648,15 +668,6 @@ public final class AppState: ObservableObject {
                 outcome: .success,
                 durationMs: elapsed
             )
-            if refreshAfter {
-                if isRefreshing {
-                    if let freshContainers = try? await runtimeService.listContainers(includeStopped: true) {
-                        self.containers = freshContainers
-                    }
-                } else {
-                    await refreshAll(isUserInitiated: false)
-                }
-            }
         } catch let ladaErr as LadaError {
             let elapsed = Int(Date().timeIntervalSince(start) * 1000)
             activeError = ladaErr
@@ -688,6 +699,17 @@ public final class AppState: ObservableObject {
                 outcome: .failure,
                 durationMs: elapsed
             )
+        }
+        // After a failure too: a batch that failed part-way, or a command that failed after it
+        // changed something, has still changed what the lists should show.
+        if refreshAfter {
+            if isRefreshing {
+                if let freshContainers = try? await runtimeService.listContainers(includeStopped: true) {
+                    self.containers = freshContainers
+                }
+            } else {
+                await refreshAll(isUserInitiated: false)
+            }
         }
     }
 
@@ -1156,9 +1178,27 @@ public final class AppState: ObservableObject {
 
     // MARK: - Bulk actions (multi-selection in Containers and Images)
 
-    /// Starts each container in turn, with the same exit diagnosis as a single start.
+    /// Starts each container in turn, dependencies first (`StackStartOrder`), with the same exit
+    /// diagnosis as a single start. Each start clears the error banner, so failures are collected and
+    /// shown together at the end instead of the next start hiding them.
     public func startContainers(ids: [String]) async {
-        for id in ids { await startContainerWithVerification(id: id) }
+        let wanted = Set(ids)
+        let ordered = StackStartOrder.order(containers.filter { wanted.contains($0.id) }).map(\.id)
+            + ids.filter { id in !containers.contains { $0.id == id } }
+        var failures: [BulkSelection.Failure] = []
+        for id in ordered {
+            await startContainerWithVerification(id: id)
+            if let error = activeError { failures.append(BulkSelection.Failure(item: id, reason: error.explanation)) }
+        }
+        guard !failures.isEmpty else { return }
+        if ordered.count == 1 { return }   // a single start already shows its own detailed error
+        let failedIDs = Set(failures.map(\.item))
+        let outcome = BulkSelection.Outcome(succeeded: ordered.filter { !failedIDs.contains($0) }, failed: failures)
+        activeError = LadaError(
+            category: .containerLifecycleFailure,
+            explanation: outcome.summary(verb: "Started", noun: "container"),
+            suggestedRemediation: "Open a failed container's Logs tab, or Activity, for its output."
+        )
     }
 
     public func stopContainers(ids: [String]) async {

@@ -24,11 +24,8 @@ public struct ImagesView: View {
     private var filteredImages: [ImageModel] { appState.images }
 
     private func containersReferencing(_ image: ImageModel) -> [ContainerModel] {
-        appState.containers.filter {
-            $0.imageReference == image.fullReference
-                || $0.imageReference.contains(image.repository)
-                || (!image.digest.isEmpty && $0.imageDigest == image.digest)
-        }
+        // Same normalised reference or digest only: other tags of the repository don't count.
+        appState.containers.filter { ImageReferenceMatch.isUsed(imageReference: image.fullReference, digest: image.digest, by: $0) }
     }
 
     private var isBulkSelection: Bool { selection.count > 1 }

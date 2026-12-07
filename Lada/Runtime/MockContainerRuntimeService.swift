@@ -20,6 +20,9 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
     public var simulatedFileSystems: [String: [String: MockFileNode]] = [:]
     public var recordedOperations: [String] = []
     public var forcedError: LadaError?
+    /// Operations that fail on their own, by recorded name (e.g. `startContainer:web`), for tests
+    /// of partial failures.
+    public var failingOperations: Set<String> = []
 
     public init(
         isInstalled: Bool = true,
@@ -291,6 +294,10 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
         try lock.withLock {
             if let err = forcedError {
                 throw err
+            }
+            if failingOperations.contains(op) {
+                throw LadaError(category: .containerLifecycleFailure, explanation: "Simulated failure of \(op).",
+                                suggestedRemediation: "Test only.")
             }
             recordedOperations.append(op)
         }
@@ -1105,13 +1112,15 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
         return lock.withLock { simulatedRegistries }
     }
 
-    public func loginRegistry(server: String, username: String, password: String, scheme: String) async throws {
+    @discardableResult
+    public func loginRegistry(server: String, username: String, password: String, scheme: String) async throws -> String? {
         try record("loginRegistry:\(server):\(username)")
         let model = RegistryModel(hostname: server, username: username, isAuthenticated: true, scheme: scheme)
         lock.withLock {
             simulatedRegistries.removeAll { $0.hostname == server }
             simulatedRegistries.insert(model, at: 0)
         }
+        return nil
     }
 
     public func logoutRegistry(server: String) async throws {
