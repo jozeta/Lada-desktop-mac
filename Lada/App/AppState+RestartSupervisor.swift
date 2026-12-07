@@ -3,8 +3,40 @@ import Foundation
 // MARK: - Restart supervisor: restart policies Låda applies itself
 
 extension AppState {
+    // MARK: Låda-initiated stops: the only place the UI stops, kills, restarts or deletes a
+    // container, so no path can forget to tell the supervisor (`SupervisorChokePointTests`).
+
+    /// `container stop`, recorded as a stop from Låda.
+    public func stopContainer(id: String, timeoutSeconds: Int = 5) async throws {
+        noteStopRequested(ids: [id])
+        try await runtimeService.stopContainer(id: id, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// `container kill --signal`. Signals that end the container count as a stop from Låda;
+    /// HUP, USR1 and USR2 usually don't, so a crash after them is still restarted.
+    public func killContainer(id: String, signal: String) async throws {
+        if Self.terminatingSignals.contains(signal.uppercased()) { noteStopRequested(ids: [id]) }
+        try await runtimeService.killContainer(id: id, signal: signal)
+    }
+
+    static let terminatingSignals: Set<String> = ["KILL", "TERM", "INT", "QUIT", "SIGKILL", "SIGTERM", "SIGINT", "SIGQUIT"]
+
+    /// Låda's Restart (`stop` + `start`).
+    public func restartContainer(id: String) async throws {
+        noteStopRequested(ids: [id])
+        try await runtimeService.restartContainer(id: id)
+    }
+
+    /// `container delete`; on success the container's restart policy goes with it, so a new
+    /// container with the same name (a stack or Dockerfile redeploy) doesn't inherit it.
+    public func deleteContainer(id: String, force: Bool) async throws {
+        noteStopRequested(ids: [id])
+        try await runtimeService.deleteContainer(id: id, force: force)
+        noteContainersDeleted(ids: [id])
+    }
+
     /// Records stops (and kills, restarts) requested in Låda, so the supervisor never restarts a
-    /// container the user stopped. Call it before every stop path.
+    /// container the user stopped.
     public func noteStopRequested(ids: [String]) {
         let now = Date()
         for id in ids {
@@ -13,9 +45,8 @@ extension AppState {
         }
     }
 
-    /// A container deleted in Låda loses its policy, so a new container with the same name
-    /// doesn't inherit it. (Policies are not dropped just because a list lacks a container: the
-    /// Mock Sandbox or another runtime shows different containers.)
+    /// A container deleted in Låda loses its policy at once (containers deleted elsewhere are
+    /// dropped when a full list no longer shows them; see `superviseRestarts`).
     public func noteContainersDeleted(ids: [String]) {
         for id in ids {
             restartPolicyStore.remove(id)
@@ -33,14 +64,48 @@ extension AppState {
     /// Sets a container's policy from the container detail. A container created with
     /// `--restart` keeps its runtime policy; Låda doesn't change what the runtime applies.
     public func setRestartPolicy(_ policy: RestartPolicy, for id: String) {
-        restartPolicyStore.setPolicy(policy, for: id)
+        restartPolicyStore.setPolicy(policy, for: id, createdAt: containers.first { $0.id == id }?.creationDate)
         restartHistory[id] = nil
+    }
+
+    /// Whether a listed container has a policy Låda applies (keeps the background poll alive).
+    var hasSupervisedContainers: Bool {
+        let policies = restartPolicyStore.supervisedPolicies
+        return !policies.isEmpty && containers.contains { policies[$0.id] != nil }
+    }
+
+    /// The background poll: only `container list`, which is all the supervisor needs.
+    func refreshContainerListForSupervisor() async {
+        guard !isRefreshing, installation.isInstalled, systemStatus.state == .running,
+              let fresh = try? await runtimeService.listContainers(includeStopped: true) else { return }
+        assignIfChanged(\.containers, fresh)
+    }
+
+    /// Takes a container list as the new baseline without treating its stops as crashes (the
+    /// container system was stopped or restarted).
+    func assignWithoutSupervision(_ list: [ContainerModel]) {
+        let wasSuspended = supervisionSuspended
+        supervisionSuspended = true
+        assignIfChanged(\.containers, list)
+        supervisionSuspended = wasSuspended
     }
 
     /// Runs after every change to `containers`.
     func superviseRestarts(previous: [ContainerModel]) {
         let now = Date()
         let currentIDs = Set(containers.map(\.id))
+
+        // Every assignment comes from a successful `container list --all`: forget policies of
+        // containers that are gone or were re-created under the same name. Not in the Mock
+        // Sandbox, whose containers aren't the real ones.
+        if sandboxMock == nil {
+            restartPolicyStore.reconcile(with: containers)
+        }
+        guard !supervisionSuspended else {
+            supervisorRestartedIDs.subtract(currentIDs)
+            lastRestartDecisions = []
+            return
+        }
 
         // A container seen coming back up was started again: its user stop no longer applies.
         // A stop request still showing running after 30 s (a failed stop) is dropped too.
@@ -58,7 +123,8 @@ extension AppState {
             guard supervisorRestartedIDs.contains(container.id), container.state != .running else { return container }
             return ContainerModel(id: container.id, imageReference: container.imageReference, state: .running)
         }
-        supervisorRestartedIDs.subtract(currentIDs)
+        // A start still in flight keeps its baseline for the refresh that follows it.
+        supervisorRestartedIDs.subtract(currentIDs.subtracting(supervisedStartsInFlight))
 
         let decisions = RestartSupervisor.decide(
             previous: baseline,
@@ -68,8 +134,10 @@ extension AppState {
             history: restartHistory,
             now: now
         ).filter { decision in
-            if case .restart(let id, _) = decision { return !scheduledRestartIDs.contains(id) }
-            return true
+            switch decision {
+            case .restart(let id, _): return !scheduledRestartIDs.contains(id) && !supervisedStartsInFlight.contains(id)
+            case .giveUp(let id, _): return !supervisedStartsInFlight.contains(id)
+            }
         }
         lastRestartDecisions = decisions
         for decision in decisions { carryOut(decision) }
@@ -86,7 +154,7 @@ extension AppState {
             scheduledRestartIDs.insert(id)
             guard supervisorStartsRestarts else { return }
             Task { [weak self] in
-                try? await Task.sleep(for: .seconds(delay))
+                try? await Task.sleep(for: .seconds(delay * (self?.supervisorBackoffScale ?? 1)))
                 await self?.performSupervisedRestart(id: id, delay: delay)
             }
         }
@@ -95,7 +163,8 @@ extension AppState {
     private func performSupervisedRestart(id: String, delay: TimeInterval) async {
         scheduledRestartIDs.remove(id)
         // Re-check: the user may have started, stopped or deleted it, or changed the policy.
-        guard let container = containers.first(where: { $0.id == id }),
+        guard !supervisionSuspended,
+              let container = containers.first(where: { $0.id == id }),
               container.state == .stopped || container.state == .exited,
               userStopRequests[id] == nil,
               let policy = restartPolicyStore.supervisedPolicies[id], policy != .no else { return }
@@ -103,6 +172,7 @@ extension AppState {
         restartHistory[id, default: []].append(Date())
         restartHistory[id] = restartHistory[id]?.filter { Date().timeIntervalSince($0) < RestartSupervisor.crashLoopWindow }
         supervisorRestartedIDs.insert(id)
+        supervisedStartsInFlight.insert(id)
         let attempt = restartHistory[id]?.count ?? 1
         let why = "Restart policy \(policy.displayName.lowercased()): it stopped without a stop from Låda. Attempt \(attempt) of \(RestartSupervisor.crashLoopLimit) in 10 minutes, after \(Int(delay)) s."
         do {
@@ -114,6 +184,7 @@ extension AppState {
             recordActivity(category: "Containers", title: "Restart of \(id) Failed", detail: "\(why) \(detail)",
                            redactedCommand: "container start \(id)", outcome: .failure)
         }
+        supervisedStartsInFlight.remove(id)
         if let fresh = try? await runtimeService.listContainers(includeStopped: true) {
             assignIfChanged(\.containers, fresh)
         }
@@ -127,7 +198,13 @@ extension AppState {
     /// Auto-start (Settings): when Låda launches, start stopped containers whose policy is
     /// `always`, or `unlessStopped` unless they were stopped in Låda.
     func autoStartContainersAtLaunch() async {
-        guard preferences.autoStartContainersAtLaunch, systemStatus.state == .running else { return }
+        guard preferences.autoStartContainersAtLaunch else { return }
+        // At login the container system is often not up yet: try again when it is.
+        guard systemStatus.state == .running else {
+            autoStartPending = true
+            return
+        }
+        autoStartPending = false
         let ids = RestartSupervisor.launchStartIDs(
             containers: containers,
             policies: restartPolicyStore.supervisedPolicies,

@@ -132,13 +132,51 @@ final class RestartSupervisorTests: XCTestCase {
         XCTAssertEqual(RestartPolicyStore(fileURL: url).userStopped, [])
     }
 
-    func testStoreWithCorruptFileStartsEmpty() throws {
+    func testCorruptStoreIsKeptAsideAndReported() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lada-restart-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("restart-policies.json")
         try Data("not json".utf8).write(to: url)
-        XCTAssertEqual(RestartPolicyStore(fileURL: url).entries, [:])
+        let store = RestartPolicyStore(fileURL: url)
+        XCTAssertEqual(store.entries, [:])
+        XCTAssertNotNil(store.loadProblem)
+        let backups = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("restart-policies.json.corrupt-") }
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent(backups[0]), encoding: .utf8), "not json")
+        store.setPolicy(.always, for: "web")   // the next save doesn't touch the backup
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent(backups[0]), encoding: .utf8), "not json")
+        XCTAssertTrue(StructuredLogger.shared.recentEntries().contains { $0.message.contains("restart-policies.json") })
+    }
+
+    func testStoreSaveFailureIsReported() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lada-restart-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let blocker = dir.appendingPathComponent("not-a-folder")
+        try Data("x".utf8).write(to: blocker)
+        let store = RestartPolicyStore(fileURL: blocker.appendingPathComponent("restart-policies.json"))
+        var reported: String?
+        store.onSaveFailure = { reported = $0 }
+        store.setPolicy(.always, for: "web")
+        XCTAssertNotNil(reported)
+        XCTAssertTrue(reported?.contains("Couldn't save restart policies") ?? false)
+    }
+
+    func testStoreReconcileDropsGoneAndRecreatedContainers() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lada-restart-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = RestartPolicyStore(fileURL: dir.appendingPathComponent("restart-policies.json"))
+        let created = Date(timeIntervalSince1970: 1_700_000_000)
+        store.setPolicy(.always, for: "web")
+        store.setPolicy(.always, for: "gone")
+        store.reconcile(with: [ContainerModel(id: "web", imageReference: "nginx", state: .running, creationDate: created)])
+        XCTAssertNil(store.entries["gone"])
+        XCTAssertEqual(store.entries["web"]?.createdAt, created, "learns the container's creation date")
+        store.reconcile(with: [ContainerModel(id: "web", imageReference: "nginx", state: .running, creationDate: created)])
+        XCTAssertEqual(store.policy(for: "web"), .always)
+        store.reconcile(with: [ContainerModel(id: "web", imageReference: "nginx", state: .running, creationDate: created.addingTimeInterval(60))])
+        XCTAssertNil(store.entries["web"], "a new container with the same name doesn't inherit the policy")
     }
 
     // MARK: - `--restart` capability
@@ -167,6 +205,22 @@ final class RestartSupervisorTests: XCTestCase {
         XCTAssertTrue(base.withRestartFlag(advertised: true).containerRestartPolicies.isEnabledByDefault)
     }
 
+    func testRestartPolicyWithRemoveWhenStoppedIsRejected() {
+        var req = ContainerCreateRequest(name: "web", imageReference: "nginx:latest")
+        req.removeWhenStopped = true
+        XCTAssertTrue(ValidationUtils.validateContainerCreateRequest(req).isEmpty)
+        req.restartPolicy = .always
+        XCTAssertTrue(ValidationUtils.validateContainerCreateRequest(req).contains { $0.contains("--rm") })
+    }
+
+    func testRuntimeManagedContainersAreNeverSupervised() {
+        let builder = ContainerModel(id: "buildkit", imageReference: "builder", state: .running,
+                                     configuration: ContainerConfigurationModel(labels: ["com.apple.container.resource.role": "builder"]))
+        let stopped = ContainerModel(id: "buildkit", imageReference: "builder", state: .stopped,
+                                     configuration: ContainerConfigurationModel(labels: ["com.apple.container.resource.role": "builder"]))
+        XCTAssertEqual(decide(previous: [builder], current: [stopped], policies: ["buildkit": .always]), [])
+    }
+
     func testCreateRequestPassesRestartFlagOnlyWhenHandedOver() {
         var req = ContainerCreateRequest(name: "web", imageReference: "nginx:latest")
         req.restartPolicy = .always
@@ -175,8 +229,8 @@ final class RestartSupervisorTests: XCTestCase {
 
         req.passRestartFlag = true
         let args = req.buildCLIArguments()
-        let index = try? XCTUnwrap(args.firstIndex(of: "--restart"))
-        XCTAssertEqual(index.map { args[$0 + 1] }, "always")
+        guard let index = args.firstIndex(of: "--restart") else { return XCTFail("no --restart in \(args)") }
+        XCTAssertEqual(args[index + 1], "always")
         XCTAssertTrue(ValidationUtils.validateContainerCreateRequest(req).contains { $0.contains("not supported by Apple's `container` runtime") })
         XCTAssertTrue(ValidationUtils.validateContainerCreateRequest(req, runtimeSupportsRestartFlag: true).isEmpty)
     }
@@ -194,6 +248,8 @@ final class RestartSupervisorTests: XCTestCase {
 
     func testLoginItemStatusMessages() {
         XCTAssertEqual(LoginItemState.requiresApproval.message, "Approve in System Settings › Login Items")
+        XCTAssertEqual(LoginItemState(.notFound), .notFound)
+        XCTAssertNotEqual(LoginItemState.notFound.message, LoginItemState.unavailable.message)
         XCTAssertTrue(LoginItemState.enabled.isOn)
         XCTAssertTrue(LoginItemState.requiresApproval.isOn)
         XCTAssertFalse(LoginItemState.notRegistered.isOn)
@@ -203,75 +259,189 @@ final class RestartSupervisorTests: XCTestCase {
 
 @MainActor
 final class RestartSupervisorAppStateTests: XCTestCase {
-    private func makeState(policy: RestartPolicy) -> (AppState, MockContainerRuntimeService, URL) {
+    private var dirs: [URL] = []
+
+    override func tearDown() {
+        dirs.forEach { try? FileManager.default.removeItem(at: $0) }
+        super.tearDown()
+    }
+
+    private func web(_ state: ContainerState) -> ContainerModel {
+        ContainerModel(id: "web", imageReference: "nginx:latest", state: state, creationDate: Date(timeIntervalSince1970: 1_700_000_000))
+    }
+
+    private func makeState(policy: RestartPolicy, id: String = "web") -> (AppState, MockContainerRuntimeService) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lada-restart-\(UUID().uuidString)")
+        dirs.append(dir)
         let store = RestartPolicyStore(fileURL: dir.appendingPathComponent("restart-policies.json"))
-        store.setPolicy(policy, for: "web")
+        store.setPolicy(policy, for: id)
         let mock = MockContainerRuntimeService()
-        mock.simulatedContainers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .running)]
+        mock.simulatedContainers = [ContainerModel(id: id, imageReference: "nginx:latest", state: .running,
+                                                   creationDate: Date(timeIntervalSince1970: 1_700_000_000))]
         let state = AppState(injectedService: mock, restartPolicyStore: store)
         state.supervisorStartsRestarts = false
-        return (state, mock, dir)
+        state.supervisorBackoffScale = 0.001
+        return (state, mock)
     }
 
     func testCrashSchedulesRestart() {
-        let (state, _, dir) = makeState(policy: .always)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        state.containers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .running)]
-        state.containers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .stopped)]
+        let (state, _) = makeState(policy: .always)
+        state.containers = [web(.running)]
+        state.containers = [web(.stopped)]
         XCTAssertEqual(state.lastRestartDecisions, [.restart("web", after: 2)])
     }
 
     func testStopsInitiatedInLadaAreNeverRestarted() async {
-        for stop in ["single", "bulk", "kill"] {
-            let (state, _, dir) = makeState(policy: .always)
-            defer { try? FileManager.default.removeItem(at: dir) }
-            state.containers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .running)]
-            switch stop {
-            case "single": state.noteStopRequested(ids: ["web"])
-            case "bulk": await state.stopContainers(ids: ["web"])
-            default: await state.killContainers(ids: ["web"], signal: "KILL")
+        for path in ["single", "bulk", "kill", "restart", "stack", "delete", "bulk delete"] {
+            let (state, mock) = makeState(policy: .always, id: "demo-web")
+            state.supervisorStartsRestarts = true
+            let running = mock.simulatedContainers
+            await state.refreshAll(isUserInitiated: false)
+            XCTAssertEqual(state.containers.map(\.state), [.running], path)
+            switch path {
+            case "single": try? await state.stopContainer(id: "demo-web")
+            case "bulk": await state.stopContainers(ids: ["demo-web"])
+            case "kill": await state.killContainers(ids: ["demo-web"], signal: "KILL")
+            case "restart": try? await state.restartContainer(id: "demo-web")
+            case "stack":
+                state.stacks.yamlText = "name: demo\nservices:\n  web:\n    image: nginx:latest\n"
+                XCTAssertEqual(state.stacks.parsed.services.first?.containerName, "demo-web")
+                await state.stacks.stop(appState: state)
+            case "delete": try? await state.deleteContainer(id: "demo-web", force: true)
+            default: await state.deleteContainers(ids: ["demo-web"])
             }
-            state.containers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .stopped)]
-            XCTAssertEqual(state.lastRestartDecisions, [], stop)
+            // Whatever the runtime shows next (stopped, or gone) is not a crash.
+            let startsBefore = mock.recordedOperations.filter { $0 == "startContainer:demo-web" }.count
+            state.containers = running.map { ContainerModel(id: $0.id, imageReference: $0.imageReference, state: .stopped, creationDate: $0.creationDate) }
+            XCTAssertEqual(state.lastRestartDecisions, [], path)
+            XCTAssertEqual(state.scheduledRestartIDs, [], path)
+            try? await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(mock.recordedOperations.filter { $0 == "startContainer:demo-web" }.count, startsBefore, path)
         }
     }
 
+    func testKillWithANonTerminatingSignalIsNotAStop() async {
+        let (state, _) = makeState(policy: .always)
+        await state.refreshAll(isUserInitiated: false)
+        await state.killContainers(ids: ["web"], signal: "HUP")   // the mock stops it anyway
+        XCTAssertEqual(state.containers.map(\.state), [.stopped])
+        XCTAssertEqual(state.scheduledRestartIDs, ["web"], "a container that dies after HUP is restarted")
+    }
+
+    func testRestartingTheContainerSystemIsNotACrash() async {
+        let (state, mock) = makeState(policy: .always)
+        await state.refreshAll(isUserInitiated: false)
+        XCTAssertEqual(state.containers.map(\.state), [.running])
+        mock.simulatedContainers = [web(.stopped)]   // containers come back stopped
+        await state.restartContainerServices()
+        XCTAssertEqual(state.containers.map(\.state), [.stopped])
+        XCTAssertEqual(state.lastRestartDecisions, [])
+        XCTAssertFalse(state.supervisionSuspended)
+        // Supervision resumes afterwards: a later crash is restarted.
+        state.containers = [web(.running)]
+        state.containers = [web(.stopped)]
+        XCTAssertEqual(state.lastRestartDecisions, [.restart("web", after: 2)])
+    }
+
+    func testStoppingTheContainerSystemIsNotACrashWhenItComesBack() async {
+        let (state, mock) = makeState(policy: .always)
+        await state.refreshAll(isUserInitiated: false)
+        await state.stopContainerSystem()
+        XCTAssertEqual(state.systemStatus.state, .stopped)
+        mock.simulatedContainers = [web(.stopped)]
+        try? await mock.startSystemService(enableKernelInstall: true)   // e.g. started from the CLI
+        await state.refreshAll(isUserInitiated: false)
+        XCTAssertEqual(state.containers.map(\.state), [.stopped])
+        XCTAssertEqual(state.lastRestartDecisions, [])
+        XCTAssertFalse(state.supervisionSuspended)
+    }
+
     func testSupervisedRestartStartsTheContainerAfterTheBackoff() async throws {
-        let (state, mock, dir) = makeState(policy: .always)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, mock) = makeState(policy: .always)
         state.supervisorStartsRestarts = true
-        state.containers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .running)]
-        mock.simulatedContainers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .stopped)]
+        state.containers = [web(.running)]
+        mock.simulatedContainers = [web(.stopped)]
         state.containers = mock.simulatedContainers
-        try await Task.sleep(for: .milliseconds(2600))
+        try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(mock.recordedOperations.contains("startContainer:web"), "\(mock.recordedOperations)")
         XCTAssertEqual(state.activityEvents.first?.title, "Restarted web")
         XCTAssertEqual(state.containers.first?.state, .running)
     }
 
     func testFailedSupervisedStartIsRetriedWithTheNextBackoff() async throws {
-        let (state, mock, dir) = makeState(policy: .always)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, mock) = makeState(policy: .always)
         state.supervisorStartsRestarts = true
         mock.failingOperations = ["startContainer:web"]
-        state.containers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .running)]
-        mock.simulatedContainers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .stopped)]
+        state.containers = [web(.running)]
+        mock.simulatedContainers = [web(.stopped)]
         state.containers = mock.simulatedContainers
-        try await Task.sleep(for: .milliseconds(2600))
-        XCTAssertEqual(state.activityEvents.first?.title, "Restart of web Failed")
-        XCTAssertEqual(state.lastRestartDecisions, [.restart("web", after: 4)])
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(state.activityEvents.first(where: { $0.title.hasPrefix("Restart") })?.title, "Restart of web Failed")
+        XCTAssertTrue(state.restartHistory["web"]?.count ?? 0 >= 1)
+        // The failed attempt counted: the next one waits longer (or, eventually, gives up).
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(state.activityEvents.contains { $0.title == "Stopped Restarting web" }, "\(state.activityEvents.map(\.title))")
+        XCTAssertEqual(state.activityEvents.filter { $0.title == "Restart of web Failed" }.count, RestartSupervisor.crashLoopLimit)
     }
 
-    func testDeletedContainerLosesItsPolicyButAMissingOneKeepsIt() async {
-        let (state, _, dir) = makeState(policy: .always)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        state.containers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .running)]
-        state.containers = []   // e.g. the Mock Sandbox, or another runtime: not a delete
-        XCTAssertEqual(state.restartPolicyStore.policy(for: "web"), .always)
-        state.containers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .running)]
-        await state.deleteContainers(ids: ["web"])
+    func testPoliciesOfContainersNoLongerListedAreDropped() {
+        let (state, _) = makeState(policy: .always)
+        state.containers = [web(.running)]
+        XCTAssertTrue(state.hasSupervisedContainers)
+        state.containers = [ContainerModel(id: "other", imageReference: "redis", state: .running)]
         XCTAssertNil(state.restartPolicyStore.entries["web"])
-        XCTAssertEqual(state.lastRestartDecisions, [], "a force-deleted container is never restarted")
+        XCTAssertFalse(state.hasSupervisedContainers, "no background poll for a policy without a container")
+    }
+
+    func testRecreatedContainerWithTheSameNameDoesNotInheritThePolicy() {
+        let (state, _) = makeState(policy: .always)
+        state.containers = [web(.running)]
+        let newer = ContainerModel(id: "web", imageReference: "nginx:latest", state: .running, creationDate: Date(timeIntervalSince1970: 1_800_000_000))
+        state.containers = [newer]
+        state.containers = [ContainerModel(id: "web", imageReference: "nginx:latest", state: .stopped, creationDate: newer.creationDate)]
+        XCTAssertEqual(state.lastRestartDecisions, [])
+        XCTAssertNil(state.restartPolicyStore.entries["web"])
+    }
+
+    func testAutoStartWaitsForTheContainerSystem() async {
+        let (state, mock) = makeState(policy: .always)
+        let previous = state.preferences.autoStartContainersAtLaunch
+        state.preferences.autoStartContainersAtLaunch = true
+        defer { state.preferences.autoStartContainersAtLaunch = previous }
+        mock.simulatedContainers = [web(.stopped)]
+        try? await mock.stopSystemService()
+        await state.refreshAll(isUserInitiated: false)
+        await state.autoStartContainersAtLaunch()
+        XCTAssertTrue(state.autoStartPending)
+        try? await mock.startSystemService(enableKernelInstall: true)
+        await state.refreshAll(isUserInitiated: false)
+        XCTAssertFalse(state.autoStartPending)
+        XCTAssertTrue(mock.recordedOperations.contains("startContainer:web"), "\(mock.recordedOperations)")
+    }
+}
+
+/// Every stop, kill, restart or delete from the UI goes through AppState's helpers, which tell
+/// the restart supervisor; a direct runtime call would be restarted as a crash.
+final class SupervisorChokePointTests: XCTestCase {
+    func testNoDirectRuntimeStopOrDeleteOutsideTheHelpers() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let calls = ["runtimeService.stopContainer(", "runtimeService.killContainer(", "runtimeService.deleteContainer(",
+                     "runtimeService.restartContainer(", "runtimeService.stopSystemService("]
+        let allowed: [String: Set<String>] = [
+            "App/AppState+RestartSupervisor.swift": Set(calls.dropLast()),
+            "App/AppState.swift": ["runtimeService.stopSystemService("],   // the suspension-aware system stop/restart
+        ]
+        var offenders: [String] = []
+        let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift" else { continue }
+            let relative = String(url.path.dropFirst(root.path.count + 1))
+            guard !relative.hasPrefix("Tests/"), !relative.hasPrefix("Runtime/") else { continue }
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for call in calls where text.contains(call) && !(allowed[relative]?.contains(call) ?? false) {
+                offenders.append("\(relative): \(call)")
+            }
+        }
+        XCTAssertEqual(offenders, [])
     }
 }

@@ -617,9 +617,8 @@ public struct StacksView: View {
                             .controlSize(.small)
 
                             Button("Stop") {
-                                appState.noteStopRequested(ids: [liveContainer.id])
                                 Task {
-                                    try? await appState.runtimeService.stopContainer(id: liveContainer.id, timeoutSeconds: 5)
+                                    try? await appState.stopContainer(id: liveContainer.id)
                                     await appState.refreshAll(isUserInitiated: false)
                                 }
                             }

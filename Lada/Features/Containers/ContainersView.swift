@@ -86,14 +86,13 @@ public struct ContainersView: View {
             ActionSlot {
                 actionButton("stop.fill", tint: NordicTheme.primaryText, enabled: isRunning,
                              help: isRunning ? "Stop Container" : "Not running") {
-                    appState.noteStopRequested(ids: [container.id])
                     Task {
                         await appState.performOperation(
                             category: "Containers",
                             title: "Stop \(container.id)",
                             redactedCommand: "container stop \(container.id)"
                         ) {
-                            try await appState.runtimeService.stopContainer(id: container.id, timeoutSeconds: 5)
+                            try await appState.stopContainer(id: container.id)
                             return "Stopped '\(container.id)'."
                         }
                     }
@@ -613,8 +612,7 @@ public struct ContainersView: View {
                         title: "Delete Container \(target.id)",
                         redactedCommand: "container delete \(target.state == .running ? "--force " : "")\(target.id)"
                     ) {
-                        try await appState.runtimeService.deleteContainer(id: target.id, force: target.state == .running)
-                        await MainActor.run { appState.noteContainersDeleted(ids: [target.id]) }
+                        try await appState.deleteContainer(id: target.id, force: target.state == .running)
                         return "Deleted container '\(target.id)'."
                     }
                 }

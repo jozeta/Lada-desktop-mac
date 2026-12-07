@@ -138,7 +138,7 @@ public final class StackWorkspace: ObservableObject {
                     continue
                 } else {
                     consoleLines.append("==> Removing stopped container '\(svc.containerName)' before re-creating…")
-                    try? await appState.runtimeService.deleteContainer(id: svc.containerName, force: true)
+                    try? await appState.deleteContainer(id: svc.containerName, force: true)
                 }
             }
 
@@ -205,8 +205,7 @@ public final class StackWorkspace: ObservableObject {
         for svc in parsed.topologicalServices.reversed()
         where appState.containers.first(where: { $0.id == svc.containerName })?.state == .running {
             consoleLines.append("==> Stopping '\(svc.containerName)'…")
-            appState.noteStopRequested(ids: [svc.containerName])
-            try? await appState.runtimeService.stopContainer(id: svc.containerName, timeoutSeconds: 5)
+            try? await appState.stopContainer(id: svc.containerName)
         }
         await appState.refreshAll(isUserInitiated: false)
         consoleLines.append("==> Stack stopped.")
@@ -221,10 +220,7 @@ public final class StackWorkspace: ObservableObject {
         for svc in parsed.topologicalServices.reversed()
         where appState.containers.contains(where: { $0.id == svc.containerName }) {
             consoleLines.append("==> Deleting '\(svc.containerName)'…")
-            appState.noteStopRequested(ids: [svc.containerName])
-            if (try? await appState.runtimeService.deleteContainer(id: svc.containerName, force: true)) != nil {
-                appState.noteContainersDeleted(ids: [svc.containerName])
-            }
+            try? await appState.deleteContainer(id: svc.containerName, force: true)
         }
         await appState.refreshAll(isUserInitiated: false)
         consoleLines.append("==> Stack containers deleted.")

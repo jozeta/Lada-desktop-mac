@@ -178,6 +178,9 @@ public enum ValidationUtils {
         if !trimmedName.isEmpty && !isValidContainerName(trimmedName) {
             issues.append("Container name '\(trimmedName)' must start with an alphanumeric character, contain only letters, digits, '.', '_', or '-', and be at most 63 characters.")
         }
+        if req.restartPolicy != .no && req.removeWhenStopped {
+            issues.append("A restart policy can't work with “Remove container automatically when it stops” (`--rm`): the container is deleted when it stops. Turn one of them off.")
+        }
         if req.passRestartFlag, req.restartPolicy != .no, !runtimeSupportsRestartFlag {
             issues.append("Restart policy '\(req.restartPolicy.cliValue)' can't be passed as `--restart`: it is not supported by Apple's `container` runtime. Låda can restart the container itself instead.")
         }

@@ -323,16 +323,7 @@ public struct SettingsView: View {
                 HStack(spacing: 10) {
                     if appState.systemStatus.state == .running {
                         Button("Stop Container System") {
-                            Task {
-                                await appState.performOperation(
-                                    category: "Runtime",
-                                    title: "Stop Container System",
-                                    redactedCommand: "container system stop"
-                                ) {
-                                    try await appState.runtimeService.stopSystemService()
-                                    return "Stopped Apple container API server."
-                                }
-                            }
+                            Task { await appState.stopContainerSystem() }
                         }
                     } else {
                         Button("Start Container System") {

@@ -8,6 +8,7 @@ public struct ContainerDetailView: View {
     /// This container's persistent inspector state (tab, shell, files, logs).
     @ObservedObject private var workspace: ContainerWorkspace
     @ObservedObject private var logs: ContainerLogsState
+    @ObservedObject private var restartPolicies: RestartPolicyStore
     @State private var revealedEnvKeys: Set<String> = []
     @State private var confirmDelete: Bool = false
 
@@ -30,6 +31,7 @@ public struct ContainerDetailView: View {
         let ws = appState.workspaces.workspace(for: container.id)
         self.workspace = ws
         self.logs = ws.logs
+        self.restartPolicies = appState.restartPolicyStore
     }
 
     private var tabBinding: Binding<DetailTab> {
@@ -49,14 +51,13 @@ public struct ContainerDetailView: View {
             ) {
                 if container.state == .running {
                     Button {
-                        appState.noteStopRequested(ids: [container.id])
                         Task {
                             await appState.performOperation(
                                 category: "Containers",
                                 title: "Stop Container \(container.id)",
                                 redactedCommand: "container stop \(container.id)"
                             ) {
-                                try await appState.runtimeService.stopContainer(id: container.id, timeoutSeconds: 5)
+                                try await appState.stopContainer(id: container.id)
                                 return "Stopped container '\(container.id)'."
                             }
                         }
@@ -66,14 +67,13 @@ public struct ContainerDetailView: View {
                     .controlSize(.small)
 
                     Button {
-                        appState.noteStopRequested(ids: [container.id])
                         Task {
                             await appState.performOperation(
                                 category: "Containers",
                                 title: "Restart Container \(container.id)",
                                 redactedCommand: "container stop \(container.id) && container start \(container.id)"
                             ) {
-                                try await appState.runtimeService.restartContainer(id: container.id)
+                                try await appState.restartContainer(id: container.id)
                                 return "Restarted container '\(container.id)'."
                             }
                         }
@@ -219,9 +219,8 @@ public struct ContainerDetailView: View {
                         title: "Delete Container \(container.id)",
                         redactedCommand: "container delete \(container.state == .running ? "--force " : "")\(container.id)"
                     ) {
-                        try await appState.runtimeService.deleteContainer(id: container.id, force: container.state == .running)
+                        try await appState.deleteContainer(id: container.id, force: container.state == .running)
                         await MainActor.run {
-                            appState.noteContainersDeleted(ids: [container.id])
                             if appState.selectedContainerID == container.id {
                                 appState.selectedContainerID = nil
                             }
@@ -299,7 +298,7 @@ public struct ContainerDetailView: View {
     /// The restart policy: Låda's own (editable), or the runtime's `--restart` (read-only).
     @ViewBuilder
     private var restartPolicyControl: some View {
-        let entry = appState.restartPolicyStore.entries[container.id]
+        let entry = restartPolicies.entries[container.id]
         if let entry, entry.handledByRuntime {
             Text("\(entry.policy.displayName) (runtime `--restart \(entry.policy.cliValue)`)")
                 .font(NordicTheme.monoFontRegular)
@@ -307,10 +306,7 @@ public struct ContainerDetailView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Picker("", selection: Binding(
                     get: { entry?.policy ?? .no },
-                    set: { policy in
-                        appState.setRestartPolicy(policy, for: container.id)
-                        appState.objectWillChange.send()
-                    }
+                    set: { appState.setRestartPolicy($0, for: container.id) }
                 )) {
                     ForEach(RestartPolicy.allCases) { policy in
                         Text(policy.displayName).tag(policy)

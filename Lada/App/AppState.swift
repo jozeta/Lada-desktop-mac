@@ -157,6 +157,15 @@ public final class AppState: ObservableObject {
     var lastRestartDecisions: [RestartDecision] = []
     /// Tests turn this off to check decisions without starting anything.
     var supervisorStartsRestarts = true
+    /// Multiplies the backoff waits (tests shorten them).
+    var supervisorBackoffScale: Double = 1
+    /// Supervised starts still running (a poll during one isn't a new crash).
+    var supervisedStartsInFlight: Set<String> = []
+    /// True while Låda stops or restarts the container system: containers stopping with it are
+    /// not crashes.
+    var supervisionSuspended = false
+    /// Auto-start waits for the container system when it wasn't running at launch.
+    var autoStartPending = false
     /// The CLI version whose `run --help` was last checked for `--restart`, and the answer.
     var restartFlagProbe: (version: SemanticVersion?, path: String?, advertised: Bool)?
 
@@ -206,6 +215,11 @@ public final class AppState: ObservableObject {
         }
 
         loadPersistedBuildHistory()
+        policyStore.onSaveFailure = { [weak self] message in
+            Task { @MainActor [weak self] in
+                self?.recordActivity(category: "Containers", title: "Restart Policies Not Saved", detail: message, outcome: .failure)
+            }
+        }
         self.prerequisites = healthService.evaluatePrerequisites(
             host: detectedHost,
             installation: initialInstall,
@@ -216,6 +230,9 @@ public final class AppState: ObservableObject {
     // MARK: - Lifecycle & Discovery
 
     public func performInitialBootstrap() async {
+        if let problem = restartPolicyStore.loadProblem {
+            recordActivity(category: "Containers", title: "Restart Policies Reset", detail: problem, outcome: .warning)
+        }
         await refreshAll(isUserInitiated: false)
         await autoStartContainersAtLaunch()
         if !preferences.hasCompletedFirstLaunchSetup || !installation.isInstalled || !hostEnvironment.isAppleSilicon || !hostEnvironment.isSupportedMacOS {
@@ -248,12 +265,12 @@ public final class AppState: ObservableObject {
                 let fastInterval = Self.pollIntervalSeconds
                 try? await Task.sleep(for: .seconds(fastInterval))
                 guard !Task.isCancelled, let self else { break }
-                // In the background, keep the cheap container poll going only while the restart
-                // supervisor has containers to watch.
+                // In the background, keep only the container list going, and only while a listed
+                // container has a restart policy Låda applies.
                 let isActive = NSApplication.shared.isActive
-                guard isActive || !self.restartPolicyStore.supervisedPolicies.isEmpty, !self.isRefreshing else { continue }
+                guard isActive || self.hasSupervisedContainers, !self.isRefreshing else { continue }
                 guard isActive else {
-                    await self.refreshFastWorkloadState()
+                    await self.refreshContainerListForSupervisor()
                     continue
                 }
                 self.adaptivePollTickCount += 1
@@ -337,11 +354,10 @@ public final class AppState: ObservableObject {
         case .start(let id): Task { await startContainerWithVerification(id: id) }
         case .stop(let id): Task { await stopContainers(ids: [id]) }
         case .restart(let id):
-            noteStopRequested(ids: [id])
             Task {
                 await performOperation(category: "Containers", title: "Restart Container \(id)",
                                        redactedCommand: "container restart \(id)") {
-                    try await self.runtimeService.restartContainer(id: id)
+                    try await self.restartContainer(id: id)
                     return "Restarted '\(id)'."
                 }
             }
@@ -532,6 +548,9 @@ public final class AppState: ObservableObject {
         let status = (try? await active.getSystemStatus()) ?? RuntimeSystemStatus(
             state: self.installation.isInstalled ? .stopped : .missingCLI
         )
+        // The container system just came (back) up: the list Låda still holds is from before it
+        // went down, so its containers stopping now are not crashes.
+        let runtimeCameUp = systemStatus.state != .running && status.state == .running
         assignIfChanged(\.systemStatus, status)
         assignIfChanged(\.prerequisites, healthService.evaluatePrerequisites(
             host: detectedHost,
@@ -565,7 +584,15 @@ public final class AppState: ObservableObject {
             async let statsTask = try? active.getContainerStats(ids: [])
             async let dnsTask = try? active.listDNSDomains()
 
-            if let c = await containersTask { assignIfChanged(\.containers, c) }
+            if let c = await containersTask {
+                if runtimeCameUp || supervisionSuspended {
+                    assignWithoutSupervision(c)
+                    // A system stop from Låda ends once the system is seen running again.
+                    if runtimeCameUp { supervisionSuspended = false }
+                } else {
+                    assignIfChanged(\.containers, c)
+                }
+            }
             if let i = await imagesTask { assignIfChanged(\.images, i) }
             if let n = await networksTask { assignIfChanged(\.networks, n) }
             if let v = await volumesTask { assignIfChanged(\.volumes, v) }
@@ -582,6 +609,9 @@ public final class AppState: ObservableObject {
                 ingestStatsSnapshot(stats)
             }
             await probeAllPublishedPorts()
+            if runtimeCameUp && autoStartPending {
+                await autoStartContainersAtLaunch()
+            }
         } else {
             // Even when API server is stopped, registry list and system properties work offline
             if let r = try? await active.listRegistries() { assignIfChanged(\.registries, r) }
@@ -831,10 +861,28 @@ public final class AppState: ObservableObject {
             title: "Restart Container Services",
             redactedCommand: "container system stop && container system start"
         ) {
+            supervisionSuspended = true
+            defer { supervisionSuspended = false }
             try await runtimeService.stopSystemService()
             try await runtimeService.startSystemService(enableKernelInstall: false)
+            if let fresh = try? await runtimeService.listContainers(includeStopped: true) {
+                assignWithoutSupervision(fresh)
+            }
             return "Container services restarted."
         }
+    }
+
+    /// `container system stop` from Settings. Containers stop with the system; that is not a
+    /// crash, and they are not restarted when the system comes back.
+    public func stopContainerSystem() async {
+        supervisionSuspended = true
+        await performOperation(category: "Runtime", title: "Stop Container System", redactedCommand: "container system stop") {
+            try await self.runtimeService.stopSystemService()
+            return "Stopped Apple container API server."
+        }
+        // Stays suspended until the system is seen running again (see `refreshAll`), unless the
+        // stop failed and it never went down.
+        if systemStatus.state == .running && activeError != nil { supervisionSuspended = false }
     }
 
     public func performOperation(
@@ -1398,19 +1446,17 @@ public final class AppState: ObservableObject {
     }
 
     public func stopContainers(ids: [String]) async {
-        noteStopRequested(ids: ids)
         await bulkOperation(category: "Containers", verb: "Stopped", title: "Stop", noun: "container", items: ids,
                             command: { "container stop \($0)" }) { id in
-            try await self.runtimeService.stopContainer(id: id, timeoutSeconds: 5)
+            try await self.stopContainer(id: id)
         }
     }
 
     /// Sends a signal to each container (`container kill --signal`), one Activity entry for the batch.
     public func killContainers(ids: [String], signal: String) async {
-        noteStopRequested(ids: ids)
         await bulkOperation(category: "Containers", verb: "Sent \(signal) to", title: "Send \(signal) to", noun: "container", items: ids,
                             command: { "container kill --signal \(signal) \($0)" }) { id in
-            try await self.runtimeService.killContainer(id: id, signal: signal)
+            try await self.killContainer(id: id, signal: signal)
         }
     }
 
@@ -1478,11 +1524,9 @@ public final class AppState: ObservableObject {
     /// Deletes containers; running ones are force-deleted (the confirmation says so).
     public func deleteContainers(ids: [String]) async {
         let running = Set(containers.filter { $0.state == .running }.map(\.id))
-        noteStopRequested(ids: ids.filter(running.contains))
         await bulkOperation(category: "Containers", verb: "Deleted", title: "Delete", noun: "container", items: ids,
                             command: { "container delete \(running.contains($0) ? "--force " : "")\($0)" }) { id in
-            try await self.runtimeService.deleteContainer(id: id, force: running.contains(id))
-            self.noteContainersDeleted(ids: [id])
+            try await self.deleteContainer(id: id, force: running.contains(id))
         }
         if let selected = selectedContainerID, ids.contains(selected) { selectedContainerID = nil }
     }

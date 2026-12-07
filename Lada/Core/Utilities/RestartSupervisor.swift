@@ -58,7 +58,7 @@ public enum RestartSupervisor {
     ) -> [RestartDecision] {
         let wasUp = Set(previous.filter { $0.state == .running || $0.state == .stopping }.map(\.id))
         return current.compactMap { container in
-            guard wasUp.contains(container.id),
+            guard wasUp.contains(container.id), !container.isRuntimeManaged,
                   container.state == .stopped || container.state == .exited,
                   !userStopped.contains(container.id),
                   let policy = policies[container.id], policy != .no else { return nil }

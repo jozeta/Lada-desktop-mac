@@ -222,9 +222,8 @@ public struct MenuBarPopoverView: View {
                 .help("Open Shell in Terminal.app")
 
                 Button {
-                    appState.noteStopRequested(ids: [container.id])
                     Task {
-                        try? await appState.runtimeService.stopContainer(id: container.id, timeoutSeconds: 5)
+                        try? await appState.stopContainer(id: container.id)
                         await appState.refreshAll(isUserInitiated: false)
                     }
                 } label: {

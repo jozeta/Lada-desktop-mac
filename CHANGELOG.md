@@ -6,6 +6,27 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.13.2] - 2026-12-07
+
+### Fixed
+
+- Restart policies: every stop, kill, restart and delete in Låda now goes through one place that
+  tells the restart supervisor. Before, a delete from a container's row or detail, a stack
+  redeploy and a Dockerfile redeploy could be seen as a crash and restarted. A kill with HUP, USR1
+  or USR2 no longer counts as a stop
+- Stopping or restarting the container system (Settings, Restart Services) no longer restarts
+  every container with a policy as if it had crashed when the system comes back
+- Policies of containers that no longer exist are dropped after a full container list. A new
+  container with an old container's name no longer inherits its policy, because the policy records
+  the container's creation date. Låda keeps checking in the background only while a listed
+  container has a policy, and then only runs `container list`
+- An unreadable `restart-policies.json` is kept as `restart-policies.json.corrupt-<date>` and
+  reported in Activity instead of being overwritten, and a failed save is reported in Activity
+- A poll during a restart in progress no longer counts as another crash. Builder and machine
+  containers are never restarted. Auto-start waits for the container system when it isn't up yet
+  at login. A restart policy together with `--rm` is refused. Open at Login explains when macOS
+  can't find Låda's login item
+
 ## [1.13.1] - 2026-12-07
 
 ### Fixed
