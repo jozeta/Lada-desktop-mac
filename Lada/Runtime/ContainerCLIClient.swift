@@ -177,6 +177,11 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
 
     // MARK: - Containers
 
+    public func listRuntimeManagedContainers() async throws -> [ContainerModel] {
+        let res = try await runCLI(["list", "--format", "json", "--all"], timeoutSeconds: 15)
+        return try ContainerOutputParser.parseContainers(jsonString: res.stdout).filter(\.isRuntimeManaged)
+    }
+
     public func listContainers(includeStopped: Bool = true) async throws -> [ContainerModel] {
         var args = ["list", "--format", "json"]
         if includeStopped {

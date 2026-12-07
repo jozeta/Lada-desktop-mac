@@ -25,6 +25,7 @@ public enum PaletteAction: Equatable, Hashable, Sendable {
 
     public init?(id: String) {
         let parts = id.split(separator: ":", maxSplits: 1).map(String.init)
+        guard !parts.isEmpty else { return nil }
         switch (parts[0], parts.count > 1 ? parts[1] : nil) {
         case ("newContainer", nil): self = .newContainer
         case ("pullImage", nil): self = .pullImage

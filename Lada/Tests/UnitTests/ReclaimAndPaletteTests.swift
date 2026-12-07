@@ -101,12 +101,45 @@ final class ReclaimStepTests: XCTestCase {
         XCTAssertEqual(ReclaimStep.allCases, [.images, .volumes, .networks, .containers])
     }
 
-    func testCommands() {
-        XCTAssertEqual(ReclaimStep.images.command(allUnusedImages: true), "container image prune -a")
-        XCTAssertEqual(ReclaimStep.images.command(allUnusedImages: false), "container image prune")
-        XCTAssertEqual(ReclaimStep.containers.command(allUnusedImages: false), "container prune")
-        XCTAssertEqual(ReclaimStep.volumes.command(allUnusedImages: false), "container volume prune")
-        XCTAssertEqual(ReclaimStep.networks.command(allUnusedImages: false), "container network prune")
+    func testCommandsAreDeletesNeverPrunes() {
+        XCTAssertEqual(ReclaimStep.images.arguments(targets: ["a:1"]), ["image", "delete", "a:1"])
+        XCTAssertEqual(ReclaimStep.containers.arguments(targets: ["c"]), ["delete", "c"])
+        XCTAssertEqual(ReclaimStep.volumes.arguments(targets: ["v"]), ["volume", "delete", "v"])
+        XCTAssertEqual(ReclaimStep.networks.arguments(targets: ["n"]), ["network", "delete", "n"])
+        for step in ReclaimStep.allCases { XCTAssertFalse(step.arguments(targets: ["x"]).contains("prune")) }
+    }
+
+    func testRuntimeManagedContainersAreNeverInThePlanButStillHoldTheirImage() {
+        let builder = ContainerModel(
+            id: "buildkit", imageReference: "ghcr.io/apple/container-builder-shim/builder:0.7", state: .stopped,
+            configuration: ContainerConfigurationModel(labels: ["com.apple.container.plugin": "builder"]), rawInspectJSON: "{}")
+        let machine = ContainerModel(
+            id: "devbox", imageReference: "ubuntu:24.04", state: .stopped,
+            configuration: ContainerConfigurationModel(labels: ["com.apple.container.resource.role": "machine"]), rawInspectJSON: "{}")
+        let plan = ReclaimPlan.make(
+            containers: [builder, machine],
+            images: [ImageModel(fullReference: "ghcr.io/apple/container-builder-shim/builder:0.7", digest: "sha256:b1"),
+                     ImageModel(fullReference: "docker.io/library/ubuntu:24.04", digest: "sha256:u1")],
+            volumes: [], networks: [], includeAllUnusedImages: true)
+        XCTAssertTrue(plan.stoppedContainers.isEmpty)
+        XCTAssertTrue(plan.images.isEmpty)
+        XCTAssertTrue(plan.items(for: Set(ReclaimStep.allCases)).isEmpty)
+    }
+
+    func testRecheckSkipsItemsThatAreNoLongerUnusedAndNeverAddsNew() {
+        let a = ContainerModel(id: "a", imageReference: "x:1", state: .stopped, rawInspectJSON: "{}")
+        let b = ContainerModel(id: "b", imageReference: "x:1", state: .stopped, rawInspectJSON: "{}")
+        let shown = ReclaimPlan.make(containers: [a, b], images: [], volumes: [], networks: [], includeAllUnusedImages: false)
+        let confirmed = shown.items(for: [.containers])
+        XCTAssertEqual(confirmed.map(\.target), ["a", "b"])
+        // "b" was started meanwhile, "c" stopped meanwhile.
+        let nowB = ContainerModel(id: "b", imageReference: "x:1", state: .running, rawInspectJSON: "{}")
+        let c = ContainerModel(id: "c", imageReference: "x:1", state: .stopped, rawInspectJSON: "{}")
+        let fresh = ReclaimPlan.make(containers: [a, nowB, c], images: [], volumes: [], networks: [], includeAllUnusedImages: false)
+        let split = ReclaimPlan.recheck(confirmed: confirmed, fresh: fresh)
+        XCTAssertEqual(split.delete.map(\.target), ["a"])
+        XCTAssertEqual(split.skipped.map(\.target), ["b"])
+        XCTAssertFalse(split.delete.contains { $0.target == "c" })
     }
 }
 
@@ -188,10 +221,30 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertFalse(list.contains("Start all stopped containers"))
     }
 
+    func testMalformedActionIDsDoNotCrash() {
+        XCTAssertNil(PaletteAction(id: ""))
+        XCTAssertNil(PaletteAction(id: "nope"))
+    }
+
     func testActionIdentifiersRoundTrip() {
         for action in [PaletteAction.newContainer, .pullImage, .reclaimSpace, .startAll, .stopAll, .buildImage, .newStack, .settings,
                        .start("a"), .stop("a"), .restart("a"), .openTerminal("a")] {
             XCTAssertEqual(PaletteAction(id: action.id), action)
         }
+    }
+}
+
+@MainActor
+final class PaletteConfirmationTests: XCTestCase {
+    func testBulkActionsWaitForConfirmation() {
+        let state = AppState()
+        state.perform(.stopAll)
+        XCTAssertEqual(state.pendingPaletteAction, .stopAll)
+        state.pendingPaletteAction = nil
+        state.perform(.startAll)
+        XCTAssertEqual(state.pendingPaletteAction, .startAll)
+        state.pendingPaletteAction = nil
+        state.perform(.settings)
+        XCTAssertNil(state.pendingPaletteAction)
     }
 }

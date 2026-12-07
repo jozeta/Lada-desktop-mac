@@ -304,7 +304,14 @@ public final class AppState: ObservableObject {
     }
 
     /// Runs a palette action and remembers it (newest first, ten kept).
-    public func perform(_ action: PaletteAction) {
+    /// Bulk actions from the palette wait here until the user confirms them.
+    @Published public var pendingPaletteAction: PaletteAction?
+
+    public func perform(_ action: PaletteAction, confirmed: Bool = false) {
+        if !confirmed, action == .stopAll || action == .startAll {
+            pendingPaletteAction = action
+            return
+        }
         var recent = (UserDefaults.standard.stringArray(forKey: Self.recentPaletteKey) ?? []).filter { $0 != action.id }
         recent.insert(action.id, at: 0)
         UserDefaults.standard.set(Array(recent.prefix(10)), forKey: Self.recentPaletteKey)
@@ -342,34 +349,66 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// The reclaim plan for what Låda currently lists.
-    public func reclaimPlan(includeAllUnusedImages: Bool) -> ReclaimPlan {
-        ReclaimPlan.make(containers: containers, images: images, volumes: volumes, networks: networks,
+    /// The reclaim plan for what Låda currently lists, plus the runtime's own containers.
+    public func reclaimPlan(includeAllUnusedImages: Bool, runtimeManaged: [ContainerModel] = []) -> ReclaimPlan {
+        ReclaimPlan.make(containers: containers + runtimeManaged, images: images, volumes: volumes, networks: networks,
                          includeAllUnusedImages: includeAllUnusedImages)
     }
 
-    /// Runs the chosen prunes one after another (images, volumes and networks first, stopped
-    /// containers last, so the preview matches what each prune finds) and returns `system df`
-    /// before and after. A prune that fails stops the run; the banner shows why.
-    public func reclaimSpace(_ steps: Set<ReclaimStep>, allUnusedImages: Bool) async -> (before: DiskUsageSummary, after: DiskUsageSummary) {
-        await refreshAll(isUserInitiated: false)
-        let before = diskUsage
-        activeError = nil
-        for step in ReclaimStep.allCases where steps.contains(step) {
-            await performOperation(category: step.category, title: step.title(allUnusedImages: allUnusedImages),
-                                   redactedCommand: step.command(allUnusedImages: allUnusedImages)) {
-                switch step {
-                case .images: try await self.runtimeService.pruneImages(allUnused: allUnusedImages)
-                case .volumes: try await self.runtimeService.pruneVolumes()
-                case .networks: try await self.runtimeService.pruneNetworks()
-                case .containers: try await self.runtimeService.pruneContainers()
+    /// What a Reclaim Space run did.
+    public struct ReclaimOutcome: Sendable {
+        public var removed: [ReclaimItem] = []
+        /// Confirmed items that are no longer unused (or could not be re-checked): not deleted.
+        public var skipped: [ReclaimItem] = []
+        public var failed: [(item: ReclaimItem, reason: String)] = []
+        /// `system df` read straight from the runtime; nil when it could not be read.
+        public var before: DiskUsageSummary?
+        public var after: DiskUsageSummary?
+    }
+
+    /// Deletes exactly the confirmed items, one command each. Before deleting, the lists are read
+    /// again and an item that is no longer listed as unused is skipped and reported. If the lists
+    /// cannot be re-read, nothing is deleted.
+    public func reclaimSpace(confirmed: [ReclaimItem], allUnusedImages: Bool) async -> ReclaimOutcome {
+        var outcome = ReclaimOutcome()
+        let service = runtimeService
+        outcome.before = try? await service.getSystemDiskUsage()
+        if let c = try? await service.listContainers(includeStopped: true),
+           let managed = try? await service.listRuntimeManagedContainers(),
+           let i = try? await service.listImages(),
+           let v = try? await service.listVolumes(),
+           let n = try? await service.listNetworks() {
+            let fresh = ReclaimPlan.make(containers: c + managed, images: i, volumes: v, networks: n,
+                                         includeAllUnusedImages: allUnusedImages)
+            let split = ReclaimPlan.recheck(confirmed: confirmed, fresh: fresh)
+            outcome.skipped = split.skipped
+            for item in split.delete {
+                let started = Date()
+                do {
+                    switch item.step {
+                    case .images: try await service.deleteImage(reference: item.target, force: false)
+                    case .volumes: try await service.deleteVolume(name: item.target)
+                    case .networks: try await service.deleteNetwork(name: item.target)
+                    case .containers: try await service.deleteContainer(id: item.target, force: false)
+                    }
+                    outcome.removed.append(item)
+                    recordActivity(category: item.step.category, title: item.step.title, detail: "Deleted '\(item.label)'.",
+                                   redactedCommand: "container " + item.step.arguments(targets: [item.target]).joined(separator: " "),
+                                   outcome: .success, durationMs: Int(Date().timeIntervalSince(started) * 1000))
+                } catch {
+                    let reason = (error as? LadaError)?.explanation ?? error.localizedDescription
+                    outcome.failed.append((item, reason))
+                    recordActivity(category: item.step.category, title: item.step.title, detail: "'\(item.label)': \(reason)",
+                                   redactedCommand: "container " + item.step.arguments(targets: [item.target]).joined(separator: " "),
+                                   outcome: .failure, durationMs: Int(Date().timeIntervalSince(started) * 1000))
                 }
             }
-            if activeError != nil { break }
+        } else {
+            outcome.skipped = confirmed
         }
-        if isRefreshing { try? await Task.sleep(for: .milliseconds(500)) }
+        outcome.after = try? await service.getSystemDiskUsage()
         await refreshAll(isUserInitiated: false)
-        return (before, diskUsage)
+        return outcome
     }
 
     /// Goes to a search result's page and selects it.

@@ -19,6 +19,8 @@ public protocol ContainerRuntimeService: Sendable {
 
     // Containers
     func listContainers(includeStopped: Bool) async throws -> [ContainerModel]
+    /// The containers the runtime manages itself (BuildKit builder, machine VMs), which `listContainers` leaves out.
+    func listRuntimeManagedContainers() async throws -> [ContainerModel]
     func inspectContainer(id: String) async throws -> ContainerModel
     func getContainerStats(ids: [String]) async throws -> [ContainerStatsModel]
     func createOrRunContainer(request: ContainerCreateRequest) async throws -> String
@@ -94,4 +96,8 @@ public protocol ContainerRuntimeService: Sendable {
     @discardableResult
     func loginRegistry(server: String, username: String, password: String, scheme: String) async throws -> String?
     func logoutRegistry(server: String) async throws
+}
+
+extension ContainerRuntimeService {
+    public func listRuntimeManagedContainers() async throws -> [ContainerModel] { [] }
 }

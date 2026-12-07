@@ -6,6 +6,19 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.13.1] - 2026-12-07
+
+### Fixed
+
+- Reclaim Space now deletes exactly the items it lists, one command each (`container delete`,
+  `image delete`, `volume delete`, `network delete`), instead of `prune` commands that could remove
+  stopped machines or the builder that the list never showed. Machines and the builder are never in
+  the list, but still count as using their images, volumes and networks
+- Reclaim Space reads the lists again before deleting and skips, and reports, anything that is no
+  longer unused. Disk usage before and after comes straight from `system df` and reads "not
+  available" when the runtime does not report it. Cancel is disabled while it runs
+- Command palette: Start all and Stop all ask for confirmation, also when picked from recent actions
+
 ## [1.13.0] - 2026-12-07
 
 - Restart policies (No, On failure, Always, Unless stopped), set in the create wizard or a

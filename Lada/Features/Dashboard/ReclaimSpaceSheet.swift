@@ -9,9 +9,10 @@ struct ReclaimSpaceSheet: View {
     @State private var allUnusedImages = false
     @State private var skipped: Set<ReclaimStep> = []
     @State private var isRunning = false
-    @State private var result: (before: DiskUsageSummary, after: DiskUsageSummary)?
+    @State private var result: AppState.ReclaimOutcome?
+    @State private var runtimeManaged: [ContainerModel] = []
 
-    private var plan: ReclaimPlan { appState.reclaimPlan(includeAllUnusedImages: allUnusedImages) }
+    private var plan: ReclaimPlan { appState.reclaimPlan(includeAllUnusedImages: allUnusedImages, runtimeManaged: runtimeManaged) }
 
     private func hasItems(_ step: ReclaimStep, in plan: ReclaimPlan) -> Bool {
         switch step {
@@ -35,13 +36,13 @@ struct ReclaimSpaceSheet: View {
             primaryTitle: result == nil ? (isRunning ? "Cleaning…" : "Reclaim space") : "Done",
             problem: result != nil ? nil : (isRunning ? "Running the prunes…" : (steps.isEmpty ? "Nothing to remove right now." : nil)),
             width: 620,
-            onCancel: onClose,
+            onCancel: { if !isRunning { onClose() } },
             onPrimary: {
                 if result != nil { onClose(); return }
                 guard !isRunning else { return }
                 isRunning = true
                 Task {
-                    result = await appState.reclaimSpace(steps, allUnusedImages: allUnusedImages)
+                    result = await appState.reclaimSpace(confirmed: plan.items(for: steps), allUnusedImages: allUnusedImages)
                     isRunning = false
                 }
             }
@@ -67,20 +68,23 @@ struct ReclaimSpaceSheet: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(NordicTheme.statusAmber)
                 }
-                Text("Everything is removed for good. A stopped container still holds its image, volumes and networks, so those are kept this time; run Reclaim space again afterwards to free them too.")
+                Text("Exactly the items listed are deleted, one by one, for good; anything that stopped being unused in the meantime is skipped. Machines and the builder are never touched. A stopped container still holds its image, volumes and networks, so those are kept this time; run Reclaim space again afterwards to free them too.")
                     .font(.system(size: 11))
                     .foregroundStyle(NordicTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 if !steps.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
+                        Text("One command per item, for example:")
+                            .font(.system(size: 11)).foregroundStyle(NordicTheme.secondaryText)
                         ForEach(ReclaimStep.allCases.filter { steps.contains($0) }, id: \.self) { step in
-                            NordicCommandPreview(arguments: step.arguments(allUnusedImages: allUnusedImages))
+                            NordicCommandPreview(arguments: step.arguments(targets: [plan.items(for: [step]).first?.target ?? "<name>"]))
                         }
                     }
                 }
             }
         }
         .accessibilityIdentifier(AccessibilityID.reclaimSheet)
+        .task { runtimeManaged = (try? await appState.runtimeService.listRuntimeManagedContainers()) ?? [] }
     }
 
     private func stepRow(_ step: ReclaimStep, _ title: String, _ names: [String], plan: ReclaimPlan) -> some View {
@@ -107,23 +111,34 @@ struct ReclaimSpaceSheet: View {
     }
 
     @ViewBuilder
-    private func resultView(_ result: (before: DiskUsageSummary, after: DiskUsageSummary)) -> some View {
-        let freed = result.before.totalBytes > result.after.totalBytes ? result.before.totalBytes - result.after.totalBytes : 0
-        NordicFormSection(title: "Disk used by the runtime (`container system df`)") {
-            usageRow("Images", result.before.images.sizeInBytes, result.after.images.sizeInBytes)
-            usageRow("Containers", result.before.containers.sizeInBytes, result.after.containers.sizeInBytes)
-            usageRow("Volumes", result.before.volumes.sizeInBytes, result.after.volumes.sizeInBytes)
-            Divider().overlay(NordicTheme.borderSubtle)
-            usageRow("Total", result.before.totalBytes, result.after.totalBytes)
-            Text("Freed \(NordicFormat.bytes(fromByteCount: Int64(freed), countStyle: .file)).")
+    private func resultView(_ result: AppState.ReclaimOutcome) -> some View {
+        NordicFormSection(title: "Result") {
+            Text("Deleted \(result.removed.count) item(s).")
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(NordicTheme.primaryText)
                 .accessibilityIdentifier(AccessibilityID.reclaimFreed)
+            if !result.skipped.isEmpty {
+                Text("Skipped \(result.skipped.count), no longer unused or not re-checkable: " + result.skipped.map(\.label).joined(separator: ", "))
+                    .font(.system(size: 11.5)).foregroundStyle(NordicTheme.statusAmber)
+            }
+            ForEach(Array(result.failed.enumerated()), id: \.offset) { _, f in
+                Label("\(f.item.label): \(f.reason)", systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11.5)).foregroundStyle(NordicTheme.statusAmber)
+            }
         }
-        if let error = appState.activeError {
-            Label(error.explanation, systemImage: "exclamationmark.triangle")
-                .font(.system(size: 11.5))
-                .foregroundStyle(NordicTheme.statusAmber)
+        NordicFormSection(title: "Disk used by the runtime (`container system df`)") {
+            if let before = result.before, let after = result.after {
+                usageRow("Images", before.images.sizeInBytes, after.images.sizeInBytes)
+                usageRow("Containers", before.containers.sizeInBytes, after.containers.sizeInBytes)
+                usageRow("Volumes", before.volumes.sizeInBytes, after.volumes.sizeInBytes)
+                Divider().overlay(NordicTheme.borderSubtle)
+                usageRow("Total", before.totalBytes, after.totalBytes)
+                let freed = before.totalBytes > after.totalBytes ? before.totalBytes - after.totalBytes : 0
+                Text("Freed \(NordicFormat.bytes(fromByteCount: Int64(freed), countStyle: .file)).")
+                    .font(.system(size: 12.5, weight: .semibold))
+            } else {
+                Text("Disk usage is not available: the runtime did not report it.")
+                    .font(.system(size: 12)).foregroundStyle(NordicTheme.secondaryText)
+            }
         }
     }
 

@@ -83,6 +83,21 @@ public struct MainWindowView: View {
         )) { target in
             SaveAsImageSheet(appState: appState, containerID: target.id) { appState.saveAsImageContainerID = nil }
         }
+        .confirmationDialog(
+            appState.pendingPaletteAction == .stopAll ? "Stop all running containers?" : "Start all stopped containers?",
+            isPresented: Binding(get: { appState.pendingPaletteAction != nil }, set: { if !$0 { appState.pendingPaletteAction = nil } }),
+            presenting: appState.pendingPaletteAction
+        ) { action in
+            Button(action == .stopAll ? "Stop All" : "Start All", role: action == .stopAll ? .destructive : nil) {
+                appState.perform(action, confirmed: true)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { action in
+            let count = action == .stopAll
+                ? appState.containers.filter { $0.state == .running && !$0.isRuntimeManaged }.count
+                : appState.containers.filter { $0.state != .running && !$0.isRuntimeManaged }.count
+            Text(action == .stopAll ? "This stops \(count) running container(s)." : "This starts \(count) stopped container(s).")
+        }
         .sheet(isPresented: $appState.showReclaimSheet) {
             ReclaimSpaceSheet(appState: appState) { appState.showReclaimSheet = false }
         }
