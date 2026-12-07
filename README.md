@@ -8,16 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.8.4** · [Changelog](CHANGELOG.md)
+**Version: 1.9.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.8.4
+## What's new in 1.9.0
 
-- **Stacks:** Compose `command:` lists (block or `['a', 'b']` form) now run as written instead of being ignored or split wrongly.
-- **Containers:** starting several containers or a stack reports every failure, starts dependencies first (`depends_on`), and a stack's stop carries on past one that fails. The Logs tab's live tail follows a container you start while it's selected.
-- **Images:** "In Use" counts only containers on that exact image or digest, not other tags of the repository.
-- **Reliability:** lists refresh after failed actions, charts of deleted containers are cleared, command output stays in order, and a failed Keychain save after a registry login is reported.
+- **Charts:** a new look across the app: a thin line over a soft fade, faint grid lines with values on the left, a time axis below and a dot on the latest value. Lines connect the measured samples directly.
+- **Disk rings and bars** match the new style: a thinner ring on a faint track and slim capsule bars.
+- **1.8.4 fixes:** Compose `command:` lists, bulk/stack start errors and `depends_on` order, "In Use" for images, and more (see [CHANGELOG.md](CHANGELOG.md)).
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).
 

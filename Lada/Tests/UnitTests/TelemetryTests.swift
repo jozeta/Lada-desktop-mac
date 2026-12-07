@@ -58,18 +58,6 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(rates.cpuPercent, 17.5, accuracy: 0.2)
     }
 
-    func testSmoothCurveNeverOvershootsTheSamples() {
-        // A spiky series: a straight cubic spline would dip below 0 and rise above 100 here.
-        let ys: [CGFloat] = [100, 100, 0, 100, 0, 0, 100, 100]
-        let pts = ys.enumerated().map { CGPoint(x: CGFloat($0.offset) * 10, y: $0.element) }
-        var path = Path()
-        NordicPerformanceChartCard.addSmoothCurve(through: pts, to: &path, moveToStart: true)
-        let bounds = path.boundingRect
-        XCTAssertGreaterThanOrEqual(bounds.minY, -0.001)
-        XCTAssertLessThanOrEqual(bounds.maxY, 100.001)
-        XCTAssertEqual(bounds.width, 70, accuracy: 0.001)
-    }
-
     func testChartFormattingAndScale() {
         XCTAssertEqual(NordicPerformanceChartCard.formatRate(512), "512 B/s")
         XCTAssertEqual(NordicPerformanceChartCard.formatRate(5 * 1024), "5.0 KB/s")
@@ -80,6 +68,10 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(NordicPerformanceChartCard.formatAgo(1), "now")
         XCTAssertEqual(NordicPerformanceChartCard.formatAgo(42), "42s ago")
         XCTAssertEqual(NordicPerformanceChartCard.formatAgo(298), "4m 58s ago")
+        XCTAssertEqual(NordicPerformanceChartCard.axisTimeLabel(secondsBeforeNow: 0), "now")
+        XCTAssertNil(NordicPerformanceChartCard.axisTimeLabel(secondsBeforeNow: 0.3))
+        XCTAssertEqual(NordicPerformanceChartCard.axisTimeLabel(secondsBeforeNow: 1.4), "−1s")
+        XCTAssertEqual(NordicPerformanceChartCard.axisTimeLabel(secondsBeforeNow: 149), "−2m 29s")
         XCTAssertEqual(NordicPerformanceChartCard.formatAgo(300), "5m ago")
         XCTAssertEqual(NordicPerformanceChartCard.niceCeiling(0.83), 1)
         XCTAssertEqual(NordicPerformanceChartCard.niceCeiling(37), 50)

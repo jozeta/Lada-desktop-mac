@@ -199,6 +199,52 @@ public extension NordicTheme {
         /// Numbers and charts settling to new values.
         public static let data = Animation.easeInOut(duration: 0.35)
     }
+
+    /// One look for every chart: a thin straight line over a soft fade, faint solid horizontal grid
+    /// lines with values on the left, a time axis with ticks, and a dot on the latest value. Rings
+    /// and bars use the same thin strokes and faint tracks.
+    enum ChartStyle {
+        public static let lineWidth: CGFloat = 2
+        public static let secondaryLineWidth: CGFloat = 1.5
+        /// Area fill under a line: this opacity of the line colour at the top, fading to nothing.
+        public static let fillTopOpacity: Double = 0.40
+        public static let secondaryFillTopOpacity: Double = 0.20
+        public static let grid = Color.primary.opacity(0.10)
+        /// The zero line doubles as the time axis.
+        public static let baseline = Color.primary.opacity(0.22)
+        public static let axisLabel = NordicTheme.secondaryText
+        public static let axisFont = Font.system(size: 10).monospacedDigit()
+        public static let endDot: CGFloat = 8
+        /// Donut ring thickness as a share of the radius left empty (thinner ring = higher).
+        public static let ringInnerRatio: Double = 0.80
+        /// Unfilled part of a ring or bar.
+        public static let track = Color.primary.opacity(0.08)
+        public static let barHeight: CGFloat = 6
+    }
+}
+
+/// A thin capsule meter in the chart style: a faint track with the value in `color`.
+public struct NordicMeterBar: View {
+    let fraction: Double
+    let color: Color
+
+    public init(fraction: Double, color: Color) {
+        self.fraction = fraction
+        self.color = color
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(NordicTheme.ChartStyle.track)
+                Capsule().fill(color)
+                    .frame(width: max(fraction > 0 ? NordicTheme.ChartStyle.barHeight : 0, geo.size.width * min(1, max(0, fraction))))
+            }
+        }
+        .frame(height: NordicTheme.ChartStyle.barHeight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue("\(Int((min(1, max(0, fraction)) * 100).rounded())) percent")
+    }
 }
 
 // MARK: - Panels

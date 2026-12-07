@@ -901,11 +901,6 @@ public struct NordicPerformanceChartCard: View {
         return "peak \(valueFormatter(peak)) · avg \(valueFormatter(avg))"
     }
 
-    private var spanText: String? {
-        guard let first = timestamps.first, let last = timestamps.last, timestamps.count >= 2 else { return nil }
-        return "−" + Self.formatAgo(last.timeIntervalSince(first)).replacingOccurrences(of: " ago", with: "")
-    }
-
     private var computedMaxY: Double {
         if let fixedMaxY, fixedMaxY > 0 {
             return fixedMaxY
@@ -972,104 +967,143 @@ public struct NordicPerformanceChartCard: View {
                     .minimumScaleFactor(0.85)
             }
 
-            // Area / Line Graph Canvas
+            if let summaryText {
+                Text(summaryText)
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(NordicTheme.secondaryText)
+                    .lineLimit(1)
+            }
+
+            // Plot: value axis on the left, time axis with ticks below.
             GeometryReader { geo in
-                let size = geo.size
                 let maxY = computedMaxY
-
+                let plot = CGSize(width: max(1, geo.size.width - Self.yAxisWidth),
+                                  height: max(1, geo.size.height - Self.xAxisHeight))
                 ZStack(alignment: .topLeading) {
-                    // Grid at 0, ½ and the top of the scale, matching the plotted y range.
-                    Path { path in
-                        for fraction in [0.0, 0.5, 1.0] {
-                            let y = plotY(fraction, height: size.height)
-                            path.move(to: CGPoint(x: 0, y: y))
-                            path.addLine(to: CGPoint(x: size.width, y: y))
+                    ForEach(Self.gridFractions, id: \.self) { fraction in
+                        let y = plotY(fraction, height: plot.height)
+                        Path { path in
+                            path.move(to: CGPoint(x: Self.yAxisWidth, y: y))
+                            path.addLine(to: CGPoint(x: Self.yAxisWidth + plot.width, y: y))
                         }
-                    }
-                    .stroke(NordicTheme.borderSubtle.opacity(0.8), style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-
-                    if primarySeries.count >= 2 {
-                        ForEach([1.0, 0.5], id: \.self) { fraction in
+                        .stroke(fraction == 0 ? NordicTheme.ChartStyle.baseline : NordicTheme.ChartStyle.grid,
+                                lineWidth: fraction == 0 ? 1 : 0.75)
+                        if primarySeries.count >= 2 {
                             Text(valueFormatter(maxY * fraction))
-                                .font(.system(size: 9).monospacedDigit())
-                                .foregroundStyle(NordicTheme.secondaryText.opacity(0.85))
-                                .padding(.horizontal, 3)
-                                .background(NordicTheme.elevatedSurface.opacity(0.75))
-                                // Top label just inside the chart, the middle one above its line.
-                                .offset(x: 2, y: plotY(fraction, height: size.height) + (fraction == 1 ? 1 : -13))
+                                .font(NordicTheme.ChartStyle.axisFont)
+                                .foregroundStyle(NordicTheme.ChartStyle.axisLabel)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .frame(width: Self.yAxisWidth - 6, alignment: .trailing)
+                                .position(x: (Self.yAxisWidth - 6) / 2, y: y)
                         }
                     }
 
-                    // Secondary Series (if present, e.g. TX or Disk Write)
-                    if let secondary = secondarySeries, secondary.count >= 2 {
-                        seriesAreaPath(values: secondary, in: size, maxY: maxY)
-                            .fill(
-                                LinearGradient(
-                                    colors: [secondaryColor.opacity(0.22), secondaryColor.opacity(0.02)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                        seriesLinePath(values: secondary, in: size, maxY: maxY)
-                            .stroke(secondaryColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                    }
+                    plotArea(size: plot, maxY: maxY)
+                        .frame(width: plot.width, height: plot.height)
+                        .offset(x: Self.yAxisWidth)
 
-                    // Primary Series
                     if primarySeries.count >= 2 {
-                        seriesAreaPath(values: primarySeries, in: size, maxY: maxY)
-                            .fill(
-                                LinearGradient(
-                                    colors: [primaryColor.opacity(0.28), primaryColor.opacity(0.03)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                        seriesLinePath(values: primarySeries, in: size, maxY: maxY)
-                            .stroke(primaryColor, style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
-                    }
-
-                    if let index = hoverIndex, primarySeries.count >= 2, index < primarySeries.count {
-                        hoverOverlay(index: index, size: size, maxY: maxY)
-                    }
-                }
-                .contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    guard primarySeries.count >= 2 else { hoverIndex = nil; return }
-                    switch phase {
-                    case .active(let location):
-                        let step = size.width / CGFloat(primarySeries.count - 1)
-                        hoverIndex = max(0, min(primarySeries.count - 1, Int((location.x / step).rounded())))
-                    case .ended:
-                        hoverIndex = nil
-                    }
-                }
-                .overlay {
-                    // Rates need two snapshots; say so instead of drawing a flat line.
-                    if primarySeries.count < 2 {
-                        Text(placeholder)
-                            .font(.system(size: 11))
-                            .foregroundStyle(NordicTheme.secondaryText)
+                        timeAxis(width: plot.width)
+                            .offset(x: Self.yAxisWidth, y: plot.height)
                     }
                 }
             }
-            .frame(height: 96)
-
-            // Time span · peak and average · now
-            if primarySeries.count >= 2 {
-                HStack(spacing: 6) {
-                    if let spanText { Text(spanText) }
-                    Spacer(minLength: 4)
-                    if let summaryText { Text(summaryText).lineLimit(1) }
-                    Spacer(minLength: 4)
-                    Text("now")
-                }
-                .font(.system(size: 9.5).monospacedDigit())
-                .foregroundStyle(NordicTheme.secondaryText)
-            }
+            .frame(height: Self.plotHeight + Self.xAxisHeight)
+            // Room for the top value label, which sits centred on the top grid line.
+            .padding(.top, 6)
         }
         .padding(NordicTheme.Spacing.m + 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .nordicSurface()
+    }
+
+    static let plotHeight: CGFloat = 100
+    static let yAxisWidth: CGFloat = 50
+    static let xAxisHeight: CGFloat = 18
+    static let gridFractions: [Double] = [0, 0.5, 1]
+
+    /// A time-axis label: "now", "−12s", "−4m 58s"; nil (no label) for less than a second back,
+    /// so a span of a few seconds doesn't print "now" three times.
+    nonisolated static func axisTimeLabel(secondsBeforeNow seconds: TimeInterval) -> String? {
+        let s = Int(seconds.rounded())
+        if seconds <= 0 { return "now" }
+        if s < 1 { return nil }
+        if s < 60 { return "−\(s)s" }
+        return "−" + formatAgo(seconds).replacingOccurrences(of: " ago", with: "")
+    }
+
+    /// Lines, fills, the latest-value dot and hover, in the plot's own coordinates.
+    private func plotArea(size: CGSize, maxY: Double) -> some View {
+        ZStack(alignment: .topLeading) {
+            if let secondary = secondarySeries, secondary.count >= 2 {
+                seriesAreaPath(values: secondary, in: size, maxY: maxY)
+                    .fill(LinearGradient(colors: [secondaryColor.opacity(NordicTheme.ChartStyle.secondaryFillTopOpacity), secondaryColor.opacity(0)],
+                                         startPoint: .top, endPoint: .bottom))
+                seriesLinePath(values: secondary, in: size, maxY: maxY)
+                    .stroke(secondaryColor, style: StrokeStyle(lineWidth: NordicTheme.ChartStyle.secondaryLineWidth, lineCap: .round, lineJoin: .round))
+                if let last = seriesPoints(values: secondary, in: size, maxY: maxY).last {
+                    Circle().fill(secondaryColor).frame(width: 6, height: 6).position(last)
+                }
+            }
+            if primarySeries.count >= 2 {
+                seriesAreaPath(values: primarySeries, in: size, maxY: maxY)
+                    .fill(LinearGradient(colors: [primaryColor.opacity(NordicTheme.ChartStyle.fillTopOpacity), primaryColor.opacity(0.04)],
+                                         startPoint: .top, endPoint: .bottom))
+                seriesLinePath(values: primarySeries, in: size, maxY: maxY)
+                    .stroke(primaryColor, style: StrokeStyle(lineWidth: NordicTheme.ChartStyle.lineWidth, lineCap: .round, lineJoin: .round))
+                if hoverIndex == nil, let last = seriesPoints(values: primarySeries, in: size, maxY: maxY).last {
+                    // The latest value, as in a stock chart.
+                    Circle().fill(primaryColor.opacity(0.25)).frame(width: NordicTheme.ChartStyle.endDot * 2, height: NordicTheme.ChartStyle.endDot * 2).position(last)
+                    Circle().fill(primaryColor).frame(width: NordicTheme.ChartStyle.endDot, height: NordicTheme.ChartStyle.endDot).position(last)
+                }
+            }
+            if let index = hoverIndex, primarySeries.count >= 2, index < primarySeries.count {
+                hoverOverlay(index: index, size: size, maxY: maxY)
+            }
+        }
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            guard primarySeries.count >= 2 else { hoverIndex = nil; return }
+            switch phase {
+            case .active(let location):
+                let step = size.width / CGFloat(primarySeries.count - 1)
+                hoverIndex = max(0, min(primarySeries.count - 1, Int((location.x / step).rounded())))
+            case .ended:
+                hoverIndex = nil
+            }
+        }
+        .overlay {
+            // Rates need two snapshots; say so instead of drawing a flat line.
+            if primarySeries.count < 2 {
+                Text(placeholder)
+                    .font(.system(size: 11))
+                    .foregroundStyle(NordicTheme.secondaryText)
+            }
+        }
+    }
+
+    /// Ticks under the baseline at the start, middle and end of the measured span.
+    private func timeAxis(width: CGFloat) -> some View {
+        let span = timestamps.count >= 2 ? (timestamps.last ?? Date()).timeIntervalSince(timestamps.first ?? Date()) : 0
+        return ZStack(alignment: .topLeading) {
+            ForEach([0.0, 0.5, 1.0], id: \.self) { fraction in
+                let x = width * CGFloat(fraction)
+                Path { path in
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: 4))
+                }
+                .stroke(NordicTheme.ChartStyle.baseline, lineWidth: 1)
+                Text(Self.axisTimeLabel(secondsBeforeNow: span * (1 - fraction)) ?? "")
+                    .font(NordicTheme.ChartStyle.axisFont)
+                    .foregroundStyle(NordicTheme.ChartStyle.axisLabel)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(width: 70, alignment: fraction == 0 ? .leading : (fraction == 1 ? .trailing : .center))
+                    .position(x: fraction == 0 ? 35 : (fraction == 1 ? width - 35 : x), y: 11)
+            }
+        }
+        .frame(width: width, height: Self.xAxisHeight, alignment: .topLeading)
     }
 
     /// Y position for a fraction of the scale, using the same 3 pt margins as the plotted points.
@@ -1138,9 +1172,8 @@ public struct NordicPerformanceChartCard: View {
     }
 
     private func seriesLinePath(values: [Double], in size: CGSize, maxY: Double) -> Path {
-        var path = Path()
-        Self.addSmoothCurve(through: seriesPoints(values: values, in: size, maxY: maxY), to: &path, moveToStart: true)
-        return path
+        // Straight segments between samples: each corner is a measured value.
+        Path { path in path.addLines(seriesPoints(values: values, in: size, maxY: maxY)) }
     }
 
     private func seriesAreaPath(values: [Double], in size: CGSize, maxY: Double) -> Path {
@@ -1148,54 +1181,9 @@ public struct NordicPerformanceChartCard: View {
         var path = Path()
         guard let first = pts.first, let last = pts.last else { return path }
         path.move(to: CGPoint(x: first.x, y: size.height))
-        path.addLine(to: first)
-        Self.addSmoothCurve(through: pts, to: &path, moveToStart: false)
+        for point in pts { path.addLine(to: point) }
         path.addLine(to: CGPoint(x: last.x, y: size.height))
         path.closeSubpath()
         return path
-    }
-
-    /// Monotone cubic interpolation (Fritsch–Carlson): smooth curves that never overshoot the
-    /// samples, so a rate never appears to dip below zero or peak above what was measured.
-    nonisolated static func addSmoothCurve(through pts: [CGPoint], to path: inout Path, moveToStart: Bool) {
-        guard let first = pts.first else { return }
-        if moveToStart { path.move(to: first) }
-        guard pts.count > 2 else {
-            if pts.count == 2 { path.addLine(to: pts[1]) }
-            return
-        }
-        let n = pts.count
-        var slopes = [CGFloat](repeating: 0, count: n - 1)
-        for i in 0..<(n - 1) {
-            let dx = pts[i + 1].x - pts[i].x
-            slopes[i] = dx == 0 ? 0 : (pts[i + 1].y - pts[i].y) / dx
-        }
-        var tangents = [CGFloat](repeating: 0, count: n)
-        tangents[0] = slopes[0]
-        tangents[n - 1] = slopes[n - 2]
-        for i in 1..<(n - 1) {
-            tangents[i] = slopes[i - 1] * slopes[i] <= 0 ? 0 : (slopes[i - 1] + slopes[i]) / 2
-        }
-        for i in 0..<(n - 1) where slopes[i] == 0 {
-            tangents[i] = 0
-            tangents[i + 1] = 0
-        }
-        for i in 0..<(n - 1) where slopes[i] != 0 {
-            let a = tangents[i] / slopes[i], b = tangents[i + 1] / slopes[i]
-            let h = a * a + b * b
-            if h > 9 {
-                let t = 3 / h.squareRoot()
-                tangents[i] = t * a * slopes[i]
-                tangents[i + 1] = t * b * slopes[i]
-            }
-        }
-        for i in 0..<(n - 1) {
-            let dx = (pts[i + 1].x - pts[i].x) / 3
-            path.addCurve(
-                to: pts[i + 1],
-                control1: CGPoint(x: pts[i].x + dx, y: pts[i].y + tangents[i] * dx),
-                control2: CGPoint(x: pts[i + 1].x - dx, y: pts[i + 1].y - tangents[i + 1] * dx)
-            )
-        }
     }
 }

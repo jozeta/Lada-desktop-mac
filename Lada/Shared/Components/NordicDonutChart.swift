@@ -35,18 +35,24 @@ public struct NordicDonutChart: View {
             Chart(slices) { slice in
                 SectorMark(
                     angle: .value("Bytes", max(slice.bytes, 0)),
-                    innerRadius: .ratio(0.68),
-                    angularInset: 1.2
+                    innerRadius: .ratio(NordicTheme.ChartStyle.ringInnerRatio),
+                    angularInset: 1.5
                 )
-                .cornerRadius(3)
+                .cornerRadius(4)
                 .foregroundStyle(slice.color)
             }
             .chartLegend(.hidden)
             .frame(width: size, height: size)
+            // The chart style's faint track behind the ring, like the grid behind a line.
+            .background {
+                Circle()
+                    .stroke(NordicTheme.ChartStyle.track, lineWidth: size * (1 - NordicTheme.ChartStyle.ringInnerRatio) / 2)
+                    .padding(size * (1 - NordicTheme.ChartStyle.ringInnerRatio) / 4)
+            }
             .overlay {
                 VStack(spacing: 1) {
                     Text(centerValue)
-                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                        .font(.system(size: 16, weight: .semibold).monospacedDigit())
                         .foregroundStyle(NordicTheme.primaryText)
                     Text(centerCaption)
                         .font(.system(size: 11))
@@ -62,7 +68,7 @@ public struct NordicDonutChart: View {
                     .foregroundStyle(NordicTheme.primaryText)
                 ForEach(slices) { slice in
                     HStack(spacing: 6) {
-                        Circle().fill(slice.color).frame(width: 8, height: 8)
+                        Capsule().fill(slice.color).frame(width: 10, height: 3)
                         Text(slice.label)
                             .font(.system(size: 12))
                             .foregroundStyle(NordicTheme.primaryText)

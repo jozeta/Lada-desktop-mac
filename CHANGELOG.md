@@ -6,6 +6,18 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-07
+
+- Charts: a new look everywhere (Overview, container and machine Performance). A thin straight
+  line between the measured samples (no smoothing) over a soft fade, faint solid grid lines with
+  the values on the left, a time axis with ticks underneath, and a dot on the latest value.
+  Short histories label only the times that differ, instead of "now" three times
+- Disk rings and bars match: a thinner ring on a faint track, slim capsule bars, and the
+  Overview's container memory meter uses the same style. The chart look lives in one place
+  (`NordicTheme.ChartStyle`, `NordicMeterBar`), and the Overview's disk ring now reuses the shared
+  `NordicDonutChart`
+- README screenshots refreshed
+
 ## [1.8.4] - 2026-12-07
 
 - Stacks: a Compose `command:` written as a list (`- npm` / `- start` on separate lines) was

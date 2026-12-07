@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 public struct DashboardView: View {
     @ObservedObject var appState: AppState
@@ -315,22 +314,25 @@ public struct DashboardView: View {
             }
 
             // Stacked Visual Storage Bar
+            // Thin segments on the chart style's faint track.
             GeometryReader { geo in
                 let w = max(10, geo.size.width)
-                HStack(spacing: 2) {
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(NordicTheme.accent(for: appState.preferences.accentThemeChoice))
-                        .frame(width: max(4, w * imgFraction))
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(NordicTheme.statusGreen)
-                        .frame(width: max(4, w * ctrFraction))
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(NordicTheme.statusAmber)
-                        .frame(width: max(4, w * volFraction))
+                ZStack(alignment: .leading) {
+                    Capsule().fill(NordicTheme.ChartStyle.track)
+                    HStack(spacing: 2) {
+                        Capsule()
+                            .fill(NordicTheme.accent(for: appState.preferences.accentThemeChoice))
+                            .frame(width: max(4, w * imgFraction))
+                        Capsule()
+                            .fill(NordicTheme.statusGreen)
+                            .frame(width: max(4, w * ctrFraction))
+                        Capsule()
+                            .fill(NordicTheme.statusAmber)
+                            .frame(width: max(4, w * volFraction))
+                    }
                 }
             }
-            .frame(height: 8)
-            .clipShape(Capsule())
+            .frame(height: NordicTheme.ChartStyle.barHeight)
 
             VStack(spacing: 6) {
                 diskRow(label: "Images", color: NordicTheme.accent(for: appState.preferences.accentThemeChoice), usage: appState.diskUsage.images)
@@ -360,49 +362,13 @@ public struct DashboardView: View {
     private func diskDonut(_ disk: DiskSpaceSnapshot) -> some View {
         let segments = DiskBreakdown.segments(runtime: appState.diskUsage, disk: disk)
         let freeFraction = Double(disk.availableBytes) / Double(max(1, disk.totalBytes))
-        return HStack(alignment: .center, spacing: NordicTheme.Spacing.l) {
-            Chart(segments) { segment in
-                SectorMark(
-                    angle: .value("Bytes", max(segment.bytes, 0)),
-                    innerRadius: .ratio(0.68),
-                    angularInset: 1.2
-                )
-                .cornerRadius(3)
-                .foregroundStyle(segmentColor(segment.kind))
-            }
-            .chartLegend(.hidden)
-            .frame(width: 128, height: 128)
-            .overlay {
-                VStack(spacing: 1) {
-                    Text(NordicFormat.bytes(fromByteCount: disk.availableBytes, countStyle: .file))
-                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(NordicTheme.primaryText)
-                    Text("free")
-                        .font(.system(size: 11))
-                        .foregroundStyle(NordicTheme.secondaryText)
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Disk: \(NordicFormat.bytes(fromByteCount: disk.availableBytes, countStyle: .file)) free of \(NordicFormat.bytes(fromByteCount: disk.totalBytes, countStyle: .file))")
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("This Mac's disk · \(NordicFormat.bytes(fromByteCount: disk.totalBytes, countStyle: .file)) · \(Int((freeFraction * 100).rounded()))% free")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(NordicTheme.primaryText)
-                ForEach(segments) { segment in
-                    HStack(spacing: 6) {
-                        Circle().fill(segmentColor(segment.kind)).frame(width: 8, height: 8)
-                        Text(segment.label)
-                            .font(.system(size: 12))
-                            .foregroundStyle(NordicTheme.primaryText)
-                        Spacer()
-                        Text(NordicFormat.bytes(fromByteCount: segment.bytes, countStyle: .file))
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(NordicTheme.secondaryText)
-                    }
-                }
-            }
-        }
+        return NordicDonutChart(
+            slices: segments.map { NordicDonutChart.Slice(label: $0.label, bytes: $0.bytes, color: segmentColor($0.kind)) },
+            centerValue: NordicFormat.bytes(fromByteCount: disk.availableBytes, countStyle: .file),
+            centerCaption: "free",
+            title: "This Mac's disk · \(NordicFormat.bytes(fromByteCount: disk.totalBytes, countStyle: .file)) · \(Int((freeFraction * 100).rounded()))% free",
+            size: 128
+        )
     }
 
     private func diskRow(label: String, color: Color, usage: ResourceDiskUsage) -> some View {
@@ -477,9 +443,7 @@ public struct DashboardView: View {
                                 Text("\(NordicFormat.bytes(fromByteCount: Int64(stats.memoryUsageBytes), countStyle: .memory)) • \(stats.numProcesses) pids")
                                     .font(NordicTheme.monoFontSmall)
                                     .foregroundStyle(NordicTheme.secondaryText)
-                                ProgressView(value: min(100, max(0, stats.memoryPercentage)), total: 100)
-                                    .progressViewStyle(.linear)
-                                    .tint(NordicTheme.statusGreen)
+                                NordicMeterBar(fraction: stats.memoryPercentage / 100, color: NordicTheme.statusGreen)
                                     .frame(width: 72)
                             }
                         } else if let ip = container.primaryIPv4 {
