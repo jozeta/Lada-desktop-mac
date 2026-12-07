@@ -31,7 +31,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.messageText = active.count == 1
             ? "“\(active[0].name)” is still running"
             : "\(active.count) virtual machines are still running"
+        let installing = active.contains { $0.state == .installing }
         alert.informativeText = "Virtual machines stop when Låda quits. Save their state to carry on where you left off, or shut them down."
+            + (installing ? " A macOS installation in progress is cancelled and has to start again." : "")
         alert.addButton(withTitle: "Save & Quit")
         alert.addButton(withTitle: "Stop & Quit")
         alert.addButton(withTitle: "Cancel")
@@ -53,7 +55,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Saves every running or paused VM. If one can't be saved, asks whether to quit anyway.
     static func saveAll(_ service: any VirtualMachineService) async -> Bool {
         var failures: [String] = []
-        for vm in service.activeMachines {
+        // An installation can't be saved or stopped; quitting cancels it.
+        for vm in service.activeMachines where vm.state != .installing {
             do {
                 if vm.state == .running || vm.state == .paused {
                     try await service.saveAndStop(id: vm.id)
@@ -82,10 +85,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await service.stop(id: vm.id)
         }
         let deadline = ContinuousClock.now + grace
-        while !service.activeMachines.isEmpty && ContinuousClock.now < deadline {
+        let stoppable = { service.activeMachines.filter { $0.state != .installing } }
+        while !stoppable().isEmpty && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(250))
         }
-        for vm in service.activeMachines {
+        for vm in stoppable() {
             try? await service.forceStop(id: vm.id)
         }
     }

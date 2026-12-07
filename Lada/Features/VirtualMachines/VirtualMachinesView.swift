@@ -189,11 +189,7 @@ enum VMActions {
             case .file(let url):
                 ipsw = url
             case .latestFromApple:
-                appState.restoreImageDownloads[id] = 0
-                defer { appState.restoreImageDownloads[id] = nil }
-                ipsw = try await service.downloadLatestRestoreImage { fraction in
-                    appState.restoreImageDownloads[id] = fraction
-                }
+                ipsw = try await service.downloadLatestRestoreImage(for: id)
             }
             try await service.installMacOS(id: id, ipsw: ipsw) { _ in }
             return "Installed macOS from \(ipsw.lastPathComponent) in “\(name)”."

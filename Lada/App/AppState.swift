@@ -118,8 +118,6 @@ public final class AppState: ObservableObject {
     /// `container` CLI). Observable: views reading `machines` update on their own.
     public let virtualMachines: any VirtualMachineService
     @Published public var selectedVirtualMachineID: UUID?
-    /// Restore-image download progress (0...1) for the macOS VM it's being fetched for.
-    @Published public var restoreImageDownloads: [UUID: Double] = [:]
     /// What this Mac reports about virtualization (`refreshHostCapabilities()`).
     @Published public private(set) var hostCapabilities: HostCapabilities?
 

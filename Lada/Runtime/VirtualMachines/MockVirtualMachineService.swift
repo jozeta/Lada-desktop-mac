@@ -53,10 +53,27 @@ public final class MockVirtualMachineService: VirtualMachineService {
         update(id) { $0.needsInstall = false }
     }
 
-    public func downloadLatestRestoreImage(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
-        progress(1)
-        return VMBundle.restoreImagesFolder().appendingPathComponent("UniversalMac_Restore.ipsw")
+    public func downloadLatestRestoreImage(for id: UUID) async throws -> URL {
+        let vm = try existing(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "download macOS for", vm.state) }
+        update(id) { $0.state = .downloading; $0.progress = 0 }
+        defer { update(id) { $0.state = .stopped; $0.progress = nil } }
+        if let inFlight = inFlightDownload { return try await inFlight.value }
+        downloadsStarted += 1
+        let duration = downloadDuration
+        let task = Task<URL, Error> {
+            try await Task.sleep(for: duration)
+            return VMBundle.restoreImagesFolder().appendingPathComponent("UniversalMac_Restore.ipsw")
+        }
+        inFlightDownload = task
+        defer { inFlightDownload = nil }
+        return try await task.value
     }
+
+    /// Test hooks: how long a mock download takes, and how many really started.
+    @ObservationIgnored public var downloadDuration: Duration = .zero
+    @ObservationIgnored public private(set) var downloadsStarted = 0
+    @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
 
     public func start(id: UUID) async throws {
         let vm = try existing(id)
@@ -96,7 +113,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
 
     public func duplicate(id: UUID, newName: String) async throws -> UUID {
         let vm = try existing(id)
-        guard !vm.state.isActive, var config = vm.config else { throw VMErrors.invalidState(vm.name, "duplicate", vm.state) }
+        guard vm.state == .stopped, var config = vm.config else { throw VMErrors.invalidState(vm.name, "duplicate", vm.state) }
         config.id = UUID()
         if let problem = VMConfigurationBuilder.nameProblem(newName, existingNames: machines.map(\.name)) {
             throw VMErrors.failure(problem)
@@ -108,13 +125,14 @@ public final class MockVirtualMachineService: VirtualMachineService {
 
     public func delete(id: UUID) async throws {
         let vm = try existing(id)
-        guard !vm.state.isActive else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
         machines.removeAll { $0.id == id }
     }
 
     public func detachInstaller(id: UUID) async throws {
         let vm = try existing(id)
-        guard !vm.state.isActive else { throw VMErrors.invalidState(vm.name, "detach the installer from", vm.state) }
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "detach the installer from", vm.state) }
+        if vm.hasSavedState { throw VMErrors.savedStateNeedsInstaller(vm.name) }
         update(id) { $0.config?.installerPath = nil }
     }
 

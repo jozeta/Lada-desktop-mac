@@ -44,6 +44,7 @@ struct VMDetailView: View {
         }
         .alert("Duplicate “\(vm.name)”", isPresented: $showDuplicatePrompt) {
             TextField("Name", text: $duplicateName)
+                .accessibilityIdentifier(AccessibilityID.vmDuplicateName)
             Button("Duplicate") { duplicate() }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -104,7 +105,7 @@ struct VMDetailView: View {
             default:
                 ProgressView().controlSize(.small)
                 Text(vm.state.displayName + "…").font(.system(size: 12)).foregroundStyle(NordicTheme.secondaryText)
-                if vm.state == .stopping || vm.state == .starting {
+                if vm.state == .stopping || vm.state == .starting || vm.state == .saving {
                     VMStopMenu(appState: appState, vm: vm)
                 }
             }
@@ -114,12 +115,13 @@ struct VMDetailView: View {
                     duplicateName = "\(vm.name) copy"
                     showDuplicatePrompt = true
                 }
-                .disabled(vm.state.isActive)
+                .disabled(vm.state != .stopped)
                 .accessibilityIdentifier(AccessibilityID.vmDuplicate)
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([vm.bundleURL]) }
+                    .accessibilityIdentifier(AccessibilityID.vmShowInFinder)
                 Divider()
                 Button("Move to Trash…", role: .destructive) { showDeleteConfirm = true }
-                    .disabled(vm.state.isActive)
+                    .disabled(vm.state != .stopped)
                     .accessibilityIdentifier(AccessibilityID.vmDelete)
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -175,8 +177,8 @@ struct VMDetailView: View {
 
     @ViewBuilder
     private var progressPanel: some View {
-        if let download = appState.restoreImageDownloads[vm.id] {
-            progressRow("Downloading macOS from Apple", download)
+        if vm.state == .downloading {
+            progressRow("Downloading macOS from Apple", vm.progress ?? 0)
         }
         if vm.state == .installing {
             progressRow("Installing macOS", vm.progress ?? 0)
@@ -227,8 +229,9 @@ struct VMDetailView: View {
                                 return "Detached the installer from “\(vm.name)”."
                             } }
                         }
-                        .disabled(vm.state.isActive)
-                        .help(vm.state.isActive ? "Shut the VM down first." : "Boot from the disk from now on.")
+                        .disabled(vm.state != .stopped || vm.hasSavedState)
+                        .help(vm.state != .stopped ? "Shut the VM down first."
+                              : (vm.hasSavedState ? "Its saved state needs the installer. Start it and shut it down first." : "Boot from the disk from now on."))
                         .accessibilityIdentifier(AccessibilityID.vmDetachInstaller)
                     }
                 }
@@ -268,6 +271,7 @@ struct VMDetailView: View {
                             Label("Copy", systemImage: "doc.on.doc").font(.system(size: 11))
                         }
                         .buttonStyle(.borderless)
+                        .accessibilityIdentifier(AccessibilityID.vmCopyGuestCommands)
                     }
                     Text(text)
                         .font(NordicTheme.monoFontSmall)
@@ -300,6 +304,7 @@ struct VMDetailView: View {
             Text(vm.bundleURL.path).font(NordicTheme.monoFontSmall).foregroundStyle(NordicTheme.secondaryText).textSelection(.enabled)
             HStack {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([vm.bundleURL]) }
+                    .accessibilityIdentifier(AccessibilityID.vmShowInFinder)
                 Button("Move to Trash…", role: .destructive) { showDeleteConfirm = true }
                     .accessibilityIdentifier(AccessibilityID.vmDelete)
             }

@@ -104,6 +104,7 @@ struct CreateVMSheet: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .fixedSize()
+                        .accessibilityIdentifier(AccessibilityID.vmCreateRestoreSource)
                         if !useLatestRestoreImage {
                             fileRow(restoreFile?.path ?? "No restore image chosen") {
                                 restoreFile = VMDetailView.pickFile(types: [UTType(filenameExtension: "ipsw") ?? .data], title: "Choose a macOS Restore Image")
@@ -118,14 +119,17 @@ struct CreateVMSheet: View {
                 HStack(alignment: .top, spacing: NordicTheme.Spacing.xl) {
                     NordicFormField(title: "CPUs", hint: "Up to \(maxCPUs), the cores this Mac has.") {
                         Stepper(value: $cpus, in: 1...maxCPUs) { Text(verbatim: "\(cpus) vCPU").monospacedDigit() }
+                            .accessibilityIdentifier(AccessibilityID.vmCreateCPUs)
                     }
                     NordicFormField(title: "Memory", hint: "Up to \(maxMemoryGB) GB.") {
                         Stepper(value: $memoryGB, in: (kind == .macOS ? 2 : 1)...maxMemoryGB) { Text(verbatim: "\(memoryGB) GB").monospacedDigit() }
+                            .accessibilityIdentifier(AccessibilityID.vmCreateMemory)
                     }
                     NordicFormField(title: "Disk", hint: "Sparse: uses space as the guest writes.") {
                         Stepper(value: $diskGB, in: (kind == .macOS ? VMConfigurationBuilder.macOSMinimumDiskGB : VMConfigurationBuilder.linuxMinimumDiskGB)...2048, step: 8) {
                             Text(verbatim: "\(diskGB) GB").monospacedDigit()
                         }
+                        .accessibilityIdentifier(AccessibilityID.vmCreateDisk)
                     }
                 }
                 NordicFormField(title: "Display", hint: "The window resizes the guest display when the guest supports it.") {
@@ -143,6 +147,7 @@ struct CreateVMSheet: View {
                             Spacer()
                             Toggle("Read-only", isOn: Binding(get: { shares[index].readOnly }, set: { shares[index].readOnly = $0 }))
                                 .toggleStyle(.checkbox)
+                                .accessibilityIdentifier(AccessibilityID.vmCreateShareReadOnly)
                             Button { shares.remove(at: index) } label: { Image(systemName: "minus.circle") }
                                 .buttonStyle(.borderless)
                                 .help("Stop sharing this folder")
@@ -160,7 +165,9 @@ struct CreateVMSheet: View {
                 }
                 if kind == .linux {
                     toggle("Rosetta", detail: caps?.feature("rosetta")?.detail ?? "Run x86-64 programs in the guest.", isOn: $rosetta)
+                        .accessibilityIdentifier(AccessibilityID.vmCreateRosetta)
                     toggle("Share the clipboard", detail: "Copy and paste between the Mac and the guest. The guest needs spice-vdagent (most desktop distributions include it).", isOn: $clipboard)
+                        .accessibilityIdentifier(AccessibilityID.vmCreateClipboard)
                 }
                 Text("Network: NAT. The guest reaches the internet through this Mac.")
                     .font(.system(size: 11))

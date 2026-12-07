@@ -34,9 +34,10 @@ struct VMDisplayWindow: View {
                     primaryActionTitle: vm?.state == .stopped && vm?.needsInstall == false && vm?.isDamaged == false ? "Start" : nil,
                     onPrimaryAction: {
                         guard let vm else { return }
+                        let resuming = vm.hasSavedState
                         Task { await VMActions.run(appState, "Start VM \(vm.name)") {
                             try await service.start(id: id)
-                            return "Started “\(vm.name)”."
+                            return resuming ? "Resumed “\(vm.name)”." : "Started “\(vm.name)”."
                         } }
                     }
                 )

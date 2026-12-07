@@ -13,6 +13,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private var instances: [UUID: VZVirtualMachine] = [:]
     @ObservationIgnored private var delegates: [UUID: VMDelegateProxy] = [:]
     @ObservationIgnored private var hasScanned = false
+    @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
+    @ObservationIgnored private var downloadWaiters: Set<UUID> = []
 
     public init(root: URL = VMBundle.defaultRoot()) {
         self.root = root
@@ -23,7 +25,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     public func refresh() {
         hasScanned = true
         let entries = VMBundleScanner.scan(root: root)
-        let previous = Dictionary(uniqueKeysWithValues: machines.map { ($0.id, $0) })
+        let previous = Dictionary(machines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         machines = entries.map { entry in
             var summary = VMSummary(entry: entry)
             if let old = previous[entry.id] {
@@ -41,7 +43,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         if !hasScanned { refresh() }
     }
 
-    private func bundle(_ id: UUID) -> VMBundle { VMBundle(url: VMBundle.url(for: id, in: root)) }
+    /// The folder the VM was listed from (a new VM's canonical folder before the first scan).
+    private func bundle(_ id: UUID) -> VMBundle {
+        VMBundle(url: machine(id)?.bundleURL ?? VMBundle.url(for: id, in: root))
+    }
 
     private func existing(_ id: UUID) throws -> VMSummary {
         ensureScanned()
@@ -121,8 +126,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             let machine = VZVirtualMachine(configuration: vzConfig)
             instances[id] = machine
             let installer = VZMacOSInstaller(virtualMachine: machine, restoringFromImageAt: ipsw)
+            let throttle = LockedProgressThrottle()
             observation = installer.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] p, _ in
                 let fraction = p.fractionCompleted
+                guard throttle.shouldPublish(fraction) else { return }
                 Task { @MainActor in
                     self?.update(id) { $0.progress = fraction }
                     progress(fraction)
@@ -138,7 +145,28 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         }
     }
 
-    public func downloadLatestRestoreImage(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
+    public func downloadLatestRestoreImage(for id: UUID) async throws -> URL {
+        let vm = try existing(id)
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "download macOS for", vm.state) }
+        downloadWaiters.insert(id)
+        update(id) { $0.state = .downloading; $0.progress = 0 }
+        defer {
+            downloadWaiters.remove(id)
+            update(id) { $0.state = .stopped; $0.progress = nil }
+        }
+        // One download at a time: a second caller waits for the one already running, so two
+        // downloads never race on the same file.
+        if let inFlight = inFlightDownload { return try await inFlight.value }
+        let task = Task<URL, Error> { @MainActor [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.fetchLatestRestoreImage()
+        }
+        inFlightDownload = task
+        defer { inFlightDownload = nil }
+        return try await task.value
+    }
+
+    private func fetchLatestRestoreImage() async throws -> URL {
         let image: VZMacOSRestoreImage
         do {
             image = try await VZMacOSRestoreImage.latestSupported
@@ -149,14 +177,17 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let folder = VMBundle.restoreImagesFolder()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let destination = folder.appendingPathComponent(image.url.lastPathComponent)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            progress(1)
-            return destination
-        }
-        try await RestoreImageDownloader.download(image.url, to: destination) { fraction in
-            Task { @MainActor in progress(fraction) }
+        if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        let throttle = LockedProgressThrottle()
+        try await RestoreImageDownloader.download(image.url, to: destination) { [weak self] fraction in
+            guard throttle.shouldPublish(fraction) else { return }
+            Task { @MainActor in self?.publishDownloadProgress(fraction) }
         }
         return destination
+    }
+
+    private func publishDownloadProgress(_ fraction: Double) {
+        for id in downloadWaiters { update(id) { $0.progress = fraction } }
     }
 
     // MARK: Lifecycle
@@ -237,6 +268,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         do {
             try await machine.stop()
         } catch {
+            // Saved but still alive: show its real state so Force Stop stays reachable.
+            update(id) { $0.state = machine.state == .running ? .running : .paused; $0.hasSavedState = true }
             throw Self.mapped(error)
         }
         release(id)
@@ -286,7 +319,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func duplicate(id: UUID, newName: String) async throws -> UUID {
         let (vm, config) = try usable(id)
-        guard !vm.state.isActive else { throw VMErrors.invalidState(vm.name, "duplicate", vm.state) }
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "duplicate", vm.state) }
         if let problem = VMConfigurationBuilder.nameProblem(newName, existingNames: machines.map(\.name)) {
             throw VMErrors.failure(problem)
         }
@@ -317,7 +350,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func delete(id: UUID) async throws {
         let vm = try existing(id)
-        guard !vm.state.isActive else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
         // To the Trash, so a mistaken delete can be undone in Finder.
         try FileManager.default.trashItem(at: vm.bundleURL, resultingItemURL: nil)
         refresh()
@@ -325,7 +358,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func detachInstaller(id: UUID) async throws {
         let (vm, config) = try usable(id)
-        guard !vm.state.isActive else { throw VMErrors.invalidState(vm.name, "detach the installer from", vm.state) }
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "detach the installer from", vm.state) }
+        if vm.hasSavedState { throw VMErrors.savedStateNeedsInstaller(vm.name) }
         var changed = config
         changed.installerPath = nil
         try bundle(id).writeConfig(changed)
@@ -345,6 +379,16 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let text = "\(nsError.localizedDescription) \(nsError.localizedFailureReason ?? "")"
         if text.contains("com.apple.security.virtualization") { return VMErrors.missingEntitlement }
         return VMErrors.failure(nsError.localizedDescription)
+    }
+}
+
+/// A `ProgressThrottle` that progress callbacks on any thread can share.
+final class LockedProgressThrottle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var throttle = ProgressThrottle()
+
+    func shouldPublish(_ value: Double) -> Bool {
+        lock.withLock { throttle.shouldPublish(value) }
     }
 }
 

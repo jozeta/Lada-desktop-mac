@@ -13,7 +13,9 @@ public protocol VirtualMachineService: AnyObject {
     func refresh()
     func create(_ config: VMConfig) async throws
     func installMacOS(id: UUID, ipsw: URL, progress: @escaping @MainActor (Double) -> Void) async throws
-    func downloadLatestRestoreImage(progress: @escaping @MainActor (Double) -> Void) async throws -> URL
+    /// Downloads the newest macOS this Mac supports. The VM shows `.downloading` with progress
+    /// meanwhile; concurrent callers share one download.
+    func downloadLatestRestoreImage(for id: UUID) async throws -> URL
     func start(id: UUID) async throws
     func pause(id: UUID) async throws
     func resume(id: UUID) async throws
@@ -31,4 +33,30 @@ extension VirtualMachineService {
     public func machine(_ id: UUID) -> VMSummary? { machines.first { $0.id == id } }
 
     public var activeMachines: [VMSummary] { machines.filter { $0.state.isActive } }
+}
+
+/// Lets through only progress worth redrawing: a step of at least 0.5 %, any change after 0.25 s,
+/// and completion. A 15 GB download reports ~10^5 chunks; this keeps it to a few hundred updates.
+public struct ProgressThrottle: Sendable {
+    public var minimumStep = 0.005
+    public var minimumInterval: TimeInterval = 0.25
+    private var lastValue: Double?
+    private var lastTime: Date?
+
+    public init() {}
+
+    public mutating func shouldPublish(_ value: Double, at time: Date = Date()) -> Bool {
+        let publish: Bool
+        if let lastValue, let lastTime {
+            publish = value != lastValue
+                && (value >= 1 || abs(value - lastValue) >= minimumStep || time.timeIntervalSince(lastTime) >= minimumInterval)
+        } else {
+            publish = true
+        }
+        if publish {
+            lastValue = value
+            lastTime = time
+        }
+        return publish
+    }
 }

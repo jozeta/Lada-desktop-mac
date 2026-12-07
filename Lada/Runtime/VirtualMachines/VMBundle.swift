@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // MARK: - Configuration
@@ -108,7 +109,8 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     /// 0...1 while downloading or installing.
     public var progress: Double?
 
-    public var name: String { config?.name ?? id.uuidString }
+    /// The VM's name, or its bundle folder's name when the settings can't be used.
+    public var name: String { config?.name ?? bundleURL.deletingPathExtension().lastPathComponent }
     public var kind: VMKind? { config?.kind }
     public var isDamaged: Bool { damageReason != nil }
 
@@ -199,40 +201,62 @@ public struct VMBundleEntry: Equatable, Sendable {
     public let damageReason: String?
     public let hasSavedState: Bool
     public let needsInstall: Bool
+    public let folderName: String
 
-    public var displayName: String { config?.name ?? id.uuidString }
+    public var displayName: String { config?.name ?? folderName }
 }
 
 public enum VMBundleScanner {
-    /// Every `<UUID>.ladavm` folder under `root`. A bundle with unreadable settings or no disk is
-    /// returned with a `damageReason` (never skipped and never fatal), so the user can delete it.
+    /// Every `.ladavm` folder under `root`. The folder name (`<UUID>.ladavm`) is the VM's
+    /// identity, so ids are unique and every action targets the folder it was listed from. A
+    /// bundle with unreadable settings, no disk, a folder name that isn't a UUID or settings that
+    /// name another VM (a copy made in Finder) is returned with a `damageReason` and no usable
+    /// config: never skipped, never fatal, and Delete still works.
     public static func scan(root: URL) -> [VMBundleEntry] {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
             return []
         }
         var entries: [VMBundleEntry] = []
-        for url in items where url.pathExtension == VMBundle.fileExtension {
+        var seen: Set<UUID> = []
+        for url in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where url.pathExtension == VMBundle.fileExtension {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
             let bundle = VMBundle(url: url)
-            let nameID = UUID(uuidString: url.deletingPathExtension().lastPathComponent)
-            let config = try? bundle.readConfig()
-            guard let id = config?.id ?? nameID else { continue }
+            let folderName = url.deletingPathExtension().lastPathComponent
+            var folderID = UUID(uuidString: folderName)
+            if let id = folderID, seen.contains(id) { folderID = nil }   // same UUID in another case
+            let id = folderID ?? stableID(for: folderName)
+            seen.insert(id)
+
+            var config = try? bundle.readConfig()
             var reason: String?
             if config == nil {
                 reason = fm.fileExists(atPath: bundle.configURL.path)
                     ? "Its settings file (config.json) can't be read."
                     : "Its settings file (config.json) is missing."
+            } else if folderID == nil || config?.id != folderID {
+                reason = "Its folder name doesn't match the virtual machine it holds (a copy made in Finder?). Use Duplicate in Låda to copy a virtual machine."
+                config = nil
             } else if !fm.fileExists(atPath: bundle.diskURL.path) {
                 reason = "Its disk image (Disk.img) is missing."
             }
             let needsInstall = config?.kind == .macOS && !fm.fileExists(atPath: bundle.hardwareModelURL.path)
             entries.append(VMBundleEntry(id: id, url: url, config: config, damageReason: reason,
                                          hasSavedState: fm.fileExists(atPath: bundle.saveFileURL.path),
-                                         needsInstall: needsInstall))
+                                         needsInstall: needsInstall, folderName: folderName))
         }
         return entries.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
+
+    /// A UUID derived from a folder name, so a bundle without a UUID name keeps the same id
+    /// across scans (selection survives a refresh).
+    static func stableID(for folderName: String) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data(folderName.utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50   // version 5 style
+        bytes[8] = (bytes[8] & 0x3F) | 0x80   // RFC 4122 variant
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 }
 
@@ -255,6 +279,12 @@ public enum VMErrors {
 
     public static func failure(_ explanation: String, remedy: String = "Check the virtual machine's settings and try again.") -> LadaError {
         LadaError(category: .invalidConfiguration, explanation: explanation, suggestedRemediation: remedy, documentationURL: nil)
+    }
+
+    public static func savedStateNeedsInstaller(_ name: String) -> LadaError {
+        LadaError(category: .unsupportedOperation,
+                  explanation: "“\(name)” has a saved state that was taken with the installer attached; detaching it now would throw that state away.",
+                  suggestedRemediation: "Start the virtual machine, shut it down, then detach the installer.", documentationURL: nil)
     }
 
     public static func invalidState(_ name: String, _ action: String, _ state: VMState) -> LadaError {
