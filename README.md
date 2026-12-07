@@ -8,9 +8,13 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.13.2** · [Changelog](CHANGELOG.md)
+**Version: 1.13.3** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
+
+## What's new in 1.13.3
+
+- **Restart policies after a runtime outage:** if the container system stops on its own and comes back, containers with a restart policy that were running are started again (not ones you stopped in Låda). While a container has a policy, macOS no longer puts Låda's background checks to sleep (App Nap).
 
 ## What's new in 1.13.2
 
@@ -64,7 +68,7 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 - **8-Tab Inspector**: **Overview**, **Logs**, **Terminal**, **Files**, **Config**, **Network**, **Storage** and **Env**. Each container keeps its own tab, terminal session, folder and logs when you switch containers or sections.
 - **Per-Container Disk Donut**: How much space the container's root filesystem image really uses on this Mac, and how much it can still grow (the smaller of the image's size and the Mac's free space). It is measured from the sparse `rootfs.ext4`, so it works for stopped containers too.
 - **Live Port Health Probes**: Published ports are probed in the background and badged **HTTP Ready**, **TCP Ready** or **Unreachable**, with an Open button for HTTP.
-- **Restart Policies**: **No**, **On failure**, **Always** or **Unless stopped**, chosen in the create wizard or the container's Overview (stored in `~/Library/Application Support/com.lada.desktop/restart-policies.json`). Låda restarts the container while Låda is running when it stops without a stop from Låda: after 2, 4, 8, 16, 32, then 60 seconds, and at most 5 times in 10 minutes before it gives up and says so in Activity. Stops, kills (KILL, TERM, INT, QUIT), restarts, deletes and container-system stops made in Låda are never undone, and a policy goes away with its container (a new container with the same name starts without one). On failure works like Always because the runtime reports no exit code. If your `container` lists `--restart` in `container run --help`, new containers get `--restart <policy>` and the runtime restarts them instead. Settings → General → Startup has **Open Låda at Login** (off by default; if macOS asks, approve it in System Settings › Login Items) and **Auto-start Containers When Låda Opens** (off by default).
+- **Restart Policies**: **No**, **On failure**, **Always** or **Unless stopped**, chosen in the create wizard or the container's Overview (stored in `~/Library/Application Support/com.lada.desktop/restart-policies.json`). Låda restarts the container while Låda is running when it stops without a stop from Låda: after 2, 4, 8, 16, 32, then 60 seconds, and at most 5 times in 10 minutes before it gives up and says so in Activity. Stops, kills (KILL, TERM, INT, QUIT), restarts, deletes and container-system stops made in Låda are never undone, and a policy goes away with its container (a new container with the same name starts without one). If the container system stops on its own and comes back, containers with a policy that were running are started again; stopping it from Låda leaves them stopped. While a container has a policy, Låda opts out of App Nap. On failure works like Always because the runtime reports no exit code. If your `container` lists `--restart` in `container run --help`, new containers get `--restart <policy>` and the runtime restarts them instead. Settings → General → Startup has **Open Låda at Login** (off by default; if macOS asks, approve it in System Settings › Login Items) and **Auto-start Containers When Låda Opens** (off by default).
 - **Crash Diagnostics**: When a container exits right after starting, Låda shows its output (`container logs`) and the VM boot log (`container logs --boot`).
 - **Terminal.app Launch**: Open a running container's shell in macOS Terminal (`container exec -it <id> <shell>`).
 

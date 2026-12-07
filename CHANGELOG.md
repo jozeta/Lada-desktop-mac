@@ -6,6 +6,21 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.13.3] - 2026-12-07
+
+### Changed
+
+- When the container system goes down without a stop from Låda and comes back, Låda starts the
+  containers that were running before and have a restart policy (Always, Unless stopped or On
+  failure), unless you stopped them in Låda. This is noted in Activity and doesn't count toward the
+  crash-loop limit. Stopping or restarting the system from Låda still leaves containers stopped
+
+### Fixed
+
+- While a listed container has a restart policy, Låda opts out of App Nap
+  (`ProcessInfo.beginActivity`), so macOS doesn't slow its background checks and restart timers
+  when it is hidden. It opts back in when no container has a policy
+
 ## [1.13.2] - 2026-12-07
 
 ### Fixed

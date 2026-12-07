@@ -166,6 +166,9 @@ public final class AppState: ObservableObject {
     var supervisionSuspended = false
     /// Auto-start waits for the container system when it wasn't running at launch.
     var autoStartPending = false
+    /// Keeps App Nap from slowing the background poll and backoff timers while restart policies
+    /// apply (see `updateRestartActivity`).
+    var restartActivityToken: NSObjectProtocol?
     /// The CLI version whose `run --help` was last checked for `--restart`, and the answer.
     var restartFlagProbe: (version: SemanticVersion?, path: String?, advertised: Bool)?
 
@@ -586,9 +589,13 @@ public final class AppState: ObservableObject {
 
             if let c = await containersTask {
                 if runtimeCameUp || supervisionSuspended {
+                    // An outage Låda didn't cause: the runtime went down on its own.
+                    let unplanned = runtimeCameUp && !supervisionSuspended
+                    let before = containers
                     assignWithoutSupervision(c)
                     // A system stop from Låda ends once the system is seen running again.
                     if runtimeCameUp { supervisionSuspended = false }
+                    if unplanned { await recoverFromRuntimeOutage(previous: before) }
                 } else {
                     assignIfChanged(\.containers, c)
                 }

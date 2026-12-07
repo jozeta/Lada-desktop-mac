@@ -71,6 +71,32 @@ public enum RestartSupervisor {
         }
     }
 
+    /// After the container system went down on its own and came back: containers that were
+    /// running before, are stopped now and have a restart policy (`onFailure` included: there is
+    /// no exit code), unless the user stopped them in Låda. An empty `previous` (Låda just
+    /// launched) is not an outage.
+    public static func outageRecoveryIDs(
+        previous: [ContainerModel],
+        current: [ContainerModel],
+        policies: [String: RestartPolicy],
+        userStopped: Set<String>
+    ) -> [String] {
+        let wasRunning = Set(previous.filter { $0.state == .running || $0.state == .stopping }.map(\.id))
+        return current.compactMap { container in
+            guard wasRunning.contains(container.id), !container.isRuntimeManaged,
+                  container.state == .stopped || container.state == .exited,
+                  !userStopped.contains(container.id),
+                  let policy = policies[container.id], policy != .no else { return nil }
+            return container.id
+        }
+    }
+
+    /// Whether Låda must keep running in the background (no App Nap): a listed container has a
+    /// policy Låda applies.
+    public static func needsBackgroundActivity(containers: [ContainerModel], policies: [String: RestartPolicy]) -> Bool {
+        containers.contains { (policies[$0.id] ?? .no) != .no }
+    }
+
     /// Containers to start when Låda launches with Auto-start on: stopped ones whose policy is
     /// `always`, or `unlessStopped` when the user didn't stop them in Låda.
     public static func launchStartIDs(

@@ -102,6 +102,26 @@ final class RestartSupervisorTests: XCTestCase {
         XCTAssertEqual(ids, ["a", "b"])
     }
 
+    func testOutageRecoveryStartsPolicyContainersThatWereRunning() {
+        let before = [container("a", .running), container("b", .running), container("c", .running),
+                      container("d", .running), container("e", .stopped), container("f", .running)]
+        let after = before.map { container($0.id, .stopped) }
+        let ids = RestartSupervisor.outageRecoveryIDs(
+            previous: before, current: after,
+            policies: ["a": .always, "b": .unlessStopped, "c": .onFailure, "d": .no, "e": .always, "f": .always],
+            userStopped: ["f"])
+        XCTAssertEqual(ids, ["a", "b", "c"], "not: no policy, stopped before the outage, stopped by the user")
+        XCTAssertEqual(RestartSupervisor.outageRecoveryIDs(previous: [], current: after, policies: ["a": .always], userStopped: []), [],
+                       "launch (no earlier list) is not an outage")
+    }
+
+    func testBackgroundActivityIsNeededOnlyWhileAListedContainerHasAPolicy() {
+        XCTAssertTrue(RestartSupervisor.needsBackgroundActivity(containers: [container("a", .stopped)], policies: ["a": .always]))
+        XCTAssertFalse(RestartSupervisor.needsBackgroundActivity(containers: [container("a", .running)], policies: ["b": .always]))
+        XCTAssertFalse(RestartSupervisor.needsBackgroundActivity(containers: [container("a", .running)], policies: ["a": .no]))
+        XCTAssertFalse(RestartSupervisor.needsBackgroundActivity(containers: [], policies: [:]))
+    }
+
     // MARK: - Policy values
 
     func testPolicyCLIValues() {
@@ -354,6 +374,44 @@ final class RestartSupervisorAppStateTests: XCTestCase {
         XCTAssertEqual(state.containers.map(\.state), [.stopped])
         XCTAssertEqual(state.lastRestartDecisions, [])
         XCTAssertFalse(state.supervisionSuspended)
+    }
+
+    func testUnplannedRuntimeOutageRestartsPolicyContainers() async {
+        let (state, mock) = makeState(policy: .always)
+        await state.refreshAll(isUserInitiated: false)
+        XCTAssertEqual(state.containers.map(\.state), [.running])
+        try? await mock.stopSystemService()            // the runtime went down on its own
+        await state.refreshAll(isUserInitiated: false)
+        XCTAssertEqual(state.systemStatus.state, .stopped)
+        mock.simulatedContainers = [web(.stopped)]
+        try? await mock.startSystemService(enableKernelInstall: true)
+        await state.refreshAll(isUserInitiated: false)
+        XCTAssertTrue(mock.recordedOperations.contains("startContainer:web"), "\(mock.recordedOperations)")
+        XCTAssertTrue(state.activityEvents.contains { $0.title == "Runtime Came Back" })
+        XCTAssertEqual(state.restartHistory["web"] ?? [], [], "not counted as a crash")
+    }
+
+    func testPlannedSystemStopDoesNotRestartWhenTheRuntimeComesBack() async {
+        let (state, mock) = makeState(policy: .always)
+        await state.refreshAll(isUserInitiated: false)
+        await state.stopContainerSystem()
+        mock.simulatedContainers = [web(.stopped)]
+        try? await mock.startSystemService(enableKernelInstall: true)
+        await state.refreshAll(isUserInitiated: false)
+        XCTAssertFalse(mock.recordedOperations.contains("startContainer:web"), "\(mock.recordedOperations)")
+    }
+
+    func testAppNapActivityIsHeldOnlyWhileAListedContainerHasAPolicy() {
+        let (state, _) = makeState(policy: .always)
+        XCTAssertFalse(state.holdsRestartActivity)
+        state.containers = [web(.running)]
+        XCTAssertTrue(state.holdsRestartActivity)
+        state.setRestartPolicy(.no, for: "web")
+        XCTAssertFalse(state.holdsRestartActivity)
+        state.setRestartPolicy(.always, for: "web")
+        XCTAssertTrue(state.holdsRestartActivity)
+        state.containers = []
+        XCTAssertFalse(state.holdsRestartActivity, "the container is gone, and its policy with it")
     }
 
     func testSupervisedRestartStartsTheContainerAfterTheBackoff() async throws {

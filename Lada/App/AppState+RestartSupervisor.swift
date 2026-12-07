@@ -66,12 +66,40 @@ extension AppState {
     public func setRestartPolicy(_ policy: RestartPolicy, for id: String) {
         restartPolicyStore.setPolicy(policy, for: id, createdAt: containers.first { $0.id == id }?.creationDate)
         restartHistory[id] = nil
+        updateRestartActivity()
     }
 
     /// Whether a listed container has a policy Låda applies (keeps the background poll alive).
     var hasSupervisedContainers: Bool {
-        let policies = restartPolicyStore.supervisedPolicies
-        return !policies.isEmpty && containers.contains { policies[$0.id] != nil }
+        RestartSupervisor.needsBackgroundActivity(containers: containers, policies: restartPolicyStore.supervisedPolicies)
+    }
+
+    var holdsRestartActivity: Bool { restartActivityToken != nil }
+
+    /// The one place that begins and ends the App Nap opt-out: held while a listed container has
+    /// a policy Låda applies.
+    func updateRestartActivity() {
+        if hasSupervisedContainers {
+            guard restartActivityToken == nil else { return }
+            restartActivityToken = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep], reason: "Restart policies")
+        } else if let token = restartActivityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            restartActivityToken = nil
+        }
+    }
+
+    /// The container system went down without Låda stopping it and is back: start the policy
+    /// containers that went down with it (not counted as crashes).
+    func recoverFromRuntimeOutage(previous: [ContainerModel]) async {
+        let ids = RestartSupervisor.outageRecoveryIDs(
+            previous: previous, current: containers,
+            policies: restartPolicyStore.supervisedPolicies,
+            userStopped: Set(userStopRequests.keys))
+        guard !ids.isEmpty else { return }
+        recordActivity(category: "Containers", title: "Runtime Came Back",
+                       detail: "The container system stopped without a stop from Låda. Starting \(ids.count) container\(ids.count == 1 ? "" : "s") with a restart policy: \(ids.joined(separator: ", ")).")
+        await startContainers(ids: ids)
     }
 
     /// The background poll: only `container list`, which is all the supervisor needs.
@@ -101,6 +129,7 @@ extension AppState {
         if sandboxMock == nil {
             restartPolicyStore.reconcile(with: containers)
         }
+        updateRestartActivity()
         guard !supervisionSuspended else {
             supervisorRestartedIDs.subtract(currentIDs)
             lastRestartDecisions = []
