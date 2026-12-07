@@ -8,7 +8,7 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.16.0** · [Changelog](CHANGELOG.md)
+**Version: 1.16.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
@@ -22,6 +22,7 @@ This release adds a whole round of features (1.10.0 to 1.16.0; details in [CHANG
 - **DNS domains:** create, delete and set the default local domain from Settings (the admin step runs in Terminal), plus plain-words error explanations with fix buttons.
 - **Reclaim Space** wizard that deletes exactly what it lists, and a **⌘K command palette**.
 - **Opt-in vulnerability scanning** of images with Trivy (off by default; version check and telemetry disabled).
+- **1.16.1:** security fixes for Compose mounts (no `,`/`=` tricks in mount paths; bind mounts are checked again right before each service starts) and list indents kept when editing a service.
 - Kill with a signal, Save as Image (`container commit`), Inspect, builder start/stop/delete, advanced build options, Log In Again from the Keychain, `container` 1.7.1 support.
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).

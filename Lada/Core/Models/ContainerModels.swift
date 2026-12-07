@@ -151,30 +151,54 @@ public struct MountAttachment: Codable, Sendable, Equatable, Identifiable {
         lhs.volumeName == rhs.volumeName
     }
 
+    /// Why this mount can't be passed as `--mount`, in plain words; nil when it can.
+    ///
+    /// `--mount` is one comma-separated `key=value` list and upstream keeps the last value per key,
+    /// so a `,` or `=` in a source, target or volume name (or a `,` in a tmpfs option) could add
+    /// keys such as `source=` and mount a different folder. Control characters are refused too.
+    public var validationProblem: String? {
+        func unsafe(_ value: String, allowEquals: Bool = false) -> Bool {
+            value.unicodeScalars.contains { $0 == "," || (!allowEquals && $0 == "=") || CharacterSet.controlCharacters.contains($0) }
+        }
+        let shown = "\(volumeName ?? source):\(destination)"
+            .unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "?" : String($0) }.joined()
+        if unsafe(source) || unsafe(destination) || unsafe(volumeName ?? "") {
+            return "The mount '\(shown)' can't be used: mount sources, targets and volume names can't contain ',', '=' or control characters."
+        }
+        if options.contains(where: { unsafe($0, allowEquals: true) }) {
+            return "The mount '\(shown)' can't be used: its options can't contain ',' or control characters."
+        }
+        return nil
+    }
+
+    /// The `--mount` value. Throws when `validationProblem` is set, so no caller can pass an
+    /// injected option to the runtime.
     public var cliMountFlag: String {
-        switch kind {
-        case .bind:
-            var parts = ["type=bind", "source=\(source)", "target=\(destination)"]
-            if readOnly { parts.append("readonly") }
-            return parts.joined(separator: ",")
-        case .volume:
-            var parts = ["type=volume"]
-            let src = volumeName ?? source
-            if !src.isEmpty { parts.append("source=\(src)") }
-            parts.append("target=\(destination)")
-            if readOnly { parts.append("readonly") }
-            return parts.joined(separator: ",")
-        case .tmpfs:
-            var parts = ["type=tmpfs", "target=\(destination)"]
-            if readOnly { parts.append("readonly") }
-            for opt in options where opt.hasPrefix("size=") || opt.hasPrefix("mode=") {
-                parts.append(opt)
+        get throws {
+            if let problem = validationProblem {
+                throw LadaError(category: .invalidConfiguration, explanation: problem,
+                                suggestedRemediation: "Rename the folder or volume, or pick another path.", isRetryable: false)
             }
-            return parts.joined(separator: ",")
-        case .block:
-            var parts = ["type=bind", "source=\(source)", "target=\(destination)"]
-            if readOnly { parts.append("readonly") }
-            return parts.joined(separator: ",")
+            switch kind {
+            case .bind, .block:
+                var parts = ["type=bind", "source=\(source)", "target=\(destination)"]
+                if readOnly { parts.append("readonly") }
+                return parts.joined(separator: ",")
+            case .volume:
+                var parts = ["type=volume"]
+                let src = volumeName ?? source
+                if !src.isEmpty { parts.append("source=\(src)") }
+                parts.append("target=\(destination)")
+                if readOnly { parts.append("readonly") }
+                return parts.joined(separator: ",")
+            case .tmpfs:
+                var parts = ["type=tmpfs", "target=\(destination)"]
+                if readOnly { parts.append("readonly") }
+                for opt in options where opt.hasPrefix("size=") || opt.hasPrefix("mode=") {
+                    parts.append(opt)
+                }
+                return parts.joined(separator: ",")
+            }
         }
     }
 }
@@ -912,8 +936,12 @@ public struct ContainerCreateRequest: Codable, Sendable, Equatable {
         }
 
         // Storage mounts
+        // A mount that fails validation is left out (validation refuses the request before any
+        // run, so this only affects previews); it is never passed half-checked.
         for mount in mounts {
-            args.append(contentsOf: ["--mount", mount.cliMountFlag])
+            if let flag = try? mount.cliMountFlag {
+                args.append(contentsOf: ["--mount", flag])
+            }
         }
 
         // Environment

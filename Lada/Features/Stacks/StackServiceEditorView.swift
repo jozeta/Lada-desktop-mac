@@ -35,6 +35,7 @@ struct StackServiceEditorView: View {
         if draft.imageReference.trimmingCharacters(in: .whitespaces).isEmpty && (draft.buildContext ?? "").isEmpty {
             return "Choose the image the service runs."
         }
+        if let mountProblem = ComposeParser.mountProblems(in: normalized).first { return mountProblem }
         return nil
     }
 

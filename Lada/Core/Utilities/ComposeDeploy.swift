@@ -301,6 +301,27 @@ extension ComposeParser {
         return svc
     }
 
+    /// Checked right before a service runs, on the sources `resolvingBindSources` produced (the same
+    /// ones the outside-folder check saw): each must still be the real path it was (no link swapped
+    /// in since) and be inside the compose folder or one of the `allowed` outside paths.
+    public static func verifyBindMounts(of service: ComposeServiceSpec, composeDirectory: URL?, allowed: [String]) -> ComposeProblem? {
+        for mount in service.volumes where mount.kind == .bind && !mount.source.isEmpty {
+            let source = mount.source
+            guard source.hasPrefix("/") else {
+                return ComposeProblem("Service '\(service.serviceName)' mounts '\(source)', which isn't a resolved path.")
+            }
+            let real = URL(fileURLWithPath: source).standardizedFileURL.resolvingSymlinksInPath().path
+            guard real == source else {
+                return ComposeProblem("Service '\(service.serviceName)' mounts \(source), which changed since it was checked (it now leads to \(real)). Start the stack again to check it.")
+            }
+            if let composeDirectory, ComposePaths.isInside(URL(fileURLWithPath: real), folder: composeDirectory) { continue }
+            guard allowed.contains("\(service.serviceName): bind mount \(real)") else {
+                return ComposeProblem("Service '\(service.serviceName)' mounts \(real), outside the stack's folder, which wasn't allowed.")
+            }
+        }
+        return nil
+    }
+
     /// A plain-words problem when a never-saved compose file bind-mounts a relative path.
     public static func relativeBindProblem(of service: ComposeServiceSpec, composeDirectory: URL?) -> ComposeProblem? {
         guard composeDirectory == nil,

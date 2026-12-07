@@ -1039,3 +1039,124 @@ final class StackDeployRound2Tests: XCTestCase {
         XCTAssertTrue(work.consoleLines.contains { $0.contains("/Library/Fonts") }, "\(work.consoleLines)")
     }
 }
+
+// MARK: - Review fixes (1.16.1): mount option injection, bind TOCTOU, list indents
+
+final class MountInjectionTests: XCTestCase {
+    private let sshPath = "/Users/me/.ssh"
+
+    func testMountFlagRefusesSeparatorsAndControlCharacters() {
+        let bad: [MountAttachment] = [
+            MountAttachment(kind: .volume, source: "data", destination: "/x,type=bind,source=/Users/me/.ssh", volumeName: "data"),
+            MountAttachment(kind: .bind, source: "./d,source=/Users/me/.ssh", destination: "/x"),
+            MountAttachment(kind: .bind, source: "/a=b", destination: "/x"),
+            MountAttachment(kind: .bind, source: "/ok", destination: "/x\ny"),
+            MountAttachment(kind: .volume, source: "v", destination: "/x", volumeName: "v,readonly=false"),
+            MountAttachment(kind: .tmpfs, destination: "/t", options: ["size=1m,type=bind"])
+        ]
+        for mount in bad {
+            XCTAssertNotNil(mount.validationProblem, "\(mount)")
+            XCTAssertThrowsError(try mount.cliMountFlag, "\(mount)")
+        }
+        let good = MountAttachment(kind: .bind, source: "/Users/me/site", destination: "/srv", readOnly: true)
+        XCTAssertNil(good.validationProblem)
+        XCTAssertEqual(try good.cliMountFlag, "type=bind,source=/Users/me/site,target=/srv,readonly")
+        XCTAssertNil(MountAttachment(kind: .tmpfs, destination: "/t", options: ["size=64m"]).validationProblem)
+    }
+
+    func testCreateValidationRefusesAnInjectedMount() async {
+        // The container create wizard and both runtimes validate with this.
+        let req = ContainerCreateRequest(
+            name: "inject", imageReference: "alpine",
+            mounts: [MountAttachment(kind: .bind, source: "./d,source=\(sshPath)", destination: "/x")]
+        )
+        let issues = ValidationUtils.validateContainerCreateRequest(req)
+        XCTAssertTrue(issues.contains { $0.contains("mount") && $0.contains(",") }, "\(issues)")
+        XCTAssertFalse(req.buildCLIArguments().contains { $0.contains(sshPath) }, "no injected flag even in previews")
+        do {
+            _ = try await MockContainerRuntimeService().createOrRunContainer(request: req)
+            XCTFail("the runtime must refuse it")
+        } catch {}
+    }
+
+    func testComposeVolumeEntriesWithSeparatorsAreRefusedInPlainWords() throws {
+        let stack = ComposeParser.parse(yaml: """
+        services:
+          app:
+            image: alpine
+            volumes:
+              - data:/x,type=bind,source=/Users/me/.ssh
+              - ./d,source=/Users/me/.ssh:/x
+              - ok:/ok
+        """)
+        let app = try XCTUnwrap(stack.services.first)
+        XCTAssertEqual(app.volumes.map(\.destination), ["/ok"], "only the clean entry is applied")
+        XCTAssertEqual(stack.warnings.filter { $0.contains("can't be used") }.count, 2, "\(stack.warnings)")
+        XCTAssertFalse(stack.declaredVolumes.contains("data"))
+        XCTAssertEqual(ComposeParser.mountProblems(in: app), [])
+        var edited = app
+        edited.volumes.append(MountAttachment(kind: .bind, source: "./d,source=\(sshPath)", destination: "/x"))
+        XCTAssertEqual(ComposeParser.mountProblems(in: edited).count, 1, "the form editor shows this as its problem")
+    }
+}
+
+final class BindTOCTOUTests: XCTestCase {
+    func testABindThatTurnsIntoALinkOutsideIsRefusedBeforeTheRun() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("toctou-\(UUID().uuidString)")
+            .resolvingSymlinksInPath()
+        let stackDir = root.appendingPathComponent("stack")
+        let outsideDir = root.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: stackDir.appendingPathComponent("data"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var svc = ComposeServiceSpec(serviceName: "app", containerName: "p-app", imageReference: "alpine")
+        svc.volumes = [MountAttachment(kind: .bind, source: "./data", destination: "/data")]
+        let resolved = ComposeParser.resolvingBindSources(of: svc, composeDirectory: stackDir)
+        XCTAssertEqual(resolved.volumes.first?.source, stackDir.appendingPathComponent("data").path)
+        XCTAssertNil(ComposeParser.verifyBindMounts(of: resolved, composeDirectory: stackDir, allowed: []))
+
+        // Swap the checked folder for a link that leads out of the stack.
+        try FileManager.default.removeItem(at: stackDir.appendingPathComponent("data"))
+        try FileManager.default.createSymbolicLink(at: stackDir.appendingPathComponent("data"), withDestinationURL: outsideDir)
+        let problem = try XCTUnwrap(ComposeParser.verifyBindMounts(of: resolved, composeDirectory: stackDir, allowed: []))
+        XCTAssertTrue(problem.message.contains("changed"), problem.message)
+    }
+
+    func testAnOutsideBindIsOnlyRunWhenAllowed() throws {
+        var svc = ComposeServiceSpec(serviceName: "app", containerName: "p-app", imageReference: "alpine")
+        svc.volumes = [MountAttachment(kind: .bind, source: "/Library/Fonts", destination: "/f")]
+        let dir = URL(fileURLWithPath: "/Users/me/shop")
+        XCTAssertNotNil(ComposeParser.verifyBindMounts(of: svc, composeDirectory: dir, allowed: []))
+        XCTAssertNil(ComposeParser.verifyBindMounts(of: svc, composeDirectory: dir, allowed: ["app: bind mount /Library/Fonts"]))
+    }
+}
+
+final class ListIndentTests: XCTestCase {
+    func testShortItemsFollowTheFilesListIndent() throws {
+        let yaml = """
+        services:
+          app:
+            image: nginx
+            ports:
+            - "8080:80"
+            - target: 443
+              published: 8443
+            volumes:
+            - data:/data
+            - type: tmpfs
+              target: /tmp
+        volumes:
+          data:
+        """
+        var app = try XCTUnwrap(ComposeParser.parse(yaml: yaml).services.first)
+        app.imageReference = "docker.io/library/nginx:1.31"
+        let rewritten = ComposeDocument.upsert(app, in: yaml)
+        XCTAssertTrue(rewritten.contains("    ports:\n    - \"8080:80\"\n    - target: 443\n      published: 8443"), rewritten)
+        XCTAssertTrue(rewritten.contains("    volumes:\n    - data:/data\n    - type: tmpfs"), rewritten)
+        let again = try XCTUnwrap(ComposeParser.parse(yaml: rewritten).services.first)
+        XCTAssertEqual(again.publishedPorts.map(\.hostPort), [8080])
+        XCTAssertEqual(again.unmodelledLines, app.unmodelledLines)
+        XCTAssertEqual(ComposeDocument.upsert(again, in: rewritten), rewritten)
+    }
+}

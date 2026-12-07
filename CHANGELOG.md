@@ -6,6 +6,24 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.16.1] - 2026-12-07
+
+### Fixed
+
+- Security: a mount source, target or volume name containing `,`, `=` or a control character (and
+  a tmpfs option containing `,` or a control character) is refused everywhere: in the container
+  create wizard, in compose files (a plain-words problem in the stack preview; the entry isn't
+  applied) and in the service form. Before, a compose entry such as
+  `data:/x,type=bind,source=/Users/me/.ssh` could add its own `--mount` options and mount another
+  folder without asking
+- Security: a stack's bind-mount sources are resolved once; the outside-folder check sees exactly
+  the paths that get mounted. Right before each service starts, Låda checks again that every source
+  is still the same real path and is inside the stack's folder or was allowed, and doesn't start
+  the service otherwise
+- Editing a service in the stack builder writes its short `ports:`/`volumes:` items at the same
+  indent as the long-syntax items it keeps, so a file that indents lists at the key's level stays
+  valid YAML
+
 ## [1.16.0] - 2026-12-07
 
 ### Added

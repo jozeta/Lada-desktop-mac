@@ -184,6 +184,9 @@ public enum ValidationUtils {
         if req.passRestartFlag, req.restartPolicy != .no, !runtimeSupportsRestartFlag {
             issues.append("Restart policy '\(req.restartPolicy.cliValue)' can't be passed as `--restart`: it is not supported by Apple's `container` runtime. Låda can restart the container itself instead.")
         }
+        for mount in req.mounts {
+            if let problem = mount.validationProblem { issues.append(problem) }
+        }
         if req.cpus < 1 || req.cpus > 128 {
             issues.append("CPU allocation must be between 1 and 128 cores.")
         }

@@ -1511,7 +1511,13 @@ public enum ComposeParser {
                     if trimmed.hasPrefix("-") {
                         keptItemIndent = nil
                         let spec = unquote(trimmed.dropFirst())
-                        if !isLongFormItem(trimmed), let mount = parseVolumeSpec(spec, projectName: projectName) {
+                        if !isLongFormItem(trimmed), let mount = parseVolumeSpec(spec, projectName: projectName),
+                           let problem = mount.validationProblem {
+                            // `,` or `=` would add `--mount` options (e.g. another `source=`): refused.
+                            warnings.append("Service '\(currentService?.serviceName ?? "")': \(problem)")
+                            keep(verbatim, under: "volumes")
+                            keptItemIndent = indent
+                        } else if !isLongFormItem(trimmed), let mount = parseVolumeSpec(spec, projectName: projectName) {
                             currentService?.volumes.append(mount)
                             if mount.kind == .volume && !declaredVolumes.contains(mount.source) {
                                 declaredVolumes.append(mount.source)
@@ -1757,6 +1763,11 @@ public enum ComposeParser {
             return ("default", "'\(stack.networkName)' isn't a valid network name, so the stack uses the 'default' network.")
         }
         return (stack.networkName, nil)
+    }
+
+    /// Mounts of the service that can't be passed to the runtime (see `MountAttachment.validationProblem`).
+    public static func mountProblems(in service: ComposeServiceSpec) -> [String] {
+        service.volumes.compactMap(\.validationProblem)
     }
 
     /// A list item in mapping form (`- target: 80`, `- {target: 80}`), not a short `a:b` string.

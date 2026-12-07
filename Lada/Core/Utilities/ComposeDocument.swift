@@ -46,9 +46,10 @@ public enum ComposeDocument {
         if !workdir.isEmpty { lines.append("    working_dir: \(quoted(workdir))") }
         if !svc.publishedPorts.isEmpty || !(kept["ports"] ?? []).isEmpty {
             lines.append("    ports:")
+            let item = listItemPrefix(kept["ports"])
             for p in svc.publishedPorts {
                 let host = p.hostAddress.isEmpty || p.hostAddress == "127.0.0.1" ? "\(p.hostPort)" : "\(p.hostAddress):\(p.hostPort)"
-                lines.append("      - \"\(host):\(p.containerPort)\(p.proto == "udp" ? "/udp" : "")\"")
+                lines.append("\(item)\"\(host):\(p.containerPort)\(p.proto == "udp" ? "/udp" : "")\"")
             }
             lines += kept["ports"] ?? []
         }
@@ -70,9 +71,10 @@ public enum ComposeDocument {
         }
         if !svc.volumes.isEmpty || !(kept["volumes"] ?? []).isEmpty {
             lines.append("    volumes:")
+            let item = listItemPrefix(kept["volumes"])
             for m in svc.volumes {
                 let source = m.kind == .volume ? (m.volumeName ?? m.source) : m.source
-                lines.append("      - \(source):\(m.destination)\(m.readOnly ? ":ro" : "")")
+                lines.append("\(item)\(source):\(m.destination)\(m.readOnly ? ":ro" : "")")
             }
             lines += kept["volumes"] ?? []
         }
@@ -118,6 +120,13 @@ public enum ComposeDocument {
         }
         lines += kept[""] ?? []
         return lines.joined(separator: "\n")
+    }
+
+    /// `- ` at the indent the file's kept items of this list use (YAML lets a list sit at its key's
+    /// indent), so short and kept items line up; `      - ` when nothing was kept.
+    static func listItemPrefix(_ keptLines: [String]?) -> String {
+        guard let first = keptLines?.first(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("-") }) else { return "      - " }
+        return String(repeating: " ", count: first.prefix { $0 == " " }.count) + "- "
     }
 
     /// A YAML flow sequence with every item double-quoted (`["a", "b c"]`), as `ShellWords.flowList` reads it.

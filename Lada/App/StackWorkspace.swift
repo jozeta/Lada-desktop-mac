@@ -158,7 +158,12 @@ public final class StackWorkspace: ObservableObject {
         if !stack.unsupportedKeys.isEmpty {
             consoleLines.append("    ! Not applied by Låda: \(stack.unsupportedKeys.joined(separator: ", "))")
         }
-        let outside = ComposeParser.pathsOutsideFolder(of: stack, composeDirectory: composeDirectory)
+        // Bind sources are resolved once: the outside-folder check sees exactly the paths that are
+        // mounted, and each is checked again right before its service runs.
+        var resolvedStack = stack
+        resolvedStack.services = stack.services.map { ComposeParser.resolvingBindSources(of: $0, composeDirectory: composeDirectory) }
+        let resolvedServices = Dictionary(resolvedStack.services.map { ($0.serviceName, $0) }, uniquingKeysWith: { first, _ in first })
+        let outside = ComposeParser.pathsOutsideFolder(of: resolvedStack, composeDirectory: composeDirectory)
         if !outside.isEmpty {
             if Set(outside).isSubset(of: Set(allowed)) {
                 consoleLines.append("    ! Reads files outside the stack's folder (allowed): \(outside.joined(separator: "; "))")
@@ -322,7 +327,7 @@ public final class StackWorkspace: ObservableObject {
             for note in resolved.notes {
                 consoleLines.append("    ! \(note)")
             }
-            var deployed = ComposeParser.resolvingBindSources(of: svc, composeDirectory: composeDirectory)
+            var deployed = resolvedServices[svc.serviceName] ?? svc
             deployed.environment = environments[svc.serviceName] ?? svc.environment
             let req = ComposeParser.buildContainerRequest(
                 for: deployed,
@@ -336,6 +341,11 @@ public final class StackWorkspace: ObservableObject {
                 consoleLines.append("    DNS aliases: \(resolved.aliases.joined(separator: ", "))")
             }
 
+            if let problem = ComposeParser.verifyBindMounts(of: deployed, composeDirectory: composeDirectory, allowed: allowed) {
+                failed.insert(svc.serviceName)
+                consoleLines.append("    ✗ Not starting '\(svc.serviceName)': \(problem.message)")
+                continue
+            }
             consoleLines.append("==> Starting service '\(svc.serviceName)' (\(svc.imageReference))…")
             do {
                 let id = try await appState.runtimeService.createOrRunContainer(request: req)
