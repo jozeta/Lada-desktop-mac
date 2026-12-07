@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct DashboardView: View {
     @ObservedObject var appState: AppState
+    @State private var confirmDeleteBuilder = false
 
     public init(appState: AppState) {
         self.appState = appState
@@ -72,15 +73,7 @@ public struct DashboardView: View {
                         tone: .accent
                     )
 
-                    metricTile(
-                        title: "BuildKit Builder",
-                        primaryValue: appState.builderStatus.isRunning ? "Active" : "Idle",
-                        secondaryValue: appState.builderStatus.isRunning
-                            ? "\(appState.builderStatus.cpus) CPUs • \(appState.builderStatus.memoryBytes / (1024 * 1024)) MiB"
-                            : "Starts on demand",
-                        icon: .builds,
-                        tone: appState.builderStatus.isRunning ? .positive : .neutral
-                    )
+                    builderTile
                 }
 
                 // Live Cluster Performance Graphs (CPU, RAM, Network, Block I/O)
@@ -259,6 +252,49 @@ public struct DashboardView: View {
                 .strokeBorder(NordicTheme.statusAmber.opacity(0.35), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    /// The BuildKit card, with Start / Stop / Delete. Start uses the CPUs and memory the builder
+    /// reports (what `config.toml` `[build]` set last time it ran).
+    private var builderTile: some View {
+        let status = appState.builderStatus
+        return VStack(alignment: .leading, spacing: 8) {
+            metricTile(
+                title: "BuildKit Builder",
+                primaryValue: status.isRunning ? "Active" : "Idle",
+                secondaryValue: status.isRunning
+                    ? "\(status.cpus) CPUs • \(status.memoryBytes / (1024 * 1024)) MiB"
+                    : "Starts on demand",
+                icon: .builds,
+                tone: status.isRunning ? .positive : .neutral
+            )
+            HStack(spacing: 8) {
+                if status.isRunning {
+                    Button { Task { await appState.stopBuilderFromCard() } } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                    .accessibilityIdentifier(AccessibilityID.builderStopButton)
+                } else {
+                    Button { Task { await appState.startBuilderFromCard() } } label: {
+                        Label("Start", systemImage: "play.fill")
+                    }
+                    .accessibilityIdentifier(AccessibilityID.builderStartButton)
+                }
+                Button(role: .destructive) { confirmDeleteBuilder = true } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+                .accessibilityIdentifier(AccessibilityID.builderDeleteButton)
+                Spacer()
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 4)
+        }
+        .confirmationDialog("Delete the BuildKit builder?", isPresented: $confirmDeleteBuilder, titleVisibility: .visible) {
+            Button("Delete Builder", role: .destructive) { Task { await appState.deleteBuilderFromCard() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The builder container is removed, including its build cache. The next build starts a fresh one.")
+        }
     }
 
     private func metricTile(

@@ -126,6 +126,41 @@ public struct ContainersView: View {
         }
     }
 
+    /// The right-click menu: acts on the clicked row, or on the whole selection when it is part of it.
+    @ViewBuilder
+    private func rowContextMenu(for ids: Set<String>) -> some View {
+        let targets = BulkSelection.containerIDs(in: ids, rows: listRows)
+            .compactMap { id in appState.containers.first { $0.id == id } }
+        let running = targets.filter { $0.state == .running }.map(\.id)
+        let stopped = targets.filter { $0.state != .running }.map(\.id)
+        if !targets.isEmpty {
+            Button("Start") { Task { await appState.startContainers(ids: stopped) } }
+                .disabled(stopped.isEmpty)
+                .accessibilityIdentifier(AccessibilityID.containerMenuStart)
+            Button("Stop") { Task { await appState.stopContainers(ids: running) } }
+                .disabled(running.isEmpty)
+                .accessibilityIdentifier(AccessibilityID.containerMenuStop)
+            Menu("Kill") {
+                KillSignalMenuItems { signal in
+                    Task { await appState.killContainers(ids: running, signal: signal.rawValue) }
+                }
+            }
+            .disabled(running.isEmpty)
+            .accessibilityIdentifier(AccessibilityID.containerMenuKill)
+            if let only = targets.first, targets.count == 1 {
+                Divider()
+                Button("Save as Image…") { appState.saveAsImageContainerID = only.id }
+                    .disabled(!appState.capabilities.containerCommit.isEnabledByDefault)
+                    .accessibilityIdentifier(AccessibilityID.containerMenuSaveAsImage)
+                Button("Inspect…") { appState.inspectTarget = InspectTarget(kind: .container, resourceID: only.id) }
+                    .accessibilityIdentifier(AccessibilityID.containerMenuInspect)
+                Divider()
+                Button("Delete…", role: .destructive) { containerPendingDeletion = only }
+                    .accessibilityIdentifier(AccessibilityID.containerMenuDelete)
+            }
+        }
+    }
+
     /// A borderless icon button; disabled ones stay in place, faded, so the columns never shift.
     private func actionButton(_ symbol: String, tint: Color, enabled: Bool = true, help: String,
                               action: @escaping () -> Void) -> some View {
@@ -190,6 +225,19 @@ public struct ContainersView: View {
         .disabled(running.isEmpty)
         .help("Stop the selected running containers")
         .accessibilityIdentifier(AccessibilityID.containerBulkStop)
+
+        Menu {
+            KillSignalMenuItems { signal in
+                Task { await appState.killContainers(ids: running, signal: signal.rawValue) }
+            }
+        } label: {
+            Label("Kill\(running.isEmpty ? "" : " \(running.count)")", systemImage: "bolt.fill")
+        }
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(running.isEmpty)
+        .help("Send a signal to the selected running containers")
+        .accessibilityIdentifier(AccessibilityID.containerBulkKill)
 
         Button(role: .destructive) {
             confirmBulkDelete = true
@@ -455,6 +503,9 @@ public struct ContainersView: View {
                                 TableRow(row)
                             }
                         }
+                    }
+                    .contextMenu(forSelectionType: String.self) { ids in
+                        rowContextMenu(for: ids)
                     }
                     // No striped filler rows below the last container: a calmer, flat list.
                     .nordicTransparentTable()

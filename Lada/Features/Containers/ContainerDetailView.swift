@@ -125,6 +125,28 @@ public struct ContainerDetailView: View {
                 }
                 .controlSize(.small)
 
+                Menu {
+                    Menu("Kill") {
+                        KillSignalMenuItems { signal in
+                            Task { await appState.killContainers(ids: [container.id], signal: signal.rawValue) }
+                        }
+                    }
+                    .disabled(container.state != .running)
+                    .accessibilityIdentifier(AccessibilityID.containerKillMenu)
+                    Button("Save as Image…") { appState.saveAsImageContainerID = container.id }
+                        .disabled(!appState.capabilities.containerCommit.isEnabledByDefault)
+                        .accessibilityIdentifier(AccessibilityID.saveAsImageButton)
+                    Button("Inspect…") { appState.inspectTarget = InspectTarget(kind: .container, resourceID: container.id) }
+                        .accessibilityIdentifier(AccessibilityID.inspectButton)
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .controlSize(.small)
+                .help("Kill, save as an image, or inspect '\(container.id)'")
+                .accessibilityIdentifier(AccessibilityID.containerMoreMenu)
+
                 Button(role: .destructive) {
                     confirmDelete = true
                 } label: {

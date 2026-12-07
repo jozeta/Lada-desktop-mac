@@ -27,6 +27,7 @@ public struct RuntimeCapabilities: Sendable, Codable, Equatable {
     public let containerLifecycle: FeatureSupportState
     public let containerStats: FeatureSupportState
     public let containerExportAndCopy: FeatureSupportState
+    public let containerCommit: FeatureSupportState
     public let containerRestartPolicies: FeatureSupportState
     public let containerPathMasking: FeatureSupportState
     public let nestedVirtualization: FeatureSupportState
@@ -54,6 +55,7 @@ public struct RuntimeCapabilities: Sendable, Codable, Equatable {
             self.containerLifecycle = .unsupported(reason: reason)
             self.containerStats = .unsupported(reason: reason)
             self.containerExportAndCopy = .unsupported(reason: reason)
+            self.containerCommit = .unsupported(reason: reason)
             self.containerRestartPolicies = .unsupported(reason: reason)
             self.containerPathMasking = .unsupported(reason: reason)
             self.nestedVirtualization = .unsupported(reason: reason)
@@ -76,6 +78,9 @@ public struct RuntimeCapabilities: Sendable, Codable, Equatable {
             ? .supported
             : .unsupported(reason: "Requires container runtime 0.4.0 or newer.")
         self.containerExportAndCopy = .supported
+        self.containerCommit = version >= SemanticVersion(major: 1, minor: 6, patch: 0)
+            ? .supported
+            : .unsupported(reason: "Saving a container as an image (`container commit`) requires runtime 1.6.0 or newer.")
         self.containerRestartPolicies = .unsupported(
             reason: "Apple's `container` runtime does not implement automatic `--restart` policies; containers are started and stopped explicitly or via launchd."
         )

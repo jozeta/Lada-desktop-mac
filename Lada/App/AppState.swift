@@ -35,6 +35,9 @@ public final class AppState: ObservableObject {
     @Published public private(set) var isUserRefreshing = false
     @Published public var showSetupWizard: Bool = false
     @Published public var showCreateContainerSheet: Bool = false
+    /// The Inspect sheet (container, network, volume or image JSON) and the Save as Image sheet.
+    @Published public var inspectTarget: InspectTarget?
+    @Published public var saveAsImageContainerID: String?
     @Published public var createContainerInitialRequest: ContainerCreateRequest?
     @Published public var editorDraftDockerfileText: String?
     @Published public var editorDraftSourceURL: URL?
@@ -114,6 +117,8 @@ public final class AppState: ObservableObject {
     @Published public var registries: [RegistryModel] = []
     @Published public var activityEvents: [ActivityEvent] = []
 
+    /// Registry passwords saved at login, for "Log In Again".
+    private let credentialStore: CredentialStore
     private var pollingTask: Task<Void, Never>?
     private var preferencesObserver: AnyCancellable?
     private var appActivityObserversInstalled: Bool = false
@@ -124,8 +129,10 @@ public final class AppState: ObservableObject {
     public init(
         preferences: AppPreferences? = nil,
         injectedService: ContainerRuntimeService? = nil,
-        healthService: RuntimeHealthService = RuntimeHealthService()
+        healthService: RuntimeHealthService = RuntimeHealthService(),
+        credentialStore: CredentialStore = KeychainCredentialStore()
     ) {
+        self.credentialStore = credentialStore
         let resolvedPreferences = preferences ?? AppPreferences()
         self.preferences = resolvedPreferences
         self.currentInjectedService = injectedService
@@ -538,10 +545,14 @@ public final class AppState: ObservableObject {
     static func telemetryRates(current s: ContainerStatsModel, previous p: ContainerStatsModel, interval: TimeInterval, cpus: Int) -> TelemetryRates {
         let availableUsec = interval * 1_000_000 * Double(max(1, cpus))
         let usedUsec = Double(s.cpuUsageUsec - p.cpuUsageUsec)
-        let cpu = usedUsec / availableUsec * 100
+        // A runtime that reports its own CPU share (1.7.1+) is believed over our usec arithmetic.
+        let cpu = s.cpuUtilization ?? (usedUsec / availableUsec * 100)
+        let cpuPercent = min(100, max(0, cpu))
         return TelemetryRates(
-            cpuPercent: min(100, max(0, cpu)),
-            cpuCoresUsed: max(0, usedUsec / (interval * 1_000_000)),
+            cpuPercent: cpuPercent,
+            cpuCoresUsed: s.cpuUtilization != nil
+                ? cpuPercent / 100 * Double(max(1, cpus))
+                : max(0, usedUsec / (interval * 1_000_000)),
             rxBps: Double(s.networkRxBytes - p.networkRxBytes) / interval,
             txBps: Double(s.networkTxBytes - p.networkTxBytes) / interval,
             readBps: Double(s.blockReadBytes - p.blockReadBytes) / interval,
@@ -1000,6 +1011,7 @@ public final class AppState: ObservableObject {
 
     public func buildAndDeployContainer(
         request: ContainerCreateRequest,
+        buildOptions: BuildAdvancedOptions = BuildAdvancedOptions(),
         onProgressLine: @escaping @Sendable (String) -> Void,
         onComplete: (@Sendable () -> Void)? = nil
     ) async {
@@ -1060,7 +1072,7 @@ public final class AppState: ObservableObject {
             }()
             effectiveRequest.imageReference = targetTag
 
-            let buildReq = ImageBuildRequest(
+            var buildReq = ImageBuildRequest(
                 contextDirectory: contextDir,
                 containerfilePath: containerfilePath,
                 tags: [targetTag],
@@ -1068,6 +1080,7 @@ public final class AppState: ObservableObject {
                 cpus: max(1, request.cpus),
                 memoryMB: max(512, request.memoryMB)
             )
+            buildOptions.apply(to: &buildReq)
 
             onProgressLine("==> Building OCI image '\(targetTag)' from \(URL(fileURLWithPath: containerfilePath).lastPathComponent)…")
 
@@ -1206,6 +1219,75 @@ public final class AppState: ObservableObject {
                             command: { "container stop \($0)" }) { id in
             try await self.runtimeService.stopContainer(id: id, timeoutSeconds: 5)
         }
+    }
+
+    /// Sends a signal to each container (`container kill --signal`), one Activity entry for the batch.
+    public func killContainers(ids: [String], signal: String) async {
+        await bulkOperation(category: "Containers", verb: "Sent \(signal) to", title: "Send \(signal) to", noun: "container", items: ids,
+                            command: { "container kill --signal \(signal) \($0)" }) { id in
+            try await self.runtimeService.killContainer(id: id, signal: signal)
+        }
+    }
+
+    /// Saves a container's filesystem as an image, then refreshes the image list.
+    public func commitContainer(id: String, reference: String) async {
+        let target = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        await performOperation(category: "Containers", title: "Save \(id) as Image \(target)",
+                               redactedCommand: "container commit \(id) \(target)") {
+            try await self.runtimeService.commitContainer(id: id, reference: target)
+            return "Saved '\(id)' as image '\(target)'."
+        }
+    }
+
+    // MARK: - BuildKit builder
+
+    public func startBuilderFromCard() async {
+        // Pass CPUs and memory only when the runtime reported them for an existing builder;
+        // otherwise the runtime applies its own configuration (config.toml [build]).
+        let reported = builderStatus.resourcesReported
+        let cpus: Int? = reported ? builderStatus.cpus : nil
+        let memoryMB: Int? = reported ? Int(builderStatus.memoryBytes / (1024 * 1024)) : nil
+        await performOperation(category: "Builds", title: "Start Builder",
+                               redactedCommand: (["container"] + BuilderStart.cliArguments(cpus: cpus, memoryMB: memoryMB)).joined(separator: " ")) {
+            try await self.runtimeService.startBuilder(cpus: cpus, memoryMB: memoryMB)
+            return "Builder started."
+        }
+    }
+
+    public func stopBuilderFromCard() async {
+        await performOperation(category: "Builds", title: "Stop Builder", redactedCommand: "container builder stop") {
+            try await self.runtimeService.stopBuilder()
+            return "Builder stopped."
+        }
+    }
+
+    public func deleteBuilderFromCard() async {
+        await performOperation(category: "Builds", title: "Delete Builder", redactedCommand: "container builder delete --force") {
+            try await self.runtimeService.deleteBuilder(force: true)
+            return "Builder deleted."
+        }
+    }
+
+    // MARK: - Registries
+
+    public enum LogInAgainResult: Equatable, Sendable { case loggedIn, needsPassword }
+
+    /// Logs in again with the password saved in the Keychain at the last login. With none saved,
+    /// returns `.needsPassword` so the caller can open the login sheet prefilled.
+    public func logInAgain(to registry: RegistryModel) async -> LogInAgainResult {
+        guard !registry.username.isEmpty,
+              let saved = try? credentialStore.loadPassword(for: registry.hostname, account: registry.username),
+              !saved.isEmpty else { return .needsPassword }
+        let scheme = registry.scheme.isEmpty ? "https" : registry.scheme
+        await performOperation(
+            category: "Registries",
+            title: "Login Registry \(registry.hostname)",
+            redactedCommand: "container registry login --username \(registry.username) --password-stdin --scheme \(scheme) \(registry.hostname)"
+        ) {
+            let note = try await self.runtimeService.loginRegistry(server: registry.hostname, username: registry.username, password: saved, scheme: scheme)
+            return "Authenticated with '\(registry.hostname)' as '\(registry.username)'." + (note.map { " \($0)" } ?? "")
+        }
+        return .loggedIn
     }
 
     /// Deletes containers; running ones are force-deleted (the confirmation says so).

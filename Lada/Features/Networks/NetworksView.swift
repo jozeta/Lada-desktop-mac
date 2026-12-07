@@ -228,8 +228,15 @@ public struct NetworksView: View {
             NordicDetailHeader(
                 title: network.name,
                 subtitle: network.plugin,
-                badge: NordicStatusBadge(label: network.mode.uppercased(), tone: .positive)
+                badge: NordicStatusBadge(label: network.isInternal ? "INTERNAL" : network.mode.uppercased(), tone: .positive)
             ) {
+                Button {
+                    appState.inspectTarget = InspectTarget(kind: .network, resourceID: network.name)
+                } label: {
+                    Label("Inspect", systemImage: "curlybraces")
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier(AccessibilityID.inspectButton)
                 if !network.isBuiltin {
                     Button(role: .destructive) {
                         networkPendingDeletion = network
@@ -242,6 +249,13 @@ public struct NetworksView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if network.isInternal {
+                        Label(NetworkModel.internalOutboundNote, systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(NordicTheme.statusAmber)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(AccessibilityID.networkInternalNote)
+                    }
                     VStack(alignment: .leading, spacing: 8) {
                         NordicSectionHeader("Subnet & Routing", info: "The network's address range and gateway. Containers on it get an address from this subnet and can reach each other.")
                         LabeledContent("Mode", value: network.mode.uppercased())
@@ -348,6 +362,11 @@ public struct NetworksView: View {
                         Text("Internal only").font(.system(size: 12.5, weight: .semibold))
                         Text("Containers can talk to each other but not to the internet or your Mac's network (--internal).")
                             .font(.system(size: 11)).foregroundStyle(NordicTheme.secondaryText)
+                        if createInternal {
+                            Text(NetworkModel.internalOutboundNote)
+                                .font(.system(size: 11)).foregroundStyle(NordicTheme.statusAmber)
+                                .accessibilityIdentifier(AccessibilityID.networkInternalNote)
+                        }
                     }
                 }
                 .toggleStyle(.switch)

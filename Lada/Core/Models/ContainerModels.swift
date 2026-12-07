@@ -413,6 +413,9 @@ public struct ContainerStatsModel: Identifiable, Codable, Sendable, Equatable {
     public let blockReadBytes: UInt64
     public let blockWriteBytes: UInt64
     public let numProcesses: Int
+    /// CPU share in percent as the runtime reports it (`container` 1.7.1 and newer). Absent on
+    /// older runtimes, where the share is computed from `cpuUsageUsec` deltas.
+    public let cpuUtilization: Double?
 
     public init(
         id: String,
@@ -423,9 +426,11 @@ public struct ContainerStatsModel: Identifiable, Codable, Sendable, Equatable {
         networkTxBytes: UInt64 = 0,
         blockReadBytes: UInt64 = 0,
         blockWriteBytes: UInt64 = 0,
-        numProcesses: Int = 0
+        numProcesses: Int = 0,
+        cpuUtilization: Double? = nil
     ) {
         self.id = id
+        self.cpuUtilization = cpuUtilization
         self.cpuUsageUsec = cpuUsageUsec
         self.memoryUsageBytes = memoryUsageBytes
         self.memoryLimitBytes = memoryLimitBytes
@@ -434,6 +439,26 @@ public struct ContainerStatsModel: Identifiable, Codable, Sendable, Equatable {
         self.blockReadBytes = blockReadBytes
         self.blockWriteBytes = blockWriteBytes
         self.numProcesses = numProcesses
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, cpuUsageUsec, memoryUsageBytes, memoryLimitBytes, networkRxBytes, networkTxBytes
+        case blockReadBytes, blockWriteBytes, numProcesses, cpuUtilization
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        cpuUsageUsec = try c.decode(UInt64.self, forKey: .cpuUsageUsec)
+        memoryUsageBytes = try c.decode(UInt64.self, forKey: .memoryUsageBytes)
+        memoryLimitBytes = try c.decode(UInt64.self, forKey: .memoryLimitBytes)
+        networkRxBytes = try c.decode(UInt64.self, forKey: .networkRxBytes)
+        networkTxBytes = try c.decode(UInt64.self, forKey: .networkTxBytes)
+        blockReadBytes = try c.decode(UInt64.self, forKey: .blockReadBytes)
+        blockWriteBytes = try c.decode(UInt64.self, forKey: .blockWriteBytes)
+        numProcesses = try c.decode(Int.self, forKey: .numProcesses)
+        // Newer runtimes only; a value in an unexpected shape falls back to the usec computation.
+        cpuUtilization = (try? c.decodeIfPresent(Double.self, forKey: .cpuUtilization)) ?? nil
     }
 
     public var memoryPercentage: Double {

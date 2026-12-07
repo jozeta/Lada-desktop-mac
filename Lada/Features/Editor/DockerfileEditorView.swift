@@ -321,6 +321,7 @@ public struct DockerfileEditorView: View {
     @State private var customMemoryMB: Int = 1024
     @State private var replaceExistingIfConflict: Bool = false
     @State private var hasInitializedOverrides: Bool = false
+    @State private var buildOptions = BuildAdvancedOptions()
 
     public init(appState: AppState) {
         self.appState = appState
@@ -717,6 +718,10 @@ public struct DockerfileEditorView: View {
                     }
                 }
 
+                NordicCard {
+                    BuildAdvancedOptionsView(options: $buildOptions, stages: parsed.stages)
+                }
+
                 // Editable Port Mappings
                 NordicCard {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1063,6 +1068,7 @@ public struct DockerfileEditorView: View {
 
         var createReq = buildConfiguredCreateRequest()
         let shouldReplaceExisting = replaceExistingIfConflict
+        let options = buildOptions
 
         Task {
             if shouldReplaceExisting && appState.hasContainerNameConflict(createReq.name) {
@@ -1090,6 +1096,7 @@ public struct DockerfileEditorView: View {
 
             await appState.buildAndDeployContainer(
                 request: createReq,
+                buildOptions: options,
                 onProgressLine: { line in
                     Task { @MainActor in
                         self.buildConsoleLines.append(line)

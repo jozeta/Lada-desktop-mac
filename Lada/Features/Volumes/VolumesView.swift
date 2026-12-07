@@ -267,6 +267,13 @@ public struct VolumesView: View {
                 subtitle: volume.sourcePath,
                 badge: NordicStatusBadge(label: volume.format.uppercased(), tone: .accent, showDot: false)
             ) {
+                Button {
+                    appState.inspectTarget = InspectTarget(kind: .volume, resourceID: volume.name)
+                } label: {
+                    Label("Inspect", systemImage: "curlybraces")
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier(AccessibilityID.inspectButton)
                 Button(role: .destructive) {
                     volumePendingDeletion = volume
                 } label: {

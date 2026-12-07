@@ -569,6 +569,45 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
         try await stopContainer(id: id, timeoutSeconds: 0)
     }
 
+    public func commitContainer(id: String, reference: String) async throws {
+        try record("commitContainer:\(id):\(reference)")
+        try lock.withLock {
+            guard let container = simulatedContainers.first(where: { $0.id == id }) else {
+                throw LadaError(category: .containerLifecycleFailure, explanation: "Container '\(id)' not found.", suggestedRemediation: "Refresh container list.", isRetryable: false)
+            }
+            let base = simulatedImages.first { $0.fullReference == container.imageReference }
+            simulatedImages.insert(ImageModel(
+                fullReference: reference,
+                digest: "sha256:" + String(repeating: "c", count: 64),
+                mediaType: base?.mediaType ?? "application/vnd.oci.image.index.v1+json",
+                creationDate: Date(),
+                variants: base?.variants ?? [],
+                annotations: base?.annotations ?? [:]
+            ), at: 0)
+        }
+    }
+
+    public func inspectRaw(kind: InspectKind, id: String) async throws -> String {
+        try record("inspectRaw:\(kind.title.lowercased()):\(id)")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        func encode<T: Encodable>(_ value: T?, missing: String) throws -> String {
+            guard let value, let data = try? encoder.encode(value), let text = String(data: data, encoding: .utf8) else {
+                throw LadaError(category: .invalidConfiguration, explanation: missing, suggestedRemediation: "Refresh the list.", isRetryable: false)
+            }
+            return text
+        }
+        return try lock.withLock {
+            switch kind {
+            case .container: return try encode(simulatedContainers.first { $0.id == id }, missing: "Container '\(id)' not found.")
+            case .network: return try encode(simulatedNetworks.first { $0.id == id }, missing: "Network '\(id)' not found.")
+            case .volume: return try encode(simulatedVolumes.first { $0.id == id }, missing: "Volume '\(id)' not found.")
+            case .image: return try encode(simulatedImages.first { $0.fullReference == id }, missing: "Image '\(id)' not found.")
+            }
+        }
+    }
+
     public func deleteContainer(id: String, force: Bool) async throws {
         try record("deleteContainer:\(id):force=\(force)")
         try lock.withLock {
@@ -827,9 +866,11 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
         return lock.withLock { simulatedBuilderStatus }
     }
 
-    public func startBuilder(cpus: Int, memoryMB: Int) async throws {
-        try record("startBuilder:\(cpus)cpus:\(memoryMB)MB")
+    public func startBuilder(cpus: Int?, memoryMB: Int?) async throws {
+        try record(cpus == nil && memoryMB == nil ? "startBuilder:default" : "startBuilder:\(cpus ?? 0)cpus:\(memoryMB ?? 0)MB")
         lock.withLock {
+            let cpus = cpus ?? simulatedBuilderStatus.cpus
+            let memoryMB = memoryMB ?? Int(simulatedBuilderStatus.memoryBytes / (1024 * 1024))
             simulatedBuilderStatus = BuilderStatusModel(
                 isRunning: true,
                 id: "buildkit",
@@ -837,7 +878,8 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
                 state: "running",
                 ipAddress: "192.168.64.5",
                 cpus: cpus,
-                memoryBytes: UInt64(memoryMB) * 1024 * 1024
+                memoryBytes: UInt64(memoryMB) * 1024 * 1024,
+                resourcesReported: true
             )
         }
     }

@@ -26,6 +26,10 @@ public protocol ContainerRuntimeService: Sendable {
     func killContainer(id: String, signal: String) async throws
     func deleteContainer(id: String, force: Bool) async throws
     func cleanContainer(id: String) async throws
+    /// `container commit <id> <reference>`: saves a container's filesystem as a new image (runtime 1.6.0+).
+    func commitContainer(id: String, reference: String) async throws
+    /// The runtime's own `inspect` JSON for a resource, pretty-printed.
+    func inspectRaw(kind: InspectKind, id: String) async throws -> String
     func pruneContainers() async throws -> String
     func exportContainer(id: String, outputPath: String) async throws
     func fetchContainerLogs(id: String, bootLogs: Bool, tailLines: Int?) async throws -> String
@@ -49,7 +53,8 @@ public protocol ContainerRuntimeService: Sendable {
 
     // Builds & Builder
     func getBuilderStatus() async throws -> BuilderStatusModel
-    func startBuilder(cpus: Int, memoryMB: Int) async throws
+    /// Starts the builder; nil resources leave CPUs and memory to the runtime's own configuration.
+    func startBuilder(cpus: Int?, memoryMB: Int?) async throws
     func stopBuilder() async throws
     func deleteBuilder(force: Bool) async throws
     func buildImage(request: ImageBuildRequest, onProgressLine: @escaping @Sendable (String) -> Void) async throws -> CommandExecutionResult

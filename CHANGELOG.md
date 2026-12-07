@@ -6,6 +6,29 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-07
+
+- Containers: a Kill submenu (TERM is the default; INT, HUP, USR1, USR2, QUIT; KILL as a separate
+  destructive item) in the right-click menu, the inspector's More menu and the bulk bar. The
+  inspector header gains a More menu, and the container table gets a right-click menu
+- Containers: "Save as Image…" (`container commit`, runtime 1.6.0 or newer) with the image name
+  checked before it runs, then the image list refreshes
+- Inspect: a sheet with the runtime's own JSON (monospaced, with Copy) for containers, networks,
+  volumes and images
+- Overview: Start, Stop and Delete on the BuildKit builder card. Start passes CPUs and memory only
+  when the runtime reported them for an existing builder; otherwise `config.toml` `[build]` applies
+- Runtime 1.7.1: the CPU share from `container stats` (`cpuUtilization`) is used when the runtime
+  reports it; older runtimes keep the computation from CPU time deltas. README compatibility table
+  lists the 1.7.1 release-note changes
+- Networks: an internal network (`--internal`) now says that outbound TCP still works on container
+  1.7.1 and older (apple/container #2062), in the create sheet and on the network's detail
+- Dockerfile editor: an "Advanced build options" section with build arguments, target stage
+  (named stages from the Dockerfile), no cache, pull, labels, secrets (file or environment
+  variable), SSH forwarding and output
+- Registries: "Log In Again" uses the password saved in the Keychain, and opens the login sheet
+  with the server and user filled in when none is saved
+- Housekeeping: `.gitignore` brought up to the standard baseline
+
 ## [1.9.0] - 2026-12-07
 
 - Charts: a new look everywhere (Overview, container and machine Performance). A thin straight

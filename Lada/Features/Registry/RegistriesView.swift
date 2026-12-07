@@ -108,6 +108,22 @@ public struct RegistriesView: View {
             .width(min: 120, ideal: 150)
 
             TableColumn("Actions") { reg in
+                HStack(spacing: 6) {
+                Button("Log In Again") {
+                    Task {
+                        if await appState.logInAgain(to: reg) == .needsPassword {
+                            // Nothing saved in the Keychain: ask, with the server and user filled in.
+                            serverInput = reg.hostname
+                            usernameInput = reg.username
+                            passwordInput = ""
+                            schemeInput = reg.scheme.isEmpty ? "https" : reg.scheme
+                            showLoginSheet = true
+                        }
+                    }
+                }
+                .controlSize(.small)
+                .help("Log in with the password saved in your Keychain, or ask for it if none is saved")
+                .accessibilityIdentifier(AccessibilityID.registryLogInAgain)
                 Button("Log Out", role: .destructive) {
                     Task {
                         await appState.performOperation(
@@ -121,8 +137,9 @@ public struct RegistriesView: View {
                     }
                 }
                 .controlSize(.small)
+                }
             }
-            .width(min: 80, ideal: 100)
+            .width(min: 170, ideal: 190)
         }
         .nordicTransparentTable()
         .accessibilityIdentifier(AccessibilityID.registryTable)

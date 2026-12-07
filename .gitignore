@@ -51,3 +51,32 @@ xcuserdata/
 *.key
 *.p12
 *.pfx
+
+# Feature research (local only)
+PRODUCT_RESEARCH_AND_FEATURE_ROADMAP.md
+research_notes/
+reports/
+
+# --- Baseline additions (Windows, editors, tools, logs, Xcode) ---
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.lnk
+*.stackdump
+~$*
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.claude/worktrees/
+.worktrees/
+.superpowers/
+.playwright-mcp/
+*.log
+logs/
+*.xcuserstate
+Local.xcconfig

@@ -67,6 +67,15 @@ public struct MainWindowView: View {
         .sheet(isPresented: $appState.showSetupWizard) {
             SetupWizardView(appState: appState)
         }
+        .sheet(item: $appState.inspectTarget) { target in
+            InspectSheet(appState: appState, target: target) { appState.inspectTarget = nil }
+        }
+        .sheet(item: Binding(
+            get: { appState.saveAsImageContainerID.map(SaveAsImageTarget.init) },
+            set: { appState.saveAsImageContainerID = $0?.id }
+        )) { target in
+            SaveAsImageSheet(appState: appState, containerID: target.id) { appState.saveAsImageContainerID = nil }
+        }
         .sheet(isPresented: $appState.showCreateContainerSheet) {
             CreateContainerWizardView(
                 appState: appState,
@@ -521,3 +530,6 @@ private struct SidebarNavRow: View {
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
     }
 }
+
+/// Identifies the container the Save as Image sheet is for.
+private struct SaveAsImageTarget: Identifiable { let id: String }

@@ -236,6 +236,20 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
         _ = try await runCLI(["kill", "--signal", signal, id], timeoutSeconds: 15)
     }
 
+    public func commitContainer(id: String, reference: String) async throws {
+        if let problem = ValidationUtils.validateImageReference(reference) {
+            throw LadaError(category: .invalidConfiguration, explanation: problem,
+                            suggestedRemediation: "Change the image name and try again.", isRetryable: false)
+        }
+        let target = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await runCLI(ContainerCommit.cliArguments(id: id, reference: target), timeoutSeconds: 180)
+    }
+
+    public func inspectRaw(kind: InspectKind, id: String) async throws -> String {
+        let res = try await runCLI(kind.cliArguments(id: id), timeoutSeconds: 15)
+        return ContainerOutputParser.prettyPrintedJSON(res.stdout)
+    }
+
     public func deleteContainer(id: String, force: Bool = false) async throws {
         var args = ["delete"]
         if force { args.append("--force") }
@@ -424,8 +438,8 @@ public final class ContainerCLIClient: ContainerRuntimeService, @unchecked Senda
         return BuilderStatusModel(isRunning: false)
     }
 
-    public func startBuilder(cpus: Int = 2, memoryMB: Int = 2048) async throws {
-        _ = try await runCLI(["builder", "start", "--cpus", "\(cpus)", "--memory", "\(memoryMB)M"], timeoutSeconds: 120)
+    public func startBuilder(cpus: Int? = nil, memoryMB: Int? = nil) async throws {
+        _ = try await runCLI(BuilderStart.cliArguments(cpus: cpus, memoryMB: memoryMB), timeoutSeconds: 120)
     }
 
     public func stopBuilder() async throws {

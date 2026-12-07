@@ -378,6 +378,9 @@ public struct BuilderStatusModel: Codable, Sendable, Equatable {
     public let ipAddress: String?
     public let cpus: Int
     public let memoryBytes: UInt64
+    /// Whether `cpus` and `memoryBytes` came from the runtime (a builder container exists) or are
+    /// only this model's placeholders.
+    public let resourcesReported: Bool
 
     public init(
         isRunning: Bool,
@@ -386,8 +389,10 @@ public struct BuilderStatusModel: Codable, Sendable, Equatable {
         state: String = "stopped",
         ipAddress: String? = nil,
         cpus: Int = 2,
-        memoryBytes: UInt64 = 2_147_483_648
+        memoryBytes: UInt64 = 2_147_483_648,
+        resourcesReported: Bool = false
     ) {
+        self.resourcesReported = resourcesReported
         self.isRunning = isRunning
         self.id = id
         self.imageReference = imageReference

@@ -8,15 +8,21 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.9.0** · [Changelog](CHANGELOG.md)
+**Version: 1.10.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.9.0
+## What's new in 1.10.0
 
-- **Charts:** a new look across the app: a thin line over a soft fade, faint grid lines with values on the left, a time axis below and a dot on the latest value. Lines connect the measured samples directly.
-- **Disk rings and bars** match the new style: a thinner ring on a faint track and slim capsule bars.
-- **1.8.4 fixes:** Compose `command:` lists, bulk/stack start errors and `depends_on` order, "In Use" for images, and more (see [CHANGELOG.md](CHANGELOG.md)).
+- **Kill and signals:** a Kill submenu (TERM by default, plus INT, HUP, USR1, USR2, QUIT, and KILL as its own destructive item) in the container right-click menu, the inspector's More menu and the bulk bar.
+- **Save as Image…:** turns a container's filesystem into an image (`container commit`, runtime 1.6.0 or newer).
+- **Inspect:** the runtime's own JSON for containers, networks, volumes and images, with Copy.
+- **Builder card:** Start, Stop and Delete on the Overview's BuildKit card.
+- **Advanced build options** in the Dockerfile editor: build arguments, target stage, no cache, pull, labels, secrets, SSH and output.
+- **Log In Again** on Registries uses the password saved in your Keychain.
+- **Runtime 1.7.1:** uses the CPU share the runtime reports in `container stats` when it has one; internal networks note that outbound TCP still works on 1.7.1 and older.
+
+Older versions: see [CHANGELOG.md](CHANGELOG.md).
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).
 
@@ -122,13 +128,13 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 |---|---|---|
 | **Host Baseline** | Apple silicon (`arm64`) + macOS 26+ | **Supported** — Verified by `RuntimeDiscoveryService` & `RuntimeHealthService` |
 | **System Lifecycle** | `container system start \| stop \| status \| version \| df \| logs \| property \| dns \| kernel` | **Supported** — Dashboard, Setup Wizard, Menu Bar Popover, and Settings → System & Runtime |
-| **Container Lifecycle** | `container run \| create \| start \| stop \| kill \| delete \| clean \| prune \| ls \| inspect \| logs \| stats \| exec \| export` (Låda's Restart is `stop` + `start`; upstream has no `restart`) | **Supported** — Container table with stack groups, creation wizard, 8-tab inspector, live command preview |
+| **Container Lifecycle** | `container run \| create \| start \| stop \| kill \| delete \| clean \| prune \| ls \| inspect \| logs \| stats \| exec \| export` (Låda's Restart is `stop` + `start`; upstream has no `restart`) | **Supported** — Container table with stack groups, creation wizard, 8-tab inspector, live command preview, Kill submenu with signal choice, Inspect JSON sheet |
 | **In-Container File Browser** | `container copy` for transfers; `container exec` (no shell) for `ls`, `mkdir`, `rm`, `stat` | **Supported** — Directory browser, editor for text files up to 1 MiB (keeps mode and owner on save), byte-exact upload and download |
 | **Multi-Container Stacks** | `docker-compose.yml` / `compose.yaml` orchestration | **Supported** — Topological service ordering, named volumes, service names as DNS aliases on the `default` network (needs a default DNS domain for single-label names) |
 | **DNS Aliases** | `--network <name>,alias=<name>` (1.6.0+) | **Supported** — Create Container wizard (validated against upstream rules), Networking tab, Compose `aliases:` |
 | **Interactive Terminal** | `container exec -i -t <id> <shell>` | **Supported** — Native POSIX pseudo-terminal (`openpty`) with an xterm-compatible screen model, and a macOS `Terminal.app` launcher |
 | **OCI Images & Docker Hub** | `container image list \| inspect \| pull \| push \| tag \| delete \| prune \| save \| load` | **Supported** — Multi-platform variant inspection, layer history, tar archive save/load, Docker Hub catalog |
-| **Image Builds** | `container build`, `container builder status \| stop` | **Supported** — In the Dockerfile Editor: code completion, linter, live BuildKit output, build and run |
+| **Image Builds** | `container build`, `container builder start \| status \| stop \| delete` | **Supported** — In the Dockerfile Editor: code completion, linter, live BuildKit output, build and run, advanced options (build args, target, no cache, pull, labels, secrets, SSH, output); builder controls on the Overview |
 | **Virtual Networks (`vmnet`)** | `container network list \| create \| inspect \| delete \| prune` | **Supported** — Isolated NAT networks, IPv4/IPv6 CIDR validation, attached container topology |
 | **Named Volumes & VirtioFS** | `container volume list \| create \| inspect \| delete \| prune` | **Supported** — Ext4 sparse volume sizing (`-s`), journal mode (`ordered`, `writeback`, `journal`), Finder reveal |
 | **Container Machines** | `container machine list \| create \| inspect \| stop \| delete \| set \| set-default \| logs \| run` (start = `machine run … true`); `machine.*` defaults from `system property list`; `stats`, `exec` and `copy` on the machine's `containerId` | **Supported** — Inspector with live charts, login-shell terminal, file browser, logs, settings (save and restart), Terminal.app |
@@ -137,7 +143,8 @@ Older versions: see [CHANGELOG.md](CHANGELOG.md).
 | **Path Masking** | `--masked-path`, `--read-only-path` | **Experimental** — Clearly badged as experimental in `container` 1.6.1 |
 | **Runtime Health** | `container system status`, `system version` | **Supported** — Flags a CLI/API-server version mismatch (e.g. after upgrading without restarting services) with a Restart Services action, and runtimes older than 1.6.0 for GHSA-vgrw-36j7-r93w and GHSA-fqxg-rrf3-358v |
 | **Kubernetes Clusters** | `container cluster create \| list \| delete \| load-image \| write-config` (experimental, 1.6.1) | **Not yet supported** |
-| **Commit** | `container commit <id> <reference>` (1.6.0+) | **Not yet supported** |
+| **Commit** | `container commit <id> <reference>` (1.6.0+) | **Supported** — "Save as Image…" on the container menu and inspector, gated on runtime 1.6.0+ |
+| **Runtime 1.7.1** | Tested on 1.6.1; 1.7.1 changes (from its release notes): `container stats` JSON gains `cpuUtilization`, default DNS settings in `config.toml`, Kubernetes `cluster` CLI changes, container data excluded from Time Machine. Outbound TCP on `--internal` networks still works up to 1.7.1 (apple/container #2062) | **Partly supported** — Låda uses `cpuUtilization` when present and falls back to CPU time deltas; the other changes are not used yet |
 | **Restart Policies** | `--restart` | **Unsupported by Upstream** — Explicitly flagged in UI and blocked by `ValidationUtils` so policies are never silently ignored |
 
 ---

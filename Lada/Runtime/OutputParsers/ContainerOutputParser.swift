@@ -396,6 +396,17 @@ public enum ContainerOutputParser {
         )
     }
 
+    /// Pretty-prints runtime JSON (sorted keys, slashes unescaped); anything that isn't JSON is
+    /// returned trimmed and unchanged.
+    public static func prettyPrintedJSON(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = trimmed.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+              let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+              let result = String(data: pretty, encoding: .utf8) else { return trimmed }
+        return result
+    }
+
     // MARK: - 4. Container Stats (`container stats --format json --no-stream`)
 
     public static func parseContainerStats(jsonString: String) throws -> [ContainerStatsModel] {
@@ -802,7 +813,8 @@ public enum ContainerOutputParser {
             state: builder.rawState,
             ipAddress: builder.primaryIPv4,
             cpus: builder.configuration.cpus,
-            memoryBytes: builder.configuration.memoryInBytes
+            memoryBytes: builder.configuration.memoryInBytes,
+            resourcesReported: true
         )
     }
 

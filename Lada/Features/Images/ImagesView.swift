@@ -419,6 +419,14 @@ public struct ImagesView: View {
                 }
                 .controlSize(.small)
 
+                Button {
+                    appState.inspectTarget = InspectTarget(kind: .image, resourceID: image.fullReference)
+                } label: {
+                    Label("Inspect", systemImage: "curlybraces")
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier(AccessibilityID.inspectButton)
+
                 Button(role: .destructive) {
                     imagePendingDeletion = image
                 } label: {
