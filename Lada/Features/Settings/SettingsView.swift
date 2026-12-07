@@ -31,6 +31,7 @@ public struct ActivityView: View {
                     Text("Networks").tag("Networks")
                     Text("Volumes").tag("Volumes")
                     Text("Machines").tag("Machines")
+                    Text("Virtual Machines").tag("Virtual Machines")
                     Text("Registries").tag("Registries")
                 }
                 .frame(width: 160)
@@ -322,6 +323,8 @@ public struct SettingsView: View {
             }
             .padding(14)
             .nordicSurface()
+
+            ThisMacCard(appState: appState)
 
             VStack(alignment: .leading, spacing: 8) {
                 NordicSectionHeader("Prerequisite Verification Summary", info: "Checks that this Mac can run Apple's container runtime: Apple silicon, macOS version, the CLI and its services.")

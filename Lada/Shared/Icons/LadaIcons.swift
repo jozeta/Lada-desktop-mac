@@ -13,6 +13,7 @@ public enum LadaIconKind: String, CaseIterable, Sendable {
     case networks
     case volumes
     case machines
+    case virtualMachines
     case registries
     case runtimeHealth
     case setupDiagnostics
@@ -181,6 +182,20 @@ public struct LadaIcon: View {
                 path.move(to: CGPoint(x: screenRect.midX, y: screenRect.maxY - screenRect.height * 0.30))
                 path.addLine(to: CGPoint(x: screenRect.maxX - screenRect.width * 0.22, y: screenRect.maxY - screenRect.height * 0.30))
                 // Base stand
+                path.move(to: CGPoint(x: rect.midX - rect.width * 0.28, y: rect.maxY))
+                path.addLine(to: CGPoint(x: rect.midX + rect.width * 0.28, y: rect.maxY))
+                path.move(to: CGPoint(x: rect.midX, y: screenRect.maxY))
+                path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+
+            case .virtualMachines:
+                // A display showing a guest desktop: an inner window with a title bar, on a stand
+                let r = rect.width * 0.12
+                let screenRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height * 0.76)
+                path.addRoundedRect(in: screenRect, cornerSize: CGSize(width: r, height: r))
+                let inner = screenRect.insetBy(dx: screenRect.width * 0.2, dy: screenRect.height * 0.22)
+                path.addRoundedRect(in: inner, cornerSize: CGSize(width: r * 0.5, height: r * 0.5))
+                path.move(to: CGPoint(x: inner.minX, y: inner.minY + inner.height * 0.32))
+                path.addLine(to: CGPoint(x: inner.maxX, y: inner.minY + inner.height * 0.32))
                 path.move(to: CGPoint(x: rect.midX - rect.width * 0.28, y: rect.maxY))
                 path.addLine(to: CGPoint(x: rect.midX + rect.width * 0.28, y: rect.maxY))
                 path.move(to: CGPoint(x: rect.midX, y: screenRect.maxY))

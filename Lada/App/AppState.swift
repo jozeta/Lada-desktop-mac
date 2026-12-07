@@ -114,6 +114,15 @@ public final class AppState: ObservableObject {
     @Published public var registries: [RegistryModel] = []
     @Published public var activityEvents: [ActivityEvent] = []
 
+    /// Linux and macOS virtual machines on Apple's Virtualization framework (in-process; not the
+    /// `container` CLI). Observable: views reading `machines` update on their own.
+    public let virtualMachines: any VirtualMachineService
+    @Published public var selectedVirtualMachineID: UUID?
+    /// Restore-image download progress (0...1) for the macOS VM it's being fetched for.
+    @Published public var restoreImageDownloads: [UUID: Double] = [:]
+    /// What this Mac reports about virtualization (`refreshHostCapabilities()`).
+    @Published public private(set) var hostCapabilities: HostCapabilities?
+
     private var pollingTask: Task<Void, Never>?
     private var preferencesObserver: AnyCancellable?
     private var appActivityObserversInstalled: Bool = false
@@ -124,7 +133,8 @@ public final class AppState: ObservableObject {
     public init(
         preferences: AppPreferences? = nil,
         injectedService: ContainerRuntimeService? = nil,
-        healthService: RuntimeHealthService = RuntimeHealthService()
+        healthService: RuntimeHealthService = RuntimeHealthService(),
+        virtualMachineService: (any VirtualMachineService)? = nil
     ) {
         let resolvedPreferences = preferences ?? AppPreferences()
         self.preferences = resolvedPreferences
@@ -132,6 +142,9 @@ public final class AppState: ObservableObject {
         self.healthService = healthService
         self.liveService = ContainerCLIClient()
         self.mockService = MockContainerRuntimeService()
+        // With the mock runtime injected (tests, snapshots) the VM section shows mock VMs too.
+        self.virtualMachines = virtualMachineService
+            ?? (injectedService is MockContainerRuntimeService ? MockVirtualMachineService.withSampleMachines() : LiveVirtualMachineService())
 
         let initialService = injectedService ?? liveService
         let detectedHost = initialService.detectHostEnvironment()
@@ -155,10 +168,17 @@ public final class AppState: ObservableObject {
         )
     }
 
+    // MARK: - Virtual machines
+
+    public func refreshHostCapabilities() {
+        hostCapabilities = HostCapabilities.probe(runtimeVersion: installation.cliVersion?.description)
+    }
+
     // MARK: - Lifecycle & Discovery
 
     public func performInitialBootstrap() async {
         await refreshAll(isUserInitiated: false)
+        virtualMachines.refresh()
         if !preferences.hasCompletedFirstLaunchSetup || !installation.isInstalled || !hostEnvironment.isAppleSilicon || !hostEnvironment.isSupportedMacOS {
             if !preferences.hasCompletedFirstLaunchSetup {
                 showSetupWizard = true

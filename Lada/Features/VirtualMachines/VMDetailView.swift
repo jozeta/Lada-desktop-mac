@@ -1,0 +1,387 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// One virtual machine: lifecycle controls, its settings, guest instructions and library actions.
+struct VMDetailView: View {
+    @ObservedObject var appState: AppState
+    let vm: VMSummary
+    @Environment(\.openWindow) private var openWindow
+    @State private var showDeleteConfirm = false
+    @State private var showDuplicatePrompt = false
+    @State private var duplicateName = ""
+
+    private var service: any VirtualMachineService { appState.virtualMachines }
+    private var accent: Color { NordicTheme.accent(for: appState.preferences.accentThemeChoice) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                if let reason = vm.damageReason {
+                    damagedPanel(reason)
+                } else if let config = vm.config {
+                    controls(config)
+                    if let note = vm.note { noteBanner(note) }
+                    progressPanel
+                    settingsPanel(config)
+                    guestPanel(config)
+                }
+            }
+            .padding(16)
+        }
+        .accessibilityIdentifier(AccessibilityID.vmDetail)
+        .confirmationDialog("Move “\(vm.name)” to the Trash?", isPresented: $showDeleteConfirm) {
+            Button("Move to Trash", role: .destructive) {
+                Task { await VMActions.run(appState, "Delete VM \(vm.name)") {
+                    try await service.delete(id: vm.id)
+                    return "Moved “\(vm.name)” to the Trash."
+                } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Its disk and saved state go with it. You can still restore the bundle from the Trash in Finder.")
+        }
+        .alert("Duplicate “\(vm.name)”", isPresented: $showDuplicatePrompt) {
+            TextField("Name", text: $duplicateName)
+            Button("Duplicate") { duplicate() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The copy shares unchanged disk blocks with the original (an APFS clone), so it takes almost no space at first.")
+        }
+    }
+
+    // MARK: Header and controls
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(accent.opacity(0.16))
+                LadaIcon(.virtualMachines, size: 20).foregroundStyle(accent)
+            }
+            .frame(width: 40, height: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(vm.name).font(.system(size: 16, weight: .semibold)).textSelection(.enabled)
+                Text(VirtualMachinesView.subtitle(vm)).font(.system(size: 12)).foregroundStyle(NordicTheme.secondaryText)
+            }
+            Spacer()
+            VirtualMachinesView.stateChips(vm)
+        }
+    }
+
+    @ViewBuilder
+    private func controls(_ config: VMConfig) -> some View {
+        HStack(spacing: 8) {
+            switch vm.state {
+            case .stopped:
+                if vm.needsInstall {
+                    installMenu
+                } else {
+                    Button {
+                        Task {
+                            await VMActions.run(appState, "Start VM \(vm.name)") {
+                                try await service.start(id: vm.id)
+                                return vm.hasSavedState ? "Resumed “\(vm.name)”." : "Started “\(vm.name)”."
+                            }
+                            if service.virtualMachine(for: vm.id) != nil { openWindow(id: VMDisplayWindow.windowID, value: vm.id) }
+                        }
+                    } label: {
+                        Label(vm.hasSavedState ? "Resume" : "Start", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+                    .accessibilityIdentifier(AccessibilityID.vmStartButton)
+                }
+            case .running, .paused:
+                Button { openWindow(id: VMDisplayWindow.windowID, value: vm.id) } label: {
+                    Label("Open Display", systemImage: "macwindow")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accent)
+                .accessibilityIdentifier(AccessibilityID.vmOpenDisplay)
+                VMPauseButton(appState: appState, vm: vm)
+                VMStopMenu(appState: appState, vm: vm)
+            default:
+                ProgressView().controlSize(.small)
+                Text(vm.state.displayName + "…").font(.system(size: 12)).foregroundStyle(NordicTheme.secondaryText)
+                if vm.state == .stopping || vm.state == .starting {
+                    VMStopMenu(appState: appState, vm: vm)
+                }
+            }
+            Spacer()
+            Menu {
+                Button("Duplicate…") {
+                    duplicateName = "\(vm.name) copy"
+                    showDuplicatePrompt = true
+                }
+                .disabled(vm.state.isActive)
+                .accessibilityIdentifier(AccessibilityID.vmDuplicate)
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([vm.bundleURL]) }
+                Divider()
+                Button("Move to Trash…", role: .destructive) { showDeleteConfirm = true }
+                    .disabled(vm.state.isActive)
+                    .accessibilityIdentifier(AccessibilityID.vmDelete)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("More actions")
+        }
+        .controlSize(.regular)
+    }
+
+    private var installMenu: some View {
+        Menu {
+            Button("Download the Latest macOS from Apple") { install(.latestFromApple) }
+            Button("Choose a Restore Image (.ipsw)…") {
+                if let url = Self.pickFile(types: [UTType(filenameExtension: "ipsw") ?? .data], title: "Choose a macOS Restore Image") {
+                    install(.file(url))
+                }
+            }
+        } label: {
+            Label("Install macOS", systemImage: "arrow.down.circle")
+        }
+        .fixedSize()
+        .accessibilityIdentifier(AccessibilityID.vmInstallMacOS)
+    }
+
+    private func install(_ source: MacOSRestoreSource) {
+        Task { await VMActions.installMacOS(appState: appState, vm: vm.id, name: vm.name, source: source) }
+    }
+
+    private func duplicate() {
+        let name = duplicateName
+        Task {
+            await VMActions.run(appState, "Duplicate VM \(vm.name)") {
+                let id = try await service.duplicate(id: vm.id, newName: name)
+                appState.selectedVirtualMachineID = id
+                return "Duplicated “\(vm.name)” as “\(name)”."
+            }
+        }
+    }
+
+    // MARK: Panels
+
+    private func noteBanner(_ note: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "info.circle").foregroundStyle(accent)
+            Text(note).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nordicChip()
+    }
+
+    @ViewBuilder
+    private var progressPanel: some View {
+        if let download = appState.restoreImageDownloads[vm.id] {
+            progressRow("Downloading macOS from Apple", download)
+        }
+        if vm.state == .installing {
+            progressRow("Installing macOS", vm.progress ?? 0)
+        }
+    }
+
+    private func progressRow(_ title: String, _ value: Double) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: "\(title): \(Int((value * 100).rounded()))%").font(.system(size: 12, weight: .semibold))
+            ProgressView(value: value).tint(accent)
+        }
+        .padding(12)
+        .nordicSurface()
+    }
+
+    private func settingsPanel(_ config: VMConfig) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NordicSectionHeader("Settings", info: "Stored in the VM's bundle (config.json). The Virtualization framework caps CPUs and memory at what this Mac allows.")
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                gridRow("Kind", config.kind.displayName)
+                gridRow("CPUs", "\(config.cpus) vCPU")
+                gridRow("Memory", HostCapabilities.gigabytes(UInt64(config.memoryMB) * 1_048_576))
+                gridRow("Disk", "\(config.diskGB) GB (grows as the guest writes)")
+                gridRow("Display", "\(config.displayWidth) × \(config.displayHeight)")
+                gridRow("Network", "NAT (shared with this Mac)")
+                if config.kind == .linux {
+                    gridRow("Rosetta", config.rosetta ? "On" : "Off")
+                    gridRow("Clipboard", config.clipboard ? "Shared (needs spice-vdagent in the guest)" : "Not shared")
+                }
+                gridRow("Bundle", vm.bundleURL.path)
+            }
+            .font(.system(size: 12))
+            if config.kind == .linux {
+                Divider()
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Installer").font(.system(size: 12, weight: .semibold))
+                        Text(config.installerPath ?? "Detached")
+                            .font(NordicTheme.monoFontSmall)
+                            .foregroundStyle(NordicTheme.secondaryText)
+                            .textSelection(.enabled)
+                    }
+                    Spacer()
+                    if config.installerPath != nil {
+                        Button("Detach Installer") {
+                            Task { await VMActions.run(appState, "Detach installer from \(vm.name)") {
+                                try await service.detachInstaller(id: vm.id)
+                                return "Detached the installer from “\(vm.name)”."
+                            } }
+                        }
+                        .disabled(vm.state.isActive)
+                        .help(vm.state.isActive ? "Shut the VM down first." : "Boot from the disk from now on.")
+                        .accessibilityIdentifier(AccessibilityID.vmDetachInstaller)
+                    }
+                }
+            }
+            if !config.shares.isEmpty {
+                Divider()
+                Text("Shared folders").font(.system(size: 12, weight: .semibold))
+                ForEach(Array(config.shares.enumerated()), id: \.offset) { _, share in
+                    HStack {
+                        LadaIcon(.hostFolder, size: 13).foregroundStyle(NordicTheme.secondaryText)
+                        Text(share.path).font(NordicTheme.monoFontSmall).textSelection(.enabled)
+                        Spacer()
+                        Text(share.readOnly ? "Read-only" : "Read-write").font(.system(size: 11)).foregroundStyle(NordicTheme.secondaryText)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .nordicSurface()
+    }
+
+    @ViewBuilder
+    private func guestPanel(_ config: VMConfig) -> some View {
+        switch config.kind {
+        case .linux:
+            let lines = VMGuestCommands.linux(for: config)
+            if !lines.isEmpty {
+                let text = lines.joined(separator: "\n")
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        NordicSectionHeader("In the guest", info: "Run these in the Linux guest's terminal to mount the shared folders (tag “lada”) and register Rosetta (tag “rosetta”). Add them to /etc/fstab to keep them across reboots.")
+                        Spacer()
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                        } label: {
+                            Label("Copy", systemImage: "doc.on.doc").font(.system(size: 11))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    Text(text)
+                        .font(NordicTheme.monoFontSmall)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .nordicChip()
+                }
+                .padding(14)
+                .nordicSurface()
+            }
+        case .macOS:
+            if !config.shares.isEmpty {
+                Text("Shared folders appear in the guest under /Volumes/My Shared Files (macOS 13 or later guests).")
+                    .font(.system(size: 12))
+                    .foregroundStyle(NordicTheme.secondaryText)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .nordicSurface()
+            }
+        }
+    }
+
+    private func damagedPanel(_ reason: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("This virtual machine is damaged", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(NordicTheme.statusRed)
+            Text(reason).font(.system(size: 12))
+            Text(vm.bundleURL.path).font(NordicTheme.monoFontSmall).foregroundStyle(NordicTheme.secondaryText).textSelection(.enabled)
+            HStack {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([vm.bundleURL]) }
+                Button("Move to Trash…", role: .destructive) { showDeleteConfirm = true }
+                    .accessibilityIdentifier(AccessibilityID.vmDelete)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nordicSurface()
+    }
+
+    private func gridRow(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(NordicTheme.secondaryText)
+            Text(value).font(NordicTheme.monoFontSmall).textSelection(.enabled)
+        }
+    }
+
+    static func pickFile(types: [UTType], title: String, directories: Bool = false) -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.canChooseFiles = !directories
+        panel.canChooseDirectories = directories
+        panel.allowsMultipleSelection = false
+        if !directories { panel.allowedContentTypes = types }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+}
+
+/// Pause / Resume, shared by the detail view and the display window.
+struct VMPauseButton: View {
+    @ObservedObject var appState: AppState
+    let vm: VMSummary
+
+    var body: some View {
+        let paused = vm.state == .paused
+        Button {
+            Task {
+                await VMActions.run(appState, "\(paused ? "Resume" : "Pause") VM \(vm.name)") {
+                    if paused { try await appState.virtualMachines.resume(id: vm.id) } else { try await appState.virtualMachines.pause(id: vm.id) }
+                    return paused ? "Resumed “\(vm.name)”." : "Paused “\(vm.name)”."
+                }
+            }
+        } label: {
+            Label(paused ? "Resume" : "Pause", systemImage: paused ? "play.fill" : "pause.fill")
+        }
+        .accessibilityIdentifier(AccessibilityID.vmPauseButton)
+    }
+}
+
+/// Save State / Shut Down / Force Stop.
+struct VMStopMenu: View {
+    @ObservedObject var appState: AppState
+    let vm: VMSummary
+
+    var body: some View {
+        let service = appState.virtualMachines
+        Menu {
+            Button("Save State and Stop") {
+                Task { await VMActions.run(appState, "Save VM \(vm.name)") {
+                    try await service.saveAndStop(id: vm.id)
+                    return "Saved the state of “\(vm.name)”; Start resumes it."
+                } }
+            }
+            .disabled(!(vm.state == .running || vm.state == .paused))
+            Button("Shut Down") {
+                Task { await VMActions.run(appState, "Shut down VM \(vm.name)") {
+                    try await service.stop(id: vm.id)
+                    return "Asked “\(vm.name)” to shut down."
+                } }
+            }
+            .disabled(!(vm.state == .running || vm.state == .paused))
+            Divider()
+            Button("Force Stop", role: .destructive) {
+                Task { await VMActions.run(appState, "Force stop VM \(vm.name)") {
+                    try await service.forceStop(id: vm.id)
+                    return "Force-stopped “\(vm.name)”."
+                } }
+            }
+        } label: {
+            Label("Stop", systemImage: "stop.fill")
+        }
+        .fixedSize()
+        .help("Save the state, ask the guest to shut down, or force it off")
+        .accessibilityIdentifier(AccessibilityID.vmStopMenu)
+    }
+}

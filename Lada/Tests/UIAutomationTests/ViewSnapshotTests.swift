@@ -102,6 +102,11 @@ final class ViewSnapshotTests: XCTestCase {
         state.selectedSection = .containers
         state.selectedContainerID = state.containers.first { $0.state == .running }?.id
         try snapshot(MainWindowView(appState: state), name: "main-container-detail", size: CGSize(width: 1400, height: 900))
+        // Virtual Machines with the mock's running Linux VM selected (guest mount commands).
+        state.selectedSection = .virtualMachines
+        state.selectedVirtualMachineID = state.virtualMachines.machines.first { $0.kind == .linux }?.id
+        try snapshot(MainWindowView(appState: state), name: "main-vm-linux-detail", size: CGSize(width: 1400, height: 900))
+        try snapshot(CreateVMSheet(appState: state, onCancel: {}, onCreate: { _, _ in }), name: "sheet-create-vm", size: CGSize(width: 620, height: 760))
     }
 
     /// The README screenshots (Mock Sandbox data), written as `readme-<name>-<appearance>.png`.

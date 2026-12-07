@@ -47,6 +47,16 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
 
 - **Never invoke a shell.** All CLI calls go through `CommandRunner` with an argument array built
   by the typed argument builders; validate names, CIDRs, MACs and ports with `ValidationUtils`.
+- **Exception: Virtual Machines** (`Runtime/VirtualMachines/`, `Features/VirtualMachines/`) use
+  Apple's Virtualization framework in-process instead of the `container` CLI: `VirtualMachineService`
+  with `LiveVirtualMachineService` (`VZVirtualMachine` on the main actor, NAT only) and
+  `MockVirtualMachineService` (used whenever the mock runtime is injected). VMs run while Låda runs;
+  `AppDelegate` asks Save & Quit / Stop & Quit. Bundles live in
+  `~/Library/Application Support/Lada/VirtualMachines/<UUID>.ladavm/`. The app needs the
+  `com.apple.security.virtualization` entitlement: run `Scripts/sign-debug.sh` after `swift build`
+  (it ad-hoc signs `.build/debug/Lada`) before starting VMs from a debug build. Test the pure parts
+  (`VMConfig`, bundle scan, `VMConfigurationBuilder`, the mock); never boot VMs or download restore
+  images in tests.
 - Every new runtime operation needs both a live (`ContainerCLIClient`) and mock implementation,
   plus parser tests against real `container` output.
 - Pass anything that may contain credentials through `SecretRedactor` before logging or showing
@@ -66,7 +76,7 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   inspect`), not the machine name; reuse the container Files/Terminal views via
   `FileBrowserTarget` / `TerminalTarget`.
 - New create sheets use `NordicSheet` with `NordicFormField`s, a plain-words `problem` and
-  `NordicCommandPreview`.
+  `NordicCommandPreview` (VM sheets run no command, so they end with a summary instead).
 - `Lada.xcodeproj` syncs the whole `Lada/` folder into the app target: add every new file under
   `Lada/Tests/` to the target's `membershipExceptions` in `project.pbxproj`, or the Xcode build fails.
 
