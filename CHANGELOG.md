@@ -6,6 +6,15 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.16.4] - 2026-12-07
+
+### Fixed
+
+- This Mac: the signing row is headed "Virtualization signing"; its icon and text say whether the
+  build is signed, so VoiceOver no longer reads a double negative
+- The README's Virtual Machines screenshot comes from `testReadmeScreenshots` with a fixed sample
+  Mac, so it shows neither the unsigned-build warning nor the hardware of the Mac it was taken on
+
 ## [1.16.3] - 2026-12-07
 
 ### Fixed

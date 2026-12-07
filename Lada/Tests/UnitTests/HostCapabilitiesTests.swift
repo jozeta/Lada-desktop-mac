@@ -64,10 +64,12 @@ final class HostCapabilitiesTests: XCTestCase {
         XCTAssertEqual(caps.vmBlocker, "This build isn't signed for virtualization. Run Scripts/sign-debug.sh or use the release app.")
     }
 
-    /// The heading must say what is true, not name the feature it lacks.
-    func testEntitlementHeadingMatchesItsState() {
-        XCTAssertEqual(sample(entitlement: false).feature("entitlement")?.title, "Not signed for virtualization")
-        XCTAssertEqual(sample(entitlement: true).feature("entitlement")?.title, "Signed for virtualization")
+    /// A neutral heading: the status icon and the detail say whether it's signed, so the heading
+    /// neither contradicts the warning nor doubles the icon's "Not available" for VoiceOver.
+    func testEntitlementHeadingIsNeutral() {
+        XCTAssertEqual(sample(entitlement: false).feature("entitlement")?.title, "Virtualization signing")
+        XCTAssertEqual(sample(entitlement: true).feature("entitlement")?.title, "Virtualization signing")
+        XCTAssertEqual(sample(entitlement: true).feature("entitlement")?.detail, "Låda may start virtual machines.")
     }
 
     func testIntelMacCannotRunMacOSGuests() {

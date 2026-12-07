@@ -244,8 +244,12 @@ public final class AppState: ObservableObject {
 
     // MARK: - Virtual machines
 
+    /// How `refreshHostCapabilities()` reads this Mac (snapshots swap in a fixed sample, so README
+    /// images never show the machine they were taken on).
+    var hostCapabilitiesProbe: (String?) -> HostCapabilities = { HostCapabilities.probe(runtimeVersion: $0) }
+
     public func refreshHostCapabilities() {
-        hostCapabilities = HostCapabilities.probe(runtimeVersion: installation.cliVersion?.description)
+        hostCapabilities = hostCapabilitiesProbe(installation.cliVersion?.description)
     }
 
     // MARK: - Lifecycle & Discovery

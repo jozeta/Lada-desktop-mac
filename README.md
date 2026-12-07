@@ -8,7 +8,7 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.16.3** · [Changelog](CHANGELOG.md)
+**Version: 1.16.4** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
@@ -24,6 +24,7 @@ This release adds a whole round of features (1.10.0 to 1.16.0; details in [CHANG
 - **Opt-in vulnerability scanning** of images with Trivy (off by default; version check and telemetry disabled).
 - **1.16.1:** security fixes for Compose mounts (no `,`/`=` tricks in mount paths; bind mounts are checked again right before each service starts) and list indents kept when editing a service.
 - **1.16.2:** fixes: restart policies work again after Låda's own Restart, VM share names can't collide, Start Missing Services skips running services, `cpuUtilization` from container 1.7.1+ is read as cores, and a macOS download keeps its progress.
+- **1.16.3 and 1.16.4:** the This Mac signing row reads clearly (also with VoiceOver), and the README screenshots include Virtual Machines.
 - Kill with a signal, Save as Image (`container commit`), Inspect, builder start/stop/delete, advanced build options, Log In Again from the Keychain, `container` 1.7.1 support.
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).

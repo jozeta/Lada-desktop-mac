@@ -153,5 +153,23 @@ final class ViewSnapshotTests: XCTestCase {
 
         state.selectedSection = .nodeGraph
         try snapshot(MainWindowView(appState: state), name: "readme-node-graph", size: size, settle: 1.5)
+
+        // A fixed, signed Mac: the README never shows the machine it was taken on, nor the
+        // unsigned-build warning next to a running VM.
+        state.hostCapabilitiesProbe = { runtime in
+            HostCapabilities(
+                chip: "Apple M3 Pro", isAppleSilicon: true,
+                macOSMajor: 26, macOSMinor: 0, macOSPatch: 0,
+                processorCount: 12, physicalMemoryBytes: 36 * 1_073_741_824,
+                virtualizationSupported: true, hasVirtualizationEntitlement: true,
+                nestedVirtualizationSupported: true, rosetta: .installed,
+                maxVMCPUs: 12, maxVMMemoryBytes: 32 * 1_073_741_824,
+                runtimeVersion: runtime)
+        }
+        state.refreshHostCapabilities()
+        state.selectedSection = .virtualMachines
+        state.selectedVirtualMachineID = state.virtualMachines.machines.first { $0.kind == .linux }?.id
+        try snapshot(MainWindowView(appState: state), name: "readme-virtual-machines", size: size)
+        XCTAssertEqual(state.hostCapabilities?.chip, "Apple M3 Pro", "the snapshot must not probe the real Mac")
     }
 }
