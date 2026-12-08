@@ -124,6 +124,9 @@ final class ViewSnapshotTests: XCTestCase {
         state.selectedVirtualMachineID = state.virtualMachines.machines.first { $0.kind == .linux }?.id
         try snapshot(MainWindowView(appState: state), name: "main-vm-linux-detail", size: CGSize(width: 1400, height: 900))
         try snapshot(CreateVMSheet(appState: state, onCancel: {}, onCreate: { _, _ in }), name: "sheet-create-vm", size: CGSize(width: 620, height: 760))
+        // The update prompt with the mock updater's sample release, downloaded and verified.
+        await state.updates.check(userInitiated: true)
+        try snapshot(UpdatePromptView(updates: state.updates), name: "sheet-update-ready", size: CGSize(width: 520, height: 520))
     }
 
     /// The README screenshots (Mock Sandbox data), written as `readme-<name>-<appearance>.png`.

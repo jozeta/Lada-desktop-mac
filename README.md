@@ -8,19 +8,18 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.17.2** · [Changelog](CHANGELOG.md)
+**Version: 1.18.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.17.0
+## What's new in 1.18.0
 
-- **Calmer Image Library cards:** name, description and one line with stars, pulls and the port, then **Pull** and **Deploy** at the bottom right. The arrow on each button chooses another tag; clicking the button uses the recommended one. Badges show only when they tell you something ("Verified", or "amd64 only · slow" for images without an arm64 build), and an image already on your Mac is marked "Pulled".
-- Search, Filter and Sort share one row; the category chips sit below.
-- **1.17.1 and 1.17.2:** groundwork for checking for updates (not visible yet), with stricter checks of a downloaded update's signature.
+- **Check for updates:** Låda looks for a newer release on GitHub each time it starts and from **Låda → Check for Updates…**. A newer version is downloaded in the background, checked (signed with Låda's Developer ID, notarized by Apple) and offered with **Install and Restart**; nothing changes until you choose it. See [Updates](#updates).
+- Running virtual machines are saved or stopped first, with the same choice as when you quit.
+- Settings → General → Updates: turn the startup check off, **Check Now**, and see when Låda last checked.
+- **Calmer Image Library cards (1.17.0):** name, description and one line with stars, pulls and the port, then **Pull** and **Deploy** at the bottom right. The arrow on each button chooses another tag; badges show only when they tell you something ("Verified", or "amd64 only · slow"), and an image already on your Mac is marked "Pulled". Search, Filter and Sort share one row.
 
-Earlier releases (1.10.0 to 1.16.5: Virtual Machines, Compose depth, restart policies, DNS domains, Reclaim Space, the command palette and more): see [CHANGELOG.md](CHANGELOG.md).
-
-Older versions: see [CHANGELOG.md](CHANGELOG.md).
+Older versions (1.10.0 to 1.17.2: Virtual Machines, Compose depth, restart policies, DNS domains, Reclaim Space, the command palette and more): see [CHANGELOG.md](CHANGELOG.md).
 
 ## Screenshots
 
@@ -125,6 +124,22 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 ### 11. Menu Bar Popover
 - A `MenuBarExtra` with runtime status, running containers with live CPU and memory, and one-click Open in Browser, Terminal, Start and Stop, plus New Container and Stacks.
 
+## Updates
+
+Låda updates itself from its [GitHub releases](https://github.com/jozeta/Lada-desktop-mac/releases):
+
+- **When:** once at every start, after the first refresh so start-up isn't slowed, and whenever you choose **Låda → Check for Updates…** or **Check Now** in Settings → General → Updates. The check at start is silent when Låda is up to date or offline; a manual check always tells you the result.
+- **What it checks:** the latest published release (drafts and pre-releases are never offered), and only if its version is newer than yours. The download is the release's `Lada-<version>-macOS-arm64.zip`, at most 400 MB, from GitHub over HTTPS only.
+- **Verification:** the unpacked download must be exactly one `Lada.app` with Låda's bundle identifier and the release's version, signed with the same Developer ID team as the running Låda and notarized by Apple. Anything else is refused with the reason in plain words, and the download is deleted.
+- **Install:** Låda asks first (**Install and Restart** or **Later**, with the release notes as plain text). Running virtual machines get the Save / Stop / Cancel choice from quitting. Låda then replaces itself and opens the new version; if replacing fails, the old version stays. **Later** offers the update again at the next start.
+- **When Låda can't replace itself** (a development build, running from the disk image or another read-only place, a folder you can't change, or a build without a Developer ID), the prompt offers **View Release** to download it yourself.
+
+| Setting (Settings → General → Updates) | Default | What it does |
+|---|---|---|
+| Check for Updates at Startup | On | Checks GitHub once each time Låda starts |
+
+Nothing updates until a release with the zip is published on GitHub.
+
 ---
 
 ## Upstream Runtime Compatibility (`apple/container` v1.6.1)
@@ -167,6 +182,7 @@ Lada/
 │   ├── StackWorkspace.swift               # The Stacks screen's compose file and deploy state
 │   ├── UniversalSearchPanel.swift         # Toolbar search results panel
 │   ├── AppVersion.swift                   # Version shown in About (kept in sync by Scripts/bump-version.sh)
+│   ├── UpdateController.swift             # Check for Updates: check, download, prompt, install and restart
 │   └── MainWindowView.swift               # NavigationSplitView shell, global drop overlay, status bar
 ├── Core/
 │   ├── Models/                            # Typed models & deterministic CLI argument builders

@@ -23,33 +23,72 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Virtual machines run in Låda's process, so quitting ends them: ask first.
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let service = appState?.virtualMachines else { return .terminateNow }
+        guard let appState, !appState.virtualMachinesSettledForQuit else { return .terminateNow }
+        let service = appState.virtualMachines
         let active = service.activeMachines
         guard !active.isEmpty else { return .terminateNow }
 
+        let choice = Self.askAboutActiveMachines(active, purpose: .quit)
+        guard choice != .cancel else { return .terminateCancel }
+        Task { NSApp.reply(toApplicationShouldTerminate: await Self.settleActiveMachines(service, choice: choice)) }
+        return .terminateLater
+    }
+
+    /// Why Låda is about to end its virtual machines.
+    enum ActiveMachinesPurpose {
+        case quit
+        case update
+
+        var verb: String { self == .quit ? "Quit" : "Restart" }
+    }
+
+    enum ActiveMachinesChoice {
+        case save
+        case stop
+        case cancel
+    }
+
+    /// The Save / Stop / Cancel question for running virtual machines, shared by Quit and by
+    /// Install and Restart.
+    static func askAboutActiveMachines(_ active: [VMSummary], purpose: ActiveMachinesPurpose) -> ActiveMachinesChoice {
         let alert = NSAlert()
         alert.messageText = active.count == 1
             ? "“\(active[0].name)” is still running"
             : "\(active.count) virtual machines are still running"
         let installing = active.contains { $0.state == .installing }
-        alert.informativeText = "Virtual machines stop when Låda quits. Save their state to carry on where you left off, or shut them down."
+        let when = purpose == .quit ? "Låda quits" : "Låda restarts to install the update"
+        alert.informativeText = "Virtual machines stop when \(when). Save their state to carry on where you left off, or shut them down."
             + (installing ? " A macOS installation in progress is cancelled and has to start again." : "")
-        alert.addButton(withTitle: "Save & Quit")
-        alert.addButton(withTitle: "Stop & Quit")
+        alert.addButton(withTitle: "Save & \(purpose.verb)")
+        alert.addButton(withTitle: "Stop & \(purpose.verb)")
         alert.addButton(withTitle: "Cancel")
         switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            Task { NSApp.reply(toApplicationShouldTerminate: await Self.saveAll(service)) }
-            return .terminateLater
-        case .alertSecondButtonReturn:
-            Task {
-                await Self.stopAll(service)
-                NSApp.reply(toApplicationShouldTerminate: true)
-            }
-            return .terminateLater
-        default:
-            return .terminateCancel
+        case .alertFirstButtonReturn: return .save
+        case .alertSecondButtonReturn: return .stop
+        default: return .cancel
         }
+    }
+
+    /// Saves or stops every active VM as chosen; false when Låda should not go on.
+    static func settleActiveMachines(_ service: any VirtualMachineService, choice: ActiveMachinesChoice) async -> Bool {
+        switch choice {
+        case .save:
+            return await saveAll(service)
+        case .stop:
+            await stopAll(service)
+            return true
+        case .cancel:
+            return false
+        }
+    }
+
+    /// Before an update replaces Låda: asks about running VMs and saves or stops them. False
+    /// when the user cancels, so nothing is installed.
+    static func prepareActiveMachinesForUpdate(_ service: any VirtualMachineService) async -> Bool {
+        let active = service.activeMachines
+        guard !active.isEmpty else { return true }
+        let choice = askAboutActiveMachines(active, purpose: .update)
+        return await settleActiveMachines(service, choice: choice)
     }
 
     /// Saves every running or paused VM. If one can't be saved, asks whether to quit anyway.

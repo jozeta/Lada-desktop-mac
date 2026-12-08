@@ -96,6 +96,7 @@ public struct MainWindowView: View {
             )
             .id(appState.createContainerInitialRequest?.name ?? "default-create-sheet")
         }
+        .modifier(UpdatePromptPresenter(updates: appState.updates))
         .preferredColorScheme(appState.preferences.appearanceMode.colorScheme)
         .nordicDensity(appState.preferences.uiDensityMode)
         .tint(NordicTheme.accent(for: appState.preferences.accentThemeChoice))

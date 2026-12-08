@@ -12,12 +12,17 @@ struct NordicSheet<Content: View>: View {
     /// What blocks the primary action, or nil when it's ready.
     let problem: String?
     let width: CGFloat
+    /// The secondary button's title; nil shows only the primary button.
+    let cancelTitle: String?
+    let minHeight: CGFloat
+    let idealHeight: CGFloat
     let onCancel: () -> Void
     let onPrimary: () -> Void
     @ViewBuilder let content: () -> Content
 
     init(icon: LadaIconKind, title: String, subtitle: String, primaryTitle: String, problem: String?,
-         width: CGFloat = 580, onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void,
+         width: CGFloat = 580, cancelTitle: String? = "Cancel", minHeight: CGFloat = 420, idealHeight: CGFloat = 620,
+         onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void,
          @ViewBuilder content: @escaping () -> Content) {
         self.icon = icon
         self.title = title
@@ -25,6 +30,9 @@ struct NordicSheet<Content: View>: View {
         self.primaryTitle = primaryTitle
         self.problem = problem
         self.width = width
+        self.cancelTitle = cancelTitle
+        self.minHeight = minHeight
+        self.idealHeight = idealHeight
         self.onCancel = onCancel
         self.onPrimary = onPrimary
         self.content = content
@@ -72,8 +80,10 @@ struct NordicSheet<Content: View>: View {
                         .lineLimit(2)
                 }
                 Spacer()
-                Button("Cancel", role: .cancel, action: onCancel)
-                    .keyboardShortcut(.cancelAction)
+                if let cancelTitle {
+                    Button(cancelTitle, role: .cancel, action: onCancel)
+                        .keyboardShortcut(.cancelAction)
+                }
                 Button(primaryTitle, action: onPrimary)
                     .buttonStyle(.borderedProminent)
                     .tint(accent)
@@ -84,7 +94,7 @@ struct NordicSheet<Content: View>: View {
             .nordicBar()
         }
         .frame(width: width)
-        .frame(minHeight: 420, idealHeight: 620, maxHeight: 760)
+        .frame(minHeight: minHeight, idealHeight: idealHeight, maxHeight: 760)
         .nordicPageBackground()
     }
 }

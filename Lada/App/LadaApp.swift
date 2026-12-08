@@ -18,6 +18,13 @@ public struct LadaApp: App {
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    appState.updates.isPromptPresented = true
+                    Task { await appState.updates.check(userInitiated: true) }
+                }
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("New Container…") {
                     appState.createContainerInitialRequest = nil

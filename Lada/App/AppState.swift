@@ -179,6 +179,13 @@ public final class AppState: ObservableObject {
     /// `container` CLI). Observable: views reading `machines` update on their own.
     public let virtualMachines: any VirtualMachineService
     @Published public var selectedVirtualMachineID: UUID?
+
+    /// Låda's own updates from GitHub Releases (`MockUpdateService` with the mock runtime injected).
+    public let updateService: any UpdateService
+    public let updates: UpdateController
+    /// Set once the running VMs were saved or stopped for an update, so the relaunch's quit
+    /// doesn't ask again.
+    public internal(set) var virtualMachinesSettledForQuit = false
     /// What this Mac reports about virtualization (`refreshHostCapabilities()`).
     @Published public private(set) var hostCapabilities: HostCapabilities?
 
@@ -214,6 +221,21 @@ public final class AppState: ObservableObject {
         // With the mock runtime injected (tests, snapshots) the VM section shows mock VMs too.
         self.virtualMachines = virtualMachineService
             ?? (injectedService is MockContainerRuntimeService ? MockVirtualMachineService.withSampleMachines() : LiveVirtualMachineService())
+        let usesMockUpdates = injectedService is MockContainerRuntimeService
+        let updater: any UpdateService = usesMockUpdates ? MockUpdateService() : LiveUpdateService()
+        self.updateService = updater
+        self.updates = UpdateController(
+            service: updater,
+            lastChecked: resolvedPreferences.lastUpdateCheck,
+            installability: {
+                // The mock installs nothing, so a stand-in location is enough.
+                usesMockUpdates
+                    ? .installable(bundleURL: URL(fileURLWithPath: "/Applications/Lada.app"))
+                    : LiveUpdateService.installabilityOfRunningApp()
+            },
+            isStartupCheckEnabled: { resolvedPreferences.checkForUpdatesAtStartup },
+            confirmQuit: { true }
+        )
 
         let initialService = injectedService ?? liveService
         let detectedHost = initialService.detectHostEnvironment()
@@ -227,6 +249,17 @@ public final class AppState: ObservableObject {
         // Settings changes (accent, density, appearance) re-render every view, not only Settings.
         preferencesObserver = resolvedPreferences.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+
+        updates.onChecked = { resolvedPreferences.lastUpdateCheck = $0 }
+        updates.onActivity = { [weak self] title, detail, outcome in
+            self?.recordActivity(category: "Updates", title: title, detail: detail, outcome: outcome)
+        }
+        updates.confirmQuit = { [weak self] in
+            guard let self else { return false }
+            guard await AppDelegate.prepareActiveMachinesForUpdate(self.virtualMachines) else { return false }
+            self.virtualMachinesSettledForQuit = true
+            return true
         }
 
         loadPersistedBuildHistory()
@@ -268,6 +301,10 @@ public final class AppState: ObservableObject {
         }
         installAppActivityObserversIfNeeded()
         startBackgroundRefreshLoop()
+        // After the first refresh, so the check never slows start-up.
+        if preferences.checkForUpdatesAtStartup {
+            Task { [updates] in await updates.check(userInitiated: false) }
+        }
     }
 
     private func installAppActivityObserversIfNeeded() {

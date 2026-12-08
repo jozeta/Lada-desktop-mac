@@ -33,6 +33,7 @@ public struct ActivityView: View {
                     Text("Machines").tag("Machines")
                     Text("Virtual Machines").tag("Virtual Machines")
                     Text("Registries").tag("Registries")
+                    Text("Updates").tag("Updates")
                 }
                 .frame(width: 160)
                 .controlSize(.small)
@@ -284,6 +285,8 @@ public struct SettingsView: View {
             }
             .nordicFormPanel()
             .onAppear { loginItemState = LoginItem.state }
+
+            UpdateSettingsSection(updates: appState.updates, preferences: prefs)
         }
     }
 

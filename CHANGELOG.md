@@ -6,6 +6,21 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-08
+
+### Added
+
+- Check for updates: at every start (after the first refresh) and from **Låda → Check for Updates…**,
+  Låda asks GitHub for its latest release, downloads a newer one in the background and offers
+  **Install and Restart** once it is signed with Låda's Developer ID and notarized by Apple; the
+  release notes are shown as plain text, first 20 lines
+- Running virtual machines get the same Save / Stop / Cancel question before an update restarts Låda
+  as before quitting; Cancel installs nothing
+- When this copy can't replace itself (development build, a read-only place such as the disk
+  image, a folder you can't change, no Developer ID), the prompt offers **View Release** instead
+- Settings → General → Updates: "Check for Updates at Startup" (on by default), **Check Now**, the
+  last check time and the download's progress; update results appear in Activity under "Updates"
+
 ## [1.17.2] - 2026-12-08
 
 ### Fixed

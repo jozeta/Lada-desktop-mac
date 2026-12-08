@@ -139,8 +139,17 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("lada.scannerImageReference") public var scannerImageReference: String = ImageScanCommands.defaultScanner
     /// Scan without updating the vulnerability database first (`--skip-db-update`).
     @AppStorage("lada.scannerOffline") public var scannerOffline: Bool = false
+    /// Ask GitHub for a newer Låda each time it starts.
+    @AppStorage("lada.checkForUpdatesAtStartup") public var checkForUpdatesAtStartup: Bool = true
+    /// Seconds since 1970 of the last answered update check; 0 when never checked.
+    @AppStorage("lada.lastUpdateCheck") private var lastUpdateCheckTimestamp: Double = 0
 
     public init() {}
+
+    public var lastUpdateCheck: Date? {
+        get { lastUpdateCheckTimestamp > 0 ? Date(timeIntervalSince1970: lastUpdateCheckTimestamp) : nil }
+        set { lastUpdateCheckTimestamp = newValue?.timeIntervalSince1970 ?? 0; objectWillChange.send() }
+    }
 
     public var appearanceMode: AppAppearanceMode {
         get { AppAppearanceMode(rawValue: appearanceModeRaw) ?? .system }
