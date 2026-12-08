@@ -1,0 +1,370 @@
+import XCTest
+@testable import Lada
+
+/// Whether an update is offered, whether this copy may replace itself, and whether a downloaded
+/// app is trusted.
+final class UpdateDecisionsTests: XCTestCase {
+    private func v(_ raw: String) -> SemanticVersion { SemanticVersion(parsing: raw)! }
+
+    private func release(_ tag: String, withAsset: Bool = true) -> ReleaseInfo {
+        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        let name = "Lada-\(version)-macOS-arm64.zip"
+        return ReleaseInfo(
+            tagName: tag,
+            name: nil,
+            body: nil,
+            htmlURL: URL(string: "https://github.com/jozeta/Lada-desktop-mac/releases/tag/\(tag)")!,
+            assets: withAsset ? [ReleaseInfo.Asset(
+                name: name,
+                browserDownloadURL: URL(string: "https://github.com/jozeta/Lada-desktop-mac/releases/download/\(tag)/\(name)")!,
+                size: 5_000_000
+            )] : []
+        )
+    }
+
+    // MARK: Availability
+
+    func testNewerAvailable() {
+        guard case .available(let info, let asset) = UpdateDecisions.availability(current: v("1.16.5"), release: release("v1.18.0")) else {
+            return XCTFail("expected .available")
+        }
+        XCTAssertEqual(info.tagName, "v1.18.0")
+        XCTAssertEqual(asset.name, "Lada-1.18.0-macOS-arm64.zip")
+    }
+
+    func testEqualIsUpToDate() {
+        XCTAssertEqual(UpdateDecisions.availability(current: v("1.18.0"), release: release("v1.18.0")), .upToDate)
+    }
+
+    func testOlderIsUpToDate() {
+        XCTAssertEqual(UpdateDecisions.availability(current: v("1.18.1"), release: release("v1.18.0")), .upToDate)
+        XCTAssertEqual(UpdateDecisions.availability(current: v("2.0.0"), release: release("v1.99.99")), .upToDate)
+    }
+
+    func testPatchOrdering() {
+        XCTAssertTrue(v("1.16.10") > v("1.16.9"))
+        guard case .available = UpdateDecisions.availability(current: v("1.16.9"), release: release("v1.16.10")) else {
+            return XCTFail("1.16.10 is newer than 1.16.9")
+        }
+        XCTAssertEqual(UpdateDecisions.availability(current: v("1.16.10"), release: release("v1.16.9")), .upToDate)
+    }
+
+    func testNoAssetMeansReleasePageOnly() {
+        let info = release("v1.18.0", withAsset: false)
+        XCTAssertEqual(UpdateDecisions.availability(current: v("1.16.5"), release: info), .availableWithoutDownload(info))
+    }
+
+    func testUnparsableTagIsUpToDate() {
+        XCTAssertEqual(UpdateDecisions.availability(current: v("1.16.5"), release: release("nightly")), .upToDate)
+    }
+
+    // MARK: Installability
+
+    private let app = URL(fileURLWithPath: "/Applications/Lada.app")
+
+    private func installability(
+        bundleURL: URL?? = .none,
+        bundleIdentifier: String? = "app.lada.desktop",
+        isWritableParent: Bool = true,
+        isOnReadOnlyVolume: Bool = false,
+        teamID: String? = "ABCDE12345"
+    ) -> Installability {
+        UpdateDecisions.installability(
+            bundleURL: bundleURL ?? app,
+            bundleIdentifier: bundleIdentifier,
+            isWritableParent: isWritableParent,
+            isOnReadOnlyVolume: isOnReadOnlyVolume,
+            teamID: teamID
+        )
+    }
+
+    func testInstallableFromApplications() {
+        XCTAssertEqual(installability(), .installable(bundleURL: app))
+    }
+
+    func testNotInstallableCasesHaveDistinctReasons() {
+        let cases: [Installability] = [
+            installability(bundleURL: .some(nil)),
+            installability(bundleURL: .some(URL(fileURLWithPath: "/Users/me/code/.build/debug/Lada"))),
+            installability(bundleIdentifier: "com.example.other"),
+            installability(isOnReadOnlyVolume: true),
+            installability(isWritableParent: false),
+            installability(teamID: nil),
+            installability(teamID: "")
+        ]
+        var reasons: [String] = []
+        for result in cases {
+            guard case .notInstallable(let reason) = result else {
+                return XCTFail("expected .notInstallable, got \(result)")
+            }
+            XCTAssertFalse(reason.isEmpty)
+            reasons.append(reason)
+        }
+        // Debug binary (no bundle / not an .app) shares a reason; empty and missing team ID share one.
+        XCTAssertEqual(reasons[0], reasons[1])
+        XCTAssertEqual(reasons[5], reasons[6])
+        XCTAssertEqual(Set([reasons[0], reasons[2], reasons[3], reasons[4], reasons[5]]).count, 5)
+    }
+
+    // MARK: Verification
+
+    private struct FakeReader: CodeSignatureReading {
+        var team: String? = "ABCDE12345"
+        var teamThrows = false
+        var valid = true
+        var notarized = true
+
+        func teamID(of url: URL) throws -> String? {
+            if teamThrows { throw UpdateError.invalidSignature }
+            return team
+        }
+        func isValid(_ url: URL) -> Bool { valid }
+        func isNotarized(_ url: URL) -> Bool { notarized }
+    }
+
+    private let extracted = URL(fileURLWithPath: "/tmp/update/Lada.app")
+
+    private func verify(
+        items: [URL]? = nil,
+        reader: FakeReader = FakeReader(),
+        id: String? = "app.lada.desktop",
+        version: String? = "1.18.0",
+        current: String = "1.17.1",
+        releaseVersion: String = "1.18.0",
+        requiredTeam: String = "ABCDE12345"
+    ) -> Result<URL, UpdateError> {
+        UpdateVerification.verify(
+            extractedItems: items ?? [extracted],
+            expectedBundleID: "app.lada.desktop",
+            releaseVersion: v(releaseVersion),
+            currentVersion: v(current),
+            requiredTeamID: requiredTeam,
+            reader: reader,
+            bundleInfo: { _ in (id: id, version: version) }
+        )
+    }
+
+    func testVerificationAllGood() {
+        XCTAssertEqual(verify(), .success(extracted))
+    }
+
+    func testVerificationTable() {
+        let cases: [(String, Result<URL, UpdateError>, UpdateError)] = [
+            ("two apps", verify(items: [extracted, URL(fileURLWithPath: "/tmp/update/Other.app")]), .severalApps(count: 2)),
+            ("zero apps", verify(items: []), .noApp),
+            ("other item", verify(items: [extracted, URL(fileURLWithPath: "/tmp/update/run.sh")]), .unexpectedItems),
+            ("renamed app", verify(items: [URL(fileURLWithPath: "/tmp/update/Other.app")]), .unexpectedItems),
+            ("wrong bundle id", verify(id: "com.example.evil"), .wrongBundleID(found: "com.example.evil")),
+            ("no bundle id", verify(id: nil), .wrongBundleID(found: nil)),
+            ("version not release", verify(version: "1.18.1"), .versionMismatch(found: "1.18.1", expected: "1.18.0")),
+            ("no version", verify(version: nil), .versionMismatch(found: nil, expected: "1.18.0")),
+            ("equal to current", verify(version: "1.17.1", current: "1.17.1", releaseVersion: "1.17.1"), .notNewer(found: "1.17.1", current: "1.17.1")),
+            ("older than current", verify(version: "1.16.0", current: "1.17.1", releaseVersion: "1.16.0"), .notNewer(found: "1.16.0", current: "1.17.1")),
+            ("invalid signature", verify(reader: FakeReader(valid: false)), .invalidSignature),
+            ("unreadable signature", verify(reader: FakeReader(teamThrows: true)), .invalidSignature),
+            ("other team", verify(reader: FakeReader(team: "ZZZZZ99999")), .otherTeam(found: "ZZZZZ99999")),
+            ("ad-hoc (no team)", verify(reader: FakeReader(team: nil)), .otherTeam(found: nil)),
+            ("empty required team", verify(requiredTeam: ""), .noTeamID),
+            ("not notarized", verify(reader: FakeReader(notarized: false)), .notNotarized)
+        ]
+        var messages = Set<String>()
+        for (label, result, expected) in cases {
+            XCTAssertEqual(result, .failure(expected), label)
+            messages.insert(expected.localizedDescription)
+        }
+        let distinctCases = Set(cases.map { "\($0.2)".prefix(while: { $0 != "(" }) })
+        XCTAssertEqual(distinctCases.count, 10)
+        XCTAssertTrue(messages.allSatisfy { !$0.isEmpty })
+    }
+}
+
+/// The live service's file handling, without network: unpacking a local zip, the work folder,
+/// and refusals that must not touch anything.
+@MainActor
+final class LiveUpdateServiceFileTests: XCTestCase {
+    private struct TrustingReader: CodeSignatureReading {
+        func teamID(of url: URL) throws -> String? { "ABCDE12345" }
+        func isValid(_ url: URL) -> Bool { true }
+        func isNotarized(_ url: URL) -> Bool { true }
+    }
+
+    private let release = ReleaseInfo(
+        tagName: "v1.18.0",
+        name: nil,
+        body: nil,
+        htmlURL: URL(string: "https://github.com/jozeta/Lada-desktop-mac/releases/tag/v1.18.0")!,
+        assets: []
+    )
+
+    private func service(team: String? = "ABCDE12345") -> LiveUpdateService {
+        LiveUpdateService(reader: TrustingReader(), runningTeamID: { team }, currentVersion: SemanticVersion(parsing: "1.17.1"))
+    }
+
+    private func makeApp(named name: String, in folder: URL, id: String = "app.lada.desktop", version: String = "1.18.0") throws {
+        let contents = folder.appendingPathComponent(name).appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let plist: [String: Any] = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+    }
+
+    /// Zips `source`'s contents into a fresh work folder, as a download would leave it.
+    private func zipIntoWorkFolder(_ source: URL) async throws -> URL {
+        let folder = try LiveUpdateService.makeWorkFolder()
+        let zip = folder.appendingPathComponent("update.zip")
+        let items = try FileManager.default.contentsOfDirectory(atPath: source.path)
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("LadaZipSource-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        for item in items {
+            try FileManager.default.copyItem(at: source.appendingPathComponent(item), to: staging.appendingPathComponent(item))
+        }
+        let result = try await CommandRunner.shared.execute(
+            executablePath: "/usr/bin/ditto",
+            arguments: ["-c", "-k", "--norsrc", staging.path, zip.path]
+        )
+        XCTAssertEqual(result.exitStatus, 0, result.stderr)
+        return zip
+    }
+
+    private func scratch() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LadaUpdateTest-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    func testExtractsAndVerifiesOneApp() async throws {
+        let source = try scratch()
+        try makeApp(named: "Lada.app", in: source)
+        let zip = try await zipIntoWorkFolder(source)
+        let folder = try XCTUnwrap(LiveUpdateService.workFolder(containing: zip))
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+
+        let app = try await service().extractAndVerify(zip: zip, release: release)
+        XCTAssertEqual(app.lastPathComponent, "Lada.app")
+        XCTAssertEqual(LiveUpdateService.bundleInfo(of: app).id, "app.lada.desktop")
+        XCTAssertEqual(LiveUpdateService.bundleInfo(of: app).version, "1.18.0")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: zip.path), "the zip is removed once unpacked")
+    }
+
+    func testTwoAppsRefusedAndDownloadDeleted() async throws {
+        let source = try scratch()
+        try makeApp(named: "Lada.app", in: source)
+        try makeApp(named: "Other.app", in: source)
+        let zip = try await zipIntoWorkFolder(source)
+        let folder = try XCTUnwrap(LiveUpdateService.workFolder(containing: zip))
+
+        do {
+            _ = try await service().extractAndVerify(zip: zip, release: release)
+            XCTFail("two apps must be refused")
+        } catch let error as UpdateError {
+            XCTAssertEqual(error, .severalApps(count: 2))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testSymlinkedAppRefused() async throws {
+        let source = try scratch()
+        try FileManager.default.createSymbolicLink(
+            at: source.appendingPathComponent("Lada.app"),
+            withDestinationURL: URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        )
+        let zip = try await zipIntoWorkFolder(source)
+        let folder = try XCTUnwrap(LiveUpdateService.workFolder(containing: zip))
+
+        do {
+            _ = try await service().extractAndVerify(zip: zip, release: release)
+            XCTFail("a symlink must be refused")
+        } catch let error as UpdateError {
+            XCTAssertEqual(error, .unexpectedItems)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testNoRunningTeamRefused() async throws {
+        let source = try scratch()
+        try makeApp(named: "Lada.app", in: source)
+        let zip = try await zipIntoWorkFolder(source)
+        let folder = try XCTUnwrap(LiveUpdateService.workFolder(containing: zip))
+
+        do {
+            _ = try await service(team: nil).extractAndVerify(zip: zip, release: release)
+            XCTFail("without a running Team ID nothing is trusted")
+        } catch let error as UpdateError {
+            XCTAssertEqual(error, .noTeamID)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testZipOutsideWorkFolderIsRefusedAndLeftAlone() async throws {
+        let source = try scratch()
+        let zip = source.appendingPathComponent("update.zip")
+        try Data("not a zip".utf8).write(to: zip)
+        do {
+            _ = try await service().extractAndVerify(zip: zip, release: release)
+            XCTFail("expected a refusal")
+        } catch let error as UpdateError {
+            guard case .extractFailed = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: zip.path))
+    }
+
+    func testInstallRefusesAppOutsideWorkFolderWithoutTouchingAnything() throws {
+        let source = try scratch()
+        try makeApp(named: "Lada.app", in: source)
+        let target = try scratch()
+        try makeApp(named: "Lada.app", in: target, version: "1.17.1")
+        let installed = target.appendingPathComponent("Lada.app")
+
+        XCTAssertThrowsError(try service().install(source.appendingPathComponent("Lada.app"), replacing: installed))
+        XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.appendingPathComponent("Lada.app").path))
+    }
+
+    func testCodeSignatureReaderOnRealAndUnsignedBundles() throws {
+        let reader = CodeSignatureReader()
+        let calculator = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        XCTAssertTrue(reader.isValid(calculator))
+
+        let source = try scratch()
+        try makeApp(named: "Lada.app", in: source)
+        let unsigned = source.appendingPathComponent("Lada.app")
+        XCTAssertFalse(reader.isValid(unsigned))
+        XCTAssertFalse(reader.isNotarized(unsigned))
+        XCTAssertNil(try? reader.teamID(of: unsigned))
+    }
+
+    func testWorkFolderContainment() {
+        let temp = FileManager.default.temporaryDirectory
+        let folder = temp.appendingPathComponent("LadaUpdate-ABC")
+        XCTAssertEqual(LiveUpdateService.workFolder(containing: folder.appendingPathComponent("update.zip"))?.standardizedFileURL.path, folder.standardizedFileURL.path)
+        XCTAssertTrue(LiveUpdateService.isInsideWorkFolder(folder.appendingPathComponent("extracted/Lada.app")))
+        XCTAssertFalse(LiveUpdateService.isInsideWorkFolder(folder))
+        XCTAssertNil(LiveUpdateService.workFolder(containing: temp.appendingPathComponent("Other/update.zip")))
+        XCTAssertNil(LiveUpdateService.workFolder(containing: folder.appendingPathComponent("../Other/update.zip")))
+        XCTAssertNil(LiveUpdateService.workFolder(containing: URL(fileURLWithPath: "/Applications/LadaUpdate-x/Lada.app")))
+    }
+
+    func testMockServiceRecordsWithoutTouchingAnything() async throws {
+        let mock = MockUpdateService()
+        let release = try await mock.latestRelease()
+        guard case .available(_, let asset) = UpdateDecisions.availability(current: SemanticVersion(parsing: AppVersion.marketing)!, release: release) else {
+            return XCTFail("the sample release is newer than the running version")
+        }
+        var fractions: [Double] = []
+        let zip = try await mock.download(asset) { fractions.append($0) }
+        XCTAssertEqual(fractions, [1])
+        mock.verificationOutcome = .failure(.notNotarized)
+        do {
+            _ = try await mock.extractAndVerify(zip: zip, release: release)
+            XCTFail("expected the set outcome")
+        } catch let error as UpdateError {
+            XCTAssertEqual(error, .notNotarized)
+        }
+        try mock.install(URL(fileURLWithPath: "/tmp/x/Lada.app"), replacing: URL(fileURLWithPath: "/Applications/Lada.app"))
+        mock.relaunch(URL(fileURLWithPath: "/Applications/Lada.app"))
+        XCTAssertEqual(mock.installs.count, 1)
+        XCTAssertEqual(mock.relaunches.count, 1)
+    }
+}

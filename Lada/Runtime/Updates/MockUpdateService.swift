@@ -1,0 +1,64 @@
+import Foundation
+
+/// The updater for Mock Sandbox mode and tests: no network, no files, nothing installed.
+@MainActor
+public final class MockUpdateService: UpdateService {
+    public var release: ReleaseInfo
+    /// What `latestRelease()` throws instead of returning `release`, e.g. to act offline.
+    public var checkError: UpdateError?
+    /// What `extractAndVerify` returns or throws.
+    public var verificationOutcome: Result<URL, UpdateError>
+    public var installError: UpdateError?
+    public private(set) var downloadedAssets: [ReleaseInfo.Asset] = []
+    public private(set) var installs: [(app: URL, bundleURL: URL)] = []
+    public private(set) var relaunches: [URL] = []
+
+    public init(release: ReleaseInfo = MockUpdateService.sampleRelease(), verificationOutcome: Result<URL, UpdateError>? = nil) {
+        self.release = release
+        self.verificationOutcome = verificationOutcome
+            ?? .success(FileManager.default.temporaryDirectory.appendingPathComponent("LadaMockUpdate/Lada.app"))
+    }
+
+    /// A release one minor version above the running one, with its zip.
+    public static func sampleRelease(current: String = AppVersion.marketing) -> ReleaseInfo {
+        let running = SemanticVersion(parsing: current) ?? SemanticVersion(major: 0, minor: 0, patch: 0)
+        let next = SemanticVersion(major: running.major, minor: running.minor + 1, patch: 0)
+        let tag = "v\(next)"
+        let base = "https://github.com/jozeta/Lada-desktop-mac/releases"
+        return ReleaseInfo(
+            tagName: tag,
+            name: "Låda \(tag)",
+            body: "Sample release notes for Mock Sandbox mode.",
+            htmlURL: URL(string: "\(base)/tag/\(tag)")!,
+            assets: [ReleaseInfo.Asset(
+                name: ReleaseInfo.assetName(for: next),
+                browserDownloadURL: URL(string: "\(base)/download/\(tag)/\(ReleaseInfo.assetName(for: next))")!,
+                size: 5_000_000
+            )]
+        )
+    }
+
+    public func latestRelease() async throws -> ReleaseInfo {
+        if let checkError { throw checkError }
+        return release
+    }
+
+    public func download(_ asset: ReleaseInfo.Asset, progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
+        downloadedAssets.append(asset)
+        progress(1)
+        return FileManager.default.temporaryDirectory.appendingPathComponent("LadaMockUpdate/\(asset.name)")
+    }
+
+    public func extractAndVerify(zip: URL, release: ReleaseInfo) async throws -> URL {
+        try verificationOutcome.get()
+    }
+
+    public func install(_ app: URL, replacing bundleURL: URL) throws {
+        if let installError { throw installError }
+        installs.append((app, bundleURL))
+    }
+
+    public func relaunch(_ bundleURL: URL) {
+        relaunches.append(bundleURL)
+    }
+}

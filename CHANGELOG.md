@@ -6,6 +6,12 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-08
+
+### Added
+
+- Groundwork for checking for updates (not visible yet)
+
 ## [1.17.0] - 2026-12-08
 
 ### Changed
