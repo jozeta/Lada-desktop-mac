@@ -86,17 +86,12 @@ public struct ImageLibraryView: View {
                 )
             } else {
                 ScrollView {
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.adaptive(minimum: 340, maximum: 500), spacing: 14)
-                        ],
-                        spacing: 14
-                    ) {
+                    LazyVGrid(columns: LibraryCardGrid.columns, spacing: LibraryCardGrid.spacing) {
                         ForEach(filteredAndSortedRepositories) { item in
                             repositoryCard(for: item)
                         }
                     }
-                    .padding(18)
+                    .padding(LibraryCardGrid.padding)
                 }
             }
         }
@@ -225,102 +220,35 @@ public struct ImageLibraryView: View {
         }
     }
 
-    private func badgeView(_ badge: ImageLibraryCardModel.Badge) -> some View {
-        let color = badgeColor(badge)
-        return Text(badge.title)
-            .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(Capsule().fill(color.opacity(0.14)))
-    }
-
-    private func pullMenu(for item: DockerHubRepositoryItem, model: ImageLibraryCardModel) -> some View {
-        Menu(
-            content: {
-                ForEach(model.otherTags, id: \.self) { tag in
-                    Button(tag) { pullImageDirectly(item: item, tag: tag) }
-                }
-            },
-            label: {
-                Text("Pull").font(.system(size: 11, weight: .medium))
-            },
-            primaryAction: {
-                pullImageDirectly(item: item, tag: model.recommendedTag)
-            }
-        )
-        .menuStyle(.button)
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .fixedSize()
-        .disabled(pullingSlug != nil)
-        .help("Pull \(item.imageReference(forTag: model.recommendedTag)); the arrow lists other tags")
-        .accessibilityIdentifier(AccessibilityID.imageLibraryPullMenu(item.slug))
-    }
-
-    private func deployMenu(for item: DockerHubRepositoryItem, model: ImageLibraryCardModel) -> some View {
-        Menu(
-            content: {
-                ForEach(model.otherTags, id: \.self) { tag in
-                    Button(tag) { deployRepository(item: item, tag: tag) }
-                }
-            },
-            label: {
-                Label("Deploy", systemImage: "play.fill").font(.system(size: 11, weight: .semibold))
-            },
-            primaryAction: {
-                deployRepository(item: item, tag: model.recommendedTag)
-            }
-        )
-        .menuStyle(.button)
-        .buttonStyle(.borderedProminent)
-        .tint(NordicTheme.accent(for: appState.preferences.accentThemeChoice))
-        .controlSize(.small)
-        .fixedSize()
-        .help("Deploy \(item.imageReference(forTag: model.recommendedTag)); the arrow lists other tags")
-        .accessibilityIdentifier(AccessibilityID.imageLibraryDeployMenu(item.slug))
-    }
-
     private func repositoryCard(for item: DockerHubRepositoryItem) -> some View {
         let model = ImageLibraryCardModel(item: item, pulledReferences: pulledReferences)
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(item.slug)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(NordicTheme.primaryText)
-                if let badge = model.badge {
-                    badgeView(badge)
-                }
-            }
-
-            Text(item.description)
-                .font(.system(size: 12))
-                .foregroundStyle(NordicTheme.secondaryText)
-                .lineLimit(2)
-                .frame(minHeight: 32, alignment: .topLeading)
-
-            HStack(spacing: 6) {
-                Text(model.metaLine)
-                    .font(NordicTheme.monoFontSmall)
-                    .foregroundStyle(NordicTheme.secondaryText)
-                    .lineLimit(1)
-                if model.isPulled {
-                    Text("· Pulled")
-                        .font(NordicTheme.monoFontSmall)
-                        .foregroundStyle(NordicTheme.statusGreen)
-                }
-                Spacer()
-            }
-
-            HStack(spacing: 8) {
-                Spacer()
-                pullMenu(for: item, model: model)
-                deployMenu(for: item, model: model)
-            }
-        }
-        .padding(14)
-        .nordicSurface()
+        let recommended = item.imageReference(forTag: model.recommendedTag)
+        let pull = LibraryCardAction(
+            title: "Pull",
+            isDisabled: pullingSlug != nil,
+            help: model.otherTags.isEmpty ? "Pull \(recommended)" : "Pull \(recommended); the arrow lists other tags",
+            items: model.otherTags.map { tag in .init(title: tag) { pullImageDirectly(item: item, tag: tag) } },
+            accessibilityID: AccessibilityID.imageLibraryPullMenu(item.slug),
+            perform: { pullImageDirectly(item: item, tag: model.recommendedTag) }
+        )
+        let deploy = LibraryCardAction(
+            title: "Deploy",
+            systemImage: "play.fill",
+            isProminent: true,
+            help: model.otherTags.isEmpty ? "Deploy \(recommended)" : "Deploy \(recommended); the arrow lists other tags",
+            items: model.otherTags.map { tag in .init(title: tag) { deployRepository(item: item, tag: tag) } },
+            accessibilityID: AccessibilityID.imageLibraryDeployMenu(item.slug),
+            perform: { deployRepository(item: item, tag: model.recommendedTag) }
+        )
+        return LibraryCard(
+            title: item.slug,
+            badge: model.badge.map { LibraryCardBadge(title: $0.title, color: badgeColor($0)) },
+            description: item.description,
+            metaLine: model.metaLine,
+            metaNote: model.isPulled ? LibraryCardBadge(title: "Pulled", color: NordicTheme.statusGreen) : nil,
+            accent: NordicTheme.accent(for: appState.preferences.accentThemeChoice),
+            actions: [pull, deploy]
+        )
     }
 
     // MARK: - Actions

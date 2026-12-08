@@ -11,6 +11,8 @@ public struct StacksView: View {
     @State private var newStackName = ""
     /// Files outside the stack's folder waiting for Allow before the start goes ahead.
     @State private var outsidePathsToConfirm: [String] = []
+    @State private var gallerySearch = ""
+    @State private var galleryFilter: StackLibraryFilter = .all
 
     enum ServiceEditTarget: Identifiable {
         case add
@@ -416,52 +418,115 @@ public struct StacksView: View {
             }
             .nordicPanel()
 
-            // 2. Templates
-            VStack(alignment: .leading, spacing: NordicTheme.Spacing.m) {
-                Label("Or start from a template", systemImage: "doc.on.doc")
-                    .font(.system(size: 14, weight: .semibold))
-                Text("A ready-made stack you can adjust before starting. Passwords are generated for you.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(NordicTheme.secondaryText)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: NordicTheme.Spacing.m)], spacing: NordicTheme.Spacing.m) {
-                    ForEach(ComposeStackTemplate.allTemplates) { template in
-                        templateCard(template)
-                    }
-                }
-            }
-            .nordicPanel()
+            // 2. Templates and recent files
+            gallery
         }
         .padding(NordicTheme.Spacing.l)
     }
 
-    private func templateCard(_ template: ComposeStackTemplate) -> some View {
-        let services = ComposeParser.parse(yaml: template.yamlContent).services
-        return Button {
-            work.useTemplate(template)
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(template.title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(NordicTheme.primaryText)
-                Text(template.subtitle)
-                    .font(.system(size: 11.5))
+    private var galleryCards: (recent: [StackLibraryCardModel], templates: [StackLibraryCardModel]) {
+        let recent = work.recentFiles.map { StackLibraryCardModel(recent: $0) }
+        let templates = ComposeStackTemplate.allTemplates.map(StackLibraryCardModel.init(template:))
+        return (recent.filter { $0.matches(query: gallerySearch, filter: galleryFilter) },
+                templates.filter { $0.matches(query: gallerySearch, filter: galleryFilter) })
+    }
+
+    /// Templates and recently opened compose files as library cards, with a search field and a filter.
+    private var gallery: some View {
+        let cards = galleryCards
+        return VStack(alignment: .leading, spacing: NordicTheme.Spacing.m) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Or start from a template or a recent file")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("A ready-made stack you can adjust before starting. Passwords are generated for you.")
+                    .font(.system(size: 12))
                     .foregroundStyle(NordicTheme.secondaryText)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Text(services.map(\.serviceName).joined(separator: " · "))
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
             }
-            .padding(NordicTheme.Spacing.m)
-            .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
-            .nordicSurface()
-            .contentShape(Rectangle())
+            HStack(spacing: 12) {
+                gallerySearchField
+                Spacer()
+                Picker("Show:", selection: $galleryFilter) {
+                    ForEach(StackLibraryFilter.allCases) { filter in
+                        Text(filter.rawValue).tag(filter)
+                    }
+                }
+                .frame(width: 165)
+                .controlSize(.small)
+                .accessibilityIdentifier(AccessibilityID.stacksGalleryFilter)
+            }
+            if cards.recent.isEmpty && cards.templates.isEmpty {
+                Text(galleryFilter == .recent && gallerySearch.isEmpty
+                     ? "No recent compose files yet. Files you open or save appear here."
+                     : "No templates or recent files match.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(NordicTheme.secondaryText)
+                    .padding(.vertical, NordicTheme.Spacing.s)
+            }
+            if !cards.recent.isEmpty {
+                LibrarySectionHeader("Recent", count: cards.recent.count)
+                cardGrid(cards.recent)
+            }
+            if !cards.templates.isEmpty {
+                LibrarySectionHeader("Templates", count: cards.templates.count)
+                cardGrid(cards.templates)
+            }
         }
-        .buttonStyle(.plain)
-        .nordicHoverHighlight(accent: accent)
-        .help("Use this template")
+        .accessibilityIdentifier(AccessibilityID.stacksGallery)
+    }
+
+    private var gallerySearchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(NordicTheme.secondaryText)
+            TextField("Search templates and recent files", text: $gallerySearch)
+                .textFieldStyle(.plain)
+                .frame(minWidth: 240, maxWidth: 360)
+                .accessibilityIdentifier(AccessibilityID.stacksGallerySearch)
+            if !gallerySearch.isEmpty {
+                Button {
+                    gallerySearch = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(NordicTheme.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Clear the search")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .nordicSurface(cornerRadius: NordicTheme.Radius.control)
+    }
+
+    private func cardGrid(_ cards: [StackLibraryCardModel]) -> some View {
+        LazyVGrid(columns: LibraryCardGrid.columns, spacing: LibraryCardGrid.spacing) {
+            ForEach(cards) { card in
+                LibraryCard(
+                    systemImage: card.isRecent ? "doc.text" : "square.stack.3d.up",
+                    title: card.title,
+                    description: card.description,
+                    metaLine: card.metaLine,
+                    accent: accent,
+                    actions: [LibraryCardAction(
+                        title: "Open",
+                        isProminent: true,
+                        help: card.isRecent ? "Open this compose file" : "Open this template to adjust and start it",
+                        accessibilityID: AccessibilityID.stacksGalleryOpen(card.id),
+                        perform: { open(card) }
+                    )]
+                )
+            }
+        }
+    }
+
+    private func open(_ card: StackLibraryCardModel) {
+        switch card.source {
+        case .template(let id):
+            if let template = ComposeStackTemplate.allTemplates.first(where: { $0.id == id }) { work.useTemplate(template) }
+        case .recent(let url):
+            work.open(url)
+            work.tab = .services
+        }
     }
 
     private func createOwnStack() {

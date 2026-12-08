@@ -6,6 +6,27 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-08
+
+### Changed
+
+- **Compose Stacks** and the **VM Library** page use the Image Library's card design: the same
+  adaptive grid of cards with a title, one badge, a two-line description, one meta line and the
+  action at the bottom right
+- Compose Stacks: templates and recently opened compose files are cards under **Templates** and
+  **Recent**, with a search field and a Show filter (All, Templates, Recent); each card shows the
+  number of services and the host ports its compose file publishes, and **Open** opens it. The
+  editor tabs are unchanged
+- VM Library: images are cards grouped under **macOS**, **Linux** and **Custom**, with a badge
+  (Downloaded, Downloading 42% with a progress bar, Not available right now), the version, size and
+  architecture, and one button (Download, Use for New VM…, Cancel, Retry) whose arrow holds Delete,
+  Show in Finder and Copy URL. The page has a title and description like the other pages.
+  **Settings → VM Images** keeps its compact list
+- **Use for New VM…** on a downloaded image opens the New VM wizard on Virtual Machines with that
+  image chosen
+- Image Library: a card's Pull or Deploy button without other tags is a plain button, with no
+  empty arrow
+
 ## [1.20.0] - 2026-12-08
 
 ### Added

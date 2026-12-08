@@ -45,6 +45,12 @@ struct VMLibraryRow: Identifiable, Equatable {
     var progress: Double?
     var isDuplicate: Bool
     var actions: [VMLibraryAction]
+    /// The version the catalog or the library entry reports.
+    var version: String?
+    /// "16.8 GB" or "size unknown"; nil when the image isn't available.
+    var sizeText: String?
+    /// Where a catalog image downloads from.
+    var downloadURL: URL?
 
     var id: String { image.id }
     var title: String { image.title }
@@ -64,7 +70,13 @@ enum VMLibraryModel {
         let duplicates = duplicateIDs(in: library)
         return [VMKind.linux, .macOS].flatMap { kind in
             VMWizardImageRow.rows(kind: kind, catalog: catalog, library: library, downloads: downloads, isMissing: isMissing)
-                .map { row(for: $0, duplicates: duplicates) }
+                .map { image in
+                    var row = row(for: image, duplicates: duplicates)
+                    let offered = catalog.first { $0.id == image.catalogID }
+                    row.version = offered?.version ?? image.libraryEntry?.version
+                    row.downloadURL = offered?.downloadURL
+                    return row
+                }
         }
     }
 
@@ -111,7 +123,7 @@ enum VMLibraryModel {
             break
         }
         return VMLibraryRow(image: image, detail: detail, statusText: statusText, progress: progress,
-                            isDuplicate: isDuplicate, actions: actions)
+                            isDuplicate: isDuplicate, actions: actions, sizeText: size)
     }
 
     // MARK: Duplicates

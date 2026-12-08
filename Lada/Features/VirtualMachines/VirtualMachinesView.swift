@@ -4,6 +4,8 @@ import SwiftUI
 public struct VirtualMachinesView: View {
     @ObservedObject var appState: AppState
     @State private var showCreateSheet = false
+    /// The wizard's starting choices; set when the VM Library hands over an image.
+    @State private var createModel = VMWizardModel()
 
     public init(appState: AppState) {
         self.appState = appState
@@ -56,14 +58,30 @@ public struct VirtualMachinesView: View {
         .onAppear {
             service.refresh()
             selectFirstIfNeeded()
+            consumePendingNewVM()
+        }
+        .onChange(of: appState.pendingNewVM) { _, _ in consumePendingNewVM() }
+        .onChange(of: showCreateSheet) { _, shown in
+            if !shown { createModel = VMWizardModel() }
         }
         .onChange(of: machines.map(\.id)) { _, _ in selectFirstIfNeeded() }
         .sheet(isPresented: $showCreateSheet) {
-            CreateVMSheet(appState: appState, onCancel: { showCreateSheet = false }) { config, image in
+            CreateVMSheet(appState: appState, model: createModel, onCancel: { showCreateSheet = false }) { config, image in
                 showCreateSheet = false
                 create(config, image: image)
             }
         }
+    }
+
+    /// Opens the wizard with the image "Use for New VM…" chose on the VM Library page.
+    private func consumePendingNewVM() {
+        guard let pending = appState.pendingNewVM else { return }
+        appState.pendingNewVM = nil
+        var model = VMWizardModel()
+        model.kind = pending.kind
+        model.image = pending.image
+        createModel = model
+        showCreateSheet = true
     }
 
     private func selectFirstIfNeeded() {

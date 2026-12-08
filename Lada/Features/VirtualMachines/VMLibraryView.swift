@@ -4,10 +4,14 @@ import UniformTypeIdentifiers
 
 /// The VM image library: catalog and custom installer images with their status and size,
 /// Download / Cancel / Delete / Remove, Add Custom Image…, the space used and Show in Finder.
-/// Shown in Settings → VM Images and as the VM Library page; the data comes from `VMLibraryModel`.
+/// Settings → VM Images shows it as a compact table, the VM Library page as library cards; the
+/// data comes from `VMLibraryModel` either way.
 struct VMLibraryView: View {
+    enum Layout { case table, cards }
+
     @ObservedObject var appState: AppState
     var title = "VM Images"
+    var layout: Layout = .table
     @State private var problem: String?
     @State private var pendingDelete: PendingDelete?
 
@@ -24,20 +28,45 @@ struct VMLibraryView: View {
     var body: some View {
         let rows = VMLibraryModel.rows(catalog: images.catalog, library: images.library,
                                        downloads: images.downloads, isMissing: images.isMissing)
+        Group {
+            switch layout {
+            case .table: table(rows)
+            case .cards: cardsPage(rows)
+            }
+        }
+        .accessibilityIdentifier(AccessibilityID.vmLibraryPage)
+        .task { await images.refreshCatalog() }
+        .confirmationDialog(
+            "Delete “\(pendingDelete?.name ?? "")”?",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingDelete
+        ) { pending in
+            Button("Delete", role: .destructive) {
+                pendingDelete = nil
+                run(pending.action)
+            }
+            .accessibilityIdentifier(AccessibilityID.vmLibraryConfirmDelete)
+        } message: { pending in
+            Text([pending.warning, "The file is deleted from this Mac."].compactMap { $0 }.joined(separator: " "))
+        }
+    }
+
+    private var storedText: String {
+        "Stored in \(folderForDisplay) · \(VMLibraryModel.usedText(images.usedBytes()))"
+    }
+
+    // MARK: Table (Settings)
+
+    private func table(_ rows: [VMLibraryRow]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 NordicSectionHeader(
                     title,
-                    subtitle: "Stored in \(folderForDisplay) · \(VMLibraryModel.usedText(images.usedBytes()))",
+                    subtitle: storedText,
                     info: "Installer images for virtual machines. Downloaded images stay here and are reused by later VMs; custom images are used where they are and never copied or deleted.")
                 Spacer()
-                Button {
-                    showFolderInFinder()
-                } label: {
-                    Label("Show in Finder", systemImage: "folder")
-                }
-                .controlSize(.small)
-                .accessibilityIdentifier(AccessibilityID.vmLibraryShowInFinder)
+                showFolderButton
             }
 
             VStack(spacing: 0) {
@@ -61,13 +90,7 @@ struct VMLibraryView: View {
             }
 
             HStack {
-                Button {
-                    addCustom()
-                } label: {
-                    Label("Add Custom Image…", systemImage: "plus")
-                }
-                .controlSize(.small)
-                .accessibilityIdentifier(AccessibilityID.vmLibraryAddCustom)
+                addCustomButton
                 Spacer()
             }
 
@@ -78,21 +101,131 @@ struct VMLibraryView: View {
         }
         .padding(14)
         .nordicSurface()
-        .accessibilityIdentifier(AccessibilityID.vmLibraryPage)
-        .task { await images.refreshCatalog() }
-        .confirmationDialog(
-            "Delete “\(pendingDelete?.name ?? "")”?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingDelete
-        ) { pending in
-            Button("Delete", role: .destructive) {
-                pendingDelete = nil
-                run(pending.action)
+    }
+
+    // MARK: Cards (VM Library page)
+
+    private func cardsPage(_ rows: [VMLibraryRow]) -> some View {
+        let groups = VMLibraryCardModel.groups(rows.map(VMLibraryCardModel.init(row:)))
+        return VStack(spacing: 0) {
+            pageHeader
+            Divider().overlay(NordicTheme.borderSubtle)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    notes
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(groups, id: \.group) { group in
+                            LibrarySectionHeader(group.group.title, count: group.cards.count)
+                            LazyVGrid(columns: LibraryCardGrid.columns, spacing: LibraryCardGrid.spacing) {
+                                ForEach(group.cards) { card in libraryCard(card) }
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(AccessibilityID.vmLibraryList)
+                    Text(VMLibraryModel.serversNote)
+                        .font(.system(size: 11))
+                        .foregroundStyle(NordicTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(LibraryCardGrid.padding)
             }
-            .accessibilityIdentifier(AccessibilityID.vmLibraryConfirmDelete)
-        } message: { pending in
-            Text([pending.warning, "The file is deleted from this Mac."].compactMap { $0 }.joined(separator: " "))
+        }
+    }
+
+    /// Title and one-line description like the other pages, with where the images are stored.
+    private var pageHeader: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(NordicTheme.primaryText)
+                Text("Installer images for virtual machines: download macOS and Linux once, then reuse them for every new VM.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(NordicTheme.secondaryText)
+                Text(storedText)
+                    .font(NordicTheme.monoFontSmall)
+                    .foregroundStyle(NordicTheme.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            addCustomButton
+            showFolderButton
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .nordicBar()
+    }
+
+    @ViewBuilder
+    private var notes: some View {
+        if let note = images.catalogNote {
+            Label(note, systemImage: "wifi.slash")
+                .font(.system(size: 11.5))
+                .foregroundStyle(NordicTheme.statusAmber)
+        }
+        if let problem {
+            Text(problem)
+                .font(.system(size: 11.5))
+                .foregroundStyle(NordicTheme.statusAmber)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var addCustomButton: some View {
+        Button {
+            addCustom()
+        } label: {
+            Label("Add Custom Image…", systemImage: "plus")
+        }
+        .controlSize(.small)
+        .accessibilityIdentifier(AccessibilityID.vmLibraryAddCustom)
+    }
+
+    private var showFolderButton: some View {
+        Button {
+            showFolderInFinder()
+        } label: {
+            Label("Show in Finder", systemImage: "folder")
+        }
+        .controlSize(.small)
+        .accessibilityIdentifier(AccessibilityID.vmLibraryShowInFinder)
+    }
+
+    private func libraryCard(_ card: VMLibraryCardModel) -> some View {
+        let primary = card.primary.map { action in
+            LibraryCardAction(
+                title: action.title,
+                isProminent: true,
+                items: card.secondary.map { item in
+                    LibraryCardAction.Item(title: item.title, isDestructive: item.isDestructive) { perform(item, card.row) }
+                },
+                accessibilityID: AccessibilityID.vmLibraryAction,
+                perform: { perform(action, card.row) }
+            )
+        }
+        return LibraryCard(
+            systemImage: card.group == .macOS ? "apple.logo" : (card.group == .linux ? "terminal" : "opticaldiscdrive"),
+            title: card.title,
+            badge: card.badge.map { LibraryCardBadge(title: $0.title, color: badgeColor($0)) },
+            description: card.description,
+            metaLine: card.metaLine,
+            progress: card.progress,
+            accent: accent,
+            actions: primary.map { [$0] } ?? [],
+            isDimmed: card.isDimmed
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AccessibilityID.vmLibraryRow)
+    }
+
+    private func badgeColor(_ badge: VMLibraryCardModel.Badge) -> Color {
+        switch badge {
+        case .downloaded, .inLibrary: return NordicTheme.statusGreen
+        case .downloading: return accent
+        case .failed, .missing, .duplicate: return NordicTheme.statusAmber
+        case .unavailable: return NordicTheme.secondaryText
         }
     }
 
@@ -101,6 +234,20 @@ struct VMLibraryView: View {
     }
 
     // MARK: Actions
+
+    private func perform(_ action: VMLibraryCardModel.Action, _ row: VMLibraryRow) {
+        switch action {
+        case .library(let libraryAction):
+            perform(libraryAction, row)
+        case .useForNewVM(let choice):
+            appState.presentNewVM(kind: row.image.kind, image: choice)
+        case .showInFinder:
+            if let entry = row.image.libraryEntry { showInFinder(entry) }
+        case .copyURL(let url):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        }
+    }
 
     private func perform(_ action: VMLibraryAction, _ row: VMLibraryRow) {
         guard action.isDestructive else { return run(action) }
@@ -258,11 +405,6 @@ struct VMLibraryPage: View {
     @ObservedObject var appState: AppState
 
     var body: some View {
-        ScrollView {
-            VMLibraryView(appState: appState, title: "VM Library")
-                .frame(maxWidth: 900, alignment: .leading)
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        VMLibraryView(appState: appState, title: "VM Library", layout: .cards)
     }
 }

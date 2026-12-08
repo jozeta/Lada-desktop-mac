@@ -35,6 +35,9 @@ public final class AppState: ObservableObject {
     @Published public var globalSearchQuery: String = ""
     /// A search for the Image Library to run when it next appears (set by universal search).
     @Published public var pendingLibrarySearch: String?
+    /// The New VM wizard's kind and image, set by "Use for New VM…" on the VM Library page and
+    /// opened by Virtual Machines when it next appears.
+    @Published var pendingNewVM: PendingNewVM?
     /// Bumped by a user refresh (toolbar, ⌘R) so open views also reload what they fetched
     /// themselves: logs, a folder listing, stack logs.
     @Published public private(set) var refreshGeneration = 0
@@ -1245,6 +1248,12 @@ public final class AppState: ObservableObject {
 
     // MARK: - Dockerfile Drag-and-Drop & One-Click Build + Deploy
 
+    /// Opens the New VM wizard on Virtual Machines with an image from the VM Library chosen.
+    func presentNewVM(kind: VMKind, image: VMImageChoice) {
+        pendingNewVM = PendingNewVM(kind: kind, image: image)
+        selectedSection = .virtualMachines
+    }
+
     public func presentCreateContainer(with request: ContainerCreateRequest? = nil) {
         self.createContainerInitialRequest = request
         self.showCreateContainerSheet = true
@@ -1759,4 +1768,10 @@ public final class AppState: ObservableObject {
             }
         }
     }
+}
+
+/// A New VM wizard waiting to open with this kind and image (see `AppState.presentNewVM`).
+struct PendingNewVM: Equatable {
+    let kind: VMKind
+    let image: VMImageChoice
 }

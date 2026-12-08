@@ -128,6 +128,10 @@ public enum AccessibilityID {
     public static let stacksOutsidePaths = "lada.stacks.outsidePaths"
     public static let stacksAllowOutsidePaths = "lada.stacks.outsidePaths.allow"
     public static let stacksCancelStart = "lada.stacks.cancelStart"
+    public static let stacksGallery = "lada.stacks.gallery"
+    public static let stacksGallerySearch = "lada.stacks.gallery.search"
+    public static let stacksGalleryFilter = "lada.stacks.gallery.filter"
+    public static func stacksGalleryOpen(_ cardID: String) -> String { "lada.stacks.gallery.open.\(cardID)" }
     public static let imageScanButton = "lada.images.scan"
     public static let imageScanSheet = "lada.imageScan.sheet"
     public static let imageScanProgress = "lada.imageScan.progress"
