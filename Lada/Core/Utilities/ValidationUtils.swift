@@ -124,6 +124,65 @@ public enum ValidationUtils {
         return mac.trimmingCharacters(in: .whitespaces).range(of: pattern, options: .regularExpression) != nil
     }
 
+    /// A MAC address as lowercase, colon-separated text (`02:aa:bb:cc:dd:ee`), or nil when malformed.
+    public static func normalizedMACAddress(_ mac: String) -> String? {
+        let trimmed = mac.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidMACAddress(trimmed) else { return nil }
+        return trimmed.lowercased().replacingOccurrences(of: "-", with: ":")
+    }
+
+    /// What's wrong with a MAC address for a virtual machine, in plain words, or nil. `usedBy` maps
+    /// other VMs' names to their MAC addresses (any format); a match is refused. Locally
+    /// administered addresses (second hex digit 2, 6, A or E) are recommended, not required.
+    public static func macAddressProblem(_ mac: String, usedBy others: [String: String] = [:]) -> String? {
+        guard let normalized = normalizedMACAddress(mac) else {
+            return "Enter the MAC address as six pairs of hex digits, like 02:1a:2b:3c:4d:5e."
+        }
+        let octets = normalized.split(separator: ":").compactMap { UInt8($0, radix: 16) }
+        if octets.allSatisfy({ $0 == 0 }) { return "00:00:00:00:00:00 isn't a usable MAC address." }
+        if octets.allSatisfy({ $0 == 0xFF }) { return "ff:ff:ff:ff:ff:ff is the broadcast address; use a unicast one." }
+        if let first = octets.first, first & 0x01 == 1 {
+            return "That's a multicast MAC address (its first byte is odd); use a unicast one, like 02:1a:2b:3c:4d:5e."
+        }
+        for (name, other) in others.sorted(by: { $0.key < $1.key }) where normalizedMACAddress(other) == normalized {
+            return "“\(name)” already uses \(normalized); each virtual machine needs its own MAC address."
+        }
+        return nil
+    }
+
+    /// The first and last address of an IPv4 CIDR, or nil when malformed.
+    public static func ipv4Range(_ cidr: String) -> ClosedRange<UInt32>? {
+        let trimmed = cidr.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidIPv4CIDR(trimmed) else { return nil }
+        let pieces = trimmed.split(separator: "/")
+        guard let base = IPv4.value(String(pieces[0])), let bits = UInt32(pieces[1]) else { return nil }
+        let mask: UInt32 = bits == 0 ? 0 : ~UInt32(0) << (32 - bits)
+        return (base & mask)...((base & mask) | ~mask)
+    }
+
+    /// Two IPv4 CIDRs share any address. Malformed ones never overlap.
+    public static func ipv4CIDRsOverlap(_ a: String, _ b: String) -> Bool {
+        guard let ra = ipv4Range(a), let rb = ipv4Range(b) else { return false }
+        return ra.overlaps(rb)
+    }
+
+    /// The address is the network's first address (no host bits set), like 192.168.70.0/24.
+    public static func isIPv4NetworkAddress(_ cidr: String) -> Bool {
+        guard let range = ipv4Range(cidr), let base = IPv4.value(String(cidr.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "/")[0])) else {
+            return false
+        }
+        return range.lowerBound == base
+    }
+
+    /// Inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16 (RFC 1918).
+    public static func isPrivateIPv4CIDR(_ cidr: String) -> Bool {
+        guard let range = ipv4Range(cidr) else { return false }
+        return ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"].contains { block in
+            guard let outer = ipv4Range(block) else { return false }
+            return outer.contains(range.lowerBound) && outer.contains(range.upperBound)
+        }
+    }
+
     /// Most aliases one network attachment may declare (upstream `AliasPolicy`, container 1.6).
     public static let maximumDNSAliasesPerNetwork = 32
 

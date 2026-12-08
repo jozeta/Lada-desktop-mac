@@ -411,7 +411,7 @@ final class LiveVirtualMachineFileTests: XCTestCase {
     }
 
     func testRefreshWithDuplicateIDsDoesNotTrap() async throws {
-        let service = LiveVirtualMachineService(root: root)
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
         let config = VMConfigTests.linux()
         try await service.create(config)
         let url = VMBundle.url(for: config.id, in: root)
@@ -424,7 +424,7 @@ final class LiveVirtualMachineFileTests: XCTestCase {
     }
 
     func testCreateWritesBundleAndRejectsProblems() async throws {
-        let service = LiveVirtualMachineService(root: root)
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
         var bad = VMConfigTests.linux()
         bad.installerPath = nil
         do {
@@ -441,7 +441,7 @@ final class LiveVirtualMachineFileTests: XCTestCase {
     }
 
     func testDuplicateDropsIdentityAndSavedState() async throws {
-        let service = LiveVirtualMachineService(root: root)
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
         let config = VMConfigTests.linux()
         try await service.create(config)
         let source = VMBundle(url: VMBundle.url(for: config.id, in: root))
@@ -460,7 +460,7 @@ final class LiveVirtualMachineFileTests: XCTestCase {
     }
 
     func testDetachIsRefusedWhileAStateIsSaved() async throws {
-        let service = LiveVirtualMachineService(root: root)
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
         let config = VMConfigTests.linux()
         try await service.create(config)
         try Data([1]).write(to: VMBundle(url: VMBundle.url(for: config.id, in: root)).saveFileURL)

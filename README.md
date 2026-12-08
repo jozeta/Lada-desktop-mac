@@ -8,13 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.23.1** · [Changelog](CHANGELOG.md)
+**Version: 1.24.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.23.1
+## What's new in 1.24.0
 
-This section covers 1.17.0 to 1.23.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.24.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+
+- **VM network and options groundwork (1.24.0):** new VMs get a speaker (VMs made before keep having none), VMs set to start when Låda opens start after launch (at most two macOS VMs; the rest are listed in Activity with the reason), and the Network Map shows VMs on a private VM network in that network's own zone. The settings behind the coming Network and Options steps of the New VM wizard (NAT, none or a private VM network on macOS 26, a custom MAC address, Retina display, microphone, serial console log, nested virtualization and full-size disks) are in place; the wizard and the VM's Settings tab offer them in the next version.
 
 - **Fixes (1.23.1):** dragged items on the Network Map stay put when the map changes around them, opening a network from search shows it in the list, a VM that starts gets its address as soon as macOS hands it out, and a paused VM can't be resumed by Shut Down while an update installs.
 - **VM Overview and a Virtual Machines sidebar group (1.23.0):** the sidebar's Workloads group is now called **Containers**, and a new **Virtual Machines** group holds **VM Overview** (⌘4) and Virtual Machines. VM Overview shows how many VMs run, running macOS VMs of the two macOS allows, the CPUs and memory running VMs hold of this Mac, the disk space VMs and their images take, what needs attention (a VM downloading or waiting for its image, a damaged VM, an image whose file is gone) and the latest VM activity, with Start, Resume, Save, Stop and Open for each VM. See [VM Overview](#vm-overview).
@@ -65,7 +67,7 @@ This section covers 1.17.0 to 1.23.1; see [CHANGELOG.md](CHANGELOG.md) for every
 
 ### Virtual Machines
 
-Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's restore image) virtual machines using Apple's Virtualization framework. They run while Låda is open: when you quit, Låda asks whether to save their state or shut them down. Each VM is a bundle in `~/Library/Application Support/Lada/VirtualMachines/`. Networking is NAT. macOS allows at most two macOS VMs at the same time, a limit shared with apps such as UTM and VirtualBuddy. Building from source? Run `Scripts/sign-debug.sh` after `swift build` so the debug binary may use virtualization.
+Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's restore image) virtual machines using Apple's Virtualization framework. They run while Låda is open: when you quit, Låda asks whether to save their state or shut them down. Each VM is a bundle in `~/Library/Application Support/Lada/VirtualMachines/`. Networking is NAT. New VMs have a speaker; the app asks for microphone access only when a VM with a microphone starts. macOS allows at most two macOS VMs at the same time, a limit shared with apps such as UTM and VirtualBuddy. Building from source? Run `Scripts/sign-debug.sh` after `swift build` so the debug binary may use virtualization.
 
 - **Creating a VM:** click **Create Virtual Machine**. The wizard walks through four steps: **System** (Linux or macOS, the installer image and a name), **Resources** (CPUs, memory, disk, display, limited to what this Mac allows), **Sharing** (shared folders; for Linux also Rosetta and the clipboard) and **Review**. Next stays disabled until a step is valid, with a plain-words line that says why, and finished steps can be clicked to go back. Add your own installer with **Add a custom ISO…** or **Add a custom .ipsw…**; Låda uses the file where it is.
 - **Images that aren't downloaded yet** download first: the VM appears in the list right away with the download's progress, and installs (macOS) or starts its installer in a window (Linux) once the download has been verified. If the download fails, is cancelled or Låda quits, the VM shows "Waiting for image" with the reason, Retry and Delete; it never starts without its image. Deleting a waiting VM doesn't stop the download, and Cancel Download says how many other VMs wait for it.

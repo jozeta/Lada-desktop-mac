@@ -9,11 +9,16 @@ import Observation
 public final class MockVirtualMachineService: VirtualMachineService {
     public private(set) var machines: [VMSummary] = []
 
-    public init() {}
+    /// The private networks VMs may use (nil: none exist).
+    @ObservationIgnored public var networks: (any VMNetworkService)?
+
+    public init(networks: (any VMNetworkService)? = nil) {
+        self.networks = networks
+    }
 
     /// Two sample VMs (mock only) so the section has something to show.
-    public static func withSampleMachines() -> MockVirtualMachineService {
-        let service = MockVirtualMachineService()
+    public static func withSampleMachines(networks: (any VMNetworkService)? = nil) -> MockVirtualMachineService {
+        let service = MockVirtualMachineService(networks: networks)
         let linux = VMConfig(id: UUID(uuidString: "7A1F0C55-2B1E-4B7A-9C11-000000000001")!, name: "ubuntu-dev", kind: .linux,
                              cpus: 4, memoryMB: 4096, diskGB: 64,
                              shares: [VMShare(path: "/Users/demo/Projects", readOnly: false)],
@@ -40,9 +45,12 @@ public final class MockVirtualMachineService: VirtualMachineService {
     public func refresh() {}
 
     public func create(_ config: VMConfig) async throws {
-        if let problem = VMConfigurationBuilder.problem(for: config, existingNames: machines.map(\.name)) {
+        if let problem = VMConfigurationBuilder.problem(for: config, existingNames: machines.map(\.name))
+            ?? settingsProblem(config, networks: networks) {
             throw VMErrors.failure(problem)
         }
+        var config = config
+        config.macAddress = config.macAddress.flatMap { ValidationUtils.normalizedMACAddress($0) }
         machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id),
                                   state: config.pendingImageID == nil ? .stopped : .interruptedDownload,
                                   needsInstall: config.kind == .macOS))
@@ -132,6 +140,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
             throw VMErrors.failure(problem)
         }
         config.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.macAddress = nil
         machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id), needsInstall: vm.needsInstall))
         return config.id
     }
@@ -147,6 +156,28 @@ public final class MockVirtualMachineService: VirtualMachineService {
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "detach the installer from", vm.state) }
         if vm.hasSavedState { throw VMErrors.savedStateNeedsInstaller(vm.name) }
         update(id) { $0.config?.installerPath = nil }
+    }
+
+    public func updateConfig(_ config: VMConfig) async throws {
+        let vm = try existing(config.id)
+        guard vm.canChangeSettings, let current = vm.config else { throw VMErrors.invalidState(vm.name, "change the settings of", vm.state) }
+        var changed = config
+        changed.name = changed.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        changed.macAddress = changed.macAddress.flatMap { ValidationUtils.normalizedMACAddress($0) } ?? changed.macAddress
+        if let problem = current.updateProblem(changed, hasSavedState: vm.hasSavedState)
+            ?? VMConfigurationBuilder.problem(for: changed, existingNames: machines.filter { $0.id != config.id }.map(\.name))
+            ?? settingsProblem(changed, networks: networks) {
+            throw VMErrors.failure(problem)
+        }
+        update(config.id) { $0.config = changed }
+    }
+
+    public func macAddresses() -> [UUID: String] {
+        var result: [UUID: String] = [:]
+        for vm in machines {
+            if let mac = vm.config?.macAddress { result[vm.id] = mac }
+        }
+        return result
     }
 
     public func virtualMachine(for id: UUID) -> VZVirtualMachine? { nil }

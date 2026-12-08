@@ -6,6 +6,30 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.24.0] - 2026-12-08
+
+### Added
+
+- Virtual machines (engine for the coming wizard and Settings options): each VM's settings now
+  hold a network mode (NAT, none, or a Låda private VM network), a custom MAC address, a Retina
+  display for macOS guests, a speaker and a microphone, Start when Låda opens, attaching the
+  Linux installer, nested virtualization (Linux, on Macs that support it), a serial console log
+  (`console.log` in the VM's bundle, kept under 5 MB) and a full-size disk (reserved at
+  creation, refused when the disk hasn't that much free space). VMs made by earlier versions
+  start exactly as before.
+- Private VM networks (macOS 26 or later): stored in
+  `~/Library/Application Support/Lada/VMNetworks.json`, each with a name, an IPv4 subnet (a
+  private range from /16 to /29 that overlaps no container network or other VM network) and
+  internet access on or off (host-only). Låda creates the network when the first VM on it
+  starts and releases it when the last one stops. The Network Map shows VMs on a private network
+  in that network's own zone.
+- New VMs get a speaker (VMs made before keep having none). The app asks for microphone access
+  only when a VM with a microphone starts.
+- VMs set to start when Låda opens are started after launch (at most two macOS VMs, and none
+  while an update installs); each one that can't start is listed in Activity with the reason.
+- A custom MAC address is refused when it is malformed, all zeros, multicast, broadcast or used
+  by another VM; a duplicated VM gets an automatic one.
+
 ## [1.23.1] - 2026-12-08
 
 ### Fixed

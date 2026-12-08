@@ -40,6 +40,17 @@ final class VMCreationCoordinatorTests: XCTestCase {
         XCTAssertEqual(opened, [config.id])
     }
 
+    func testStartAfterCreateOffAttachesTheInstallerWithoutStarting() async throws {
+        let entry = try await images.download(catalogID: ubuntuID)
+        let config = linux()
+        try await coordinator.create(config, image: .library(entry.id), startAfterCreate: false)
+        let vm = try XCTUnwrap(vms.machine(config.id))
+        XCTAssertEqual(vm.config?.installerPath, images.fileURL(for: entry).path)
+        XCTAssertEqual(vm.state, .stopped)
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertEqual(coordinator.activitySummary(for: config), "Created “ubuntu-dev”; its installer is attached.")
+    }
+
     func testCatalogMacOSImageDownloadsThenInstallsFromTheLibraryFile() async throws {
         images.downloadDuration = .milliseconds(200)
         let config = VMConfigTests.macOS()
@@ -300,11 +311,11 @@ final class VMPendingImageBundleTests: XCTestCase {
         var config = VMConfigTests.linux()
         config.installerPath = nil
         config.pendingImageID = "ubuntu-26.04-desktop"
-        let first = LiveVirtualMachineService(root: root)
+        let first = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
         try await first.create(config)
         XCTAssertEqual(try VMBundle(url: VMBundle.url(for: config.id, in: root)).readConfig().pendingImageID, "ubuntu-26.04-desktop")
 
-        let relaunched = LiveVirtualMachineService(root: root)
+        let relaunched = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
         relaunched.refresh()
         XCTAssertEqual(relaunched.machine(config.id)?.state, .waitingForImage("Download interrupted"))
         relaunched.markWaiting(id: config.id, reason: "Image not downloaded")
@@ -320,7 +331,7 @@ final class VMPendingImageBundleTests: XCTestCase {
         var config = VMConfigTests.linux()
         config.installerPath = nil
         config.pendingImageID = "ubuntu-26.04-desktop"
-        let service = LiveVirtualMachineService(root: root)
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
         try await service.create(config)
         service.markDownloading(id: config.id, progress: 1)
         try await service.clearPendingImage(id: config.id, installerPath: "/tmp/ubuntu.iso")

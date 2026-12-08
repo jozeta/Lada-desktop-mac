@@ -25,6 +25,44 @@ public struct VMResourceLimits: Equatable, Sendable {
     }
 }
 
+/// What this Mac supports for the optional VM devices.
+public struct VMHostSupport: Equatable, Sendable {
+    /// `VZGenericPlatformConfiguration.isNestedVirtualizationSupported`.
+    public var nestedVirtualization: Bool
+    /// vmnet's network API (macOS 26).
+    public var privateNetworks: Bool
+
+    public init(nestedVirtualization: Bool, privateNetworks: Bool) {
+        self.nestedVirtualization = nestedVirtualization
+        self.privateNetworks = privateNetworks
+    }
+
+    public static var current: VMHostSupport {
+        VMHostSupport(nestedVirtualization: VZGenericPlatformConfiguration.isNestedVirtualizationSupported,
+                      privateNetworks: LiveVMNetworkService.hostSupportsPrivateNetworks)
+    }
+}
+
+/// The devices a VM gets, decided from its settings without touching the Virtualization
+/// framework (so the mapping is unit-tested); `makeConfiguration` turns it into VZ objects.
+public struct VMDevicePlan: Equatable, Sendable {
+    public enum Display: Equatable, Sendable {
+        case virtio(width: Int, height: Int)
+        case mac(width: Int, height: Int, pixelsPerInch: Int)
+    }
+
+    public var network: VMNetworkChoice
+    /// Normalized; nil = the bundle's automatic MAC.
+    public var customMACAddress: String?
+    public var display: Display
+    public var audioOutput: Bool
+    public var audioInput: Bool
+    /// Linux: the installer ISO attached as a USB drive; nil when none or not attached.
+    public var installerPath: String?
+    public var nestedVirtualization: Bool
+    public var serialLog: Bool
+}
+
 public enum VMConfigurationBuilder {
     public static let macOSMinimumMemoryMB = 2048
     public static let macOSMinimumDiskGB = 32
@@ -59,7 +97,9 @@ public enum VMConfigurationBuilder {
         if config.kind == .macOS && config.memoryMB < macOSMinimumMemoryMB { return "macOS needs at least 2 GB of memory." }
         if config.kind == .macOS && config.diskGB < macOSMinimumDiskGB { return "macOS needs a disk of at least \(macOSMinimumDiskGB) GB." }
         if config.kind == .linux && config.diskGB < linuxMinimumDiskGB { return "Give the disk at least \(linuxMinimumDiskGB) GB." }
-        if config.displayWidth < 640 || config.displayHeight < 480 { return "Use a display of at least 640 × 480." }
+        if let problem = displayProblem(width: config.displayWidth, height: config.displayHeight) { return problem }
+        if let mac = config.macAddress, let problem = ValidationUtils.macAddressProblem(mac) { return problem }
+        if config.kind == .macOS && config.nestedVirtualization { return "Nested virtualization is for Linux virtual machines only." }
         // A VM waiting for its image gets the installer attached when the download finishes.
         if config.kind == .linux && config.pendingImageID == nil {
             guard let installer = config.installerPath, !installer.isEmpty else { return "Choose the Linux installer ISO." }
@@ -69,6 +109,48 @@ public enum VMConfigurationBuilder {
             return "Shared folder “\(share.path)” isn't a full path."
         }
         return nil
+    }
+
+    /// What's wrong with a display size, or nil.
+    public static func displayProblem(width: Int, height: Int) -> String? {
+        if width < VMDisplay.minimumWidth || height < VMDisplay.minimumHeight {
+            return "Use a display of at least \(VMDisplay.minimumWidth) × \(VMDisplay.minimumHeight)."
+        }
+        if width > VMDisplay.maximumWidth || height > VMDisplay.maximumHeight {
+            return "Use a display of at most \(VMDisplay.maximumWidth) × \(VMDisplay.maximumHeight)."
+        }
+        return nil
+    }
+
+    /// The devices for `config` on a Mac with `host` support. Throws, in plain words, for an option
+    /// this Mac can't provide (never silently drops it).
+    public static func plan(for config: VMConfig, host: VMHostSupport) throws -> VMDevicePlan {
+        if case .privateNetwork = config.network, !host.privateNetworks {
+            throw VMErrors.failure("“\(config.name)” uses a private VM network, which needs macOS 26 or later.",
+                                   remedy: "Switch it to NAT in its settings.")
+        }
+        if config.nestedVirtualization {
+            guard config.kind == .linux else {
+                throw VMErrors.failure("Nested virtualization is for Linux virtual machines only.", remedy: "Turn it off in the VM's settings.")
+            }
+            guard host.nestedVirtualization else {
+                throw VMErrors.failure("This Mac can't run nested virtualization (it needs an M3 chip or later and macOS 15 or later).",
+                                       remedy: "Turn it off in the VM's settings.")
+            }
+        }
+        var customMAC: String?
+        if let mac = config.macAddress {
+            if let problem = ValidationUtils.macAddressProblem(mac) { throw VMErrors.failure(problem) }
+            customMAC = ValidationUtils.normalizedMACAddress(mac)
+        }
+        let display: VMDevicePlan.Display = config.kind == .macOS
+            ? .mac(width: config.displayWidth, height: config.displayHeight, pixelsPerInch: config.display.pixelsPerInch)
+            : .virtio(width: config.displayWidth, height: config.displayHeight)
+        return VMDevicePlan(network: config.network, customMACAddress: customMAC, display: display,
+                            audioOutput: config.audioOutput, audioInput: config.audioInput,
+                            installerPath: config.kind == .linux && config.attachInstaller ? config.installerPath : nil,
+                            nestedVirtualization: config.kind == .linux && config.nestedVirtualization,
+                            serialLog: config.serialLog)
     }
 
     /// What's wrong with a VM name, or nil. Names are compared without case.
@@ -106,8 +188,13 @@ public enum VMConfigurationBuilder {
     /// Builds and validates a `VZVirtualMachineConfiguration` for a VM bundle. For macOS, the
     /// platform (hardware model, machine identifier, auxiliary storage) comes from the bundle or
     /// from `macPlatform` during installation.
+    /// `network` is the private network's lease (required for `.privateNetwork`), `serialOutput`
+    /// where the guest's console goes (with `serialLog`).
     static func makeConfiguration(for config: VMConfig, bundle: VMBundle,
-                                  macPlatform: VZMacPlatformConfiguration? = nil) throws -> VZVirtualMachineConfiguration {
+                                  macPlatform: VZMacPlatformConfiguration? = nil,
+                                  network lease: VMNetworkLease? = nil,
+                                  serialOutput: FileHandle? = nil) throws -> VZVirtualMachineConfiguration {
+        let plan = try plan(for: config, host: .current)
         let resources = try resources(for: config, limits: .host)
         let vz = VZVirtualMachineConfiguration()
         vz.cpuCount = resources.cpus
@@ -117,10 +204,13 @@ public enum VMConfigurationBuilder {
                                                           cachingMode: .automatic, synchronizationMode: .full)
         var storage: [VZStorageDeviceConfiguration] = [VZVirtioBlockDeviceConfiguration(attachment: disk)]
 
-        let network = VZVirtioNetworkDeviceConfiguration()
-        network.attachment = VZNATNetworkDeviceAttachment()
-        network.macAddress = try macAddress(for: bundle)
-        vz.networkDevices = [network]
+        vz.networkDevices = try networkDevices(plan, bundle: bundle, lease: lease)
+        vz.audioDevices = audioDevices(plan)
+        if plan.serialLog, let serialOutput {
+            let serial = VZVirtioConsoleDeviceSerialPortConfiguration()
+            serial.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: nil, fileHandleForWriting: serialOutput)
+            vz.serialPorts = [serial]
+        }
         vz.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         vz.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
 
@@ -134,12 +224,13 @@ public enum VMConfigurationBuilder {
         case .linux:
             let platform = VZGenericPlatformConfiguration()
             platform.machineIdentifier = try genericMachineIdentifier(for: bundle)
+            if plan.nestedVirtualization { platform.isNestedVirtualizationEnabled = true }
             vz.platform = platform
             let boot = VZEFIBootLoader()
             boot.variableStore = try efiVariableStore(for: bundle)
             vz.bootLoader = boot
 
-            if let installer = config.installerPath {
+            if let installer = plan.installerPath {
                 guard FileManager.default.fileExists(atPath: installer) else {
                     throw VMErrors.failure("The installer \(installer) is no longer there.",
                                            remedy: "Put it back, or detach the installer if Linux is already installed.")
@@ -149,7 +240,9 @@ public enum VMConfigurationBuilder {
             }
 
             let graphics = VZVirtioGraphicsDeviceConfiguration()
-            graphics.scanouts = [VZVirtioGraphicsScanoutConfiguration(widthInPixels: config.displayWidth, heightInPixels: config.displayHeight)]
+            if case .virtio(let width, let height) = plan.display {
+                graphics.scanouts = [VZVirtioGraphicsScanoutConfiguration(widthInPixels: width, heightInPixels: height)]
+            }
             vz.graphicsDevices = [graphics]
             vz.keyboards = [VZUSBKeyboardConfiguration()]
             vz.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
@@ -183,8 +276,9 @@ public enum VMConfigurationBuilder {
             vz.platform = try macPlatform ?? Self.macPlatform(for: bundle)
             vz.bootLoader = VZMacOSBootLoader()
             let graphics = VZMacGraphicsDeviceConfiguration()
-            graphics.displays = [VZMacGraphicsDisplayConfiguration(widthInPixels: config.displayWidth,
-                                                                   heightInPixels: config.displayHeight, pixelsPerInch: 80)]
+            if case .mac(let width, let height, let ppi) = plan.display {
+                graphics.displays = [VZMacGraphicsDisplayConfiguration(widthInPixels: width, heightInPixels: height, pixelsPerInch: ppi)]
+            }
             vz.graphicsDevices = [graphics]
             vz.keyboards = [VZMacKeyboardConfiguration()]
             vz.pointingDevices = [VZMacTrackpadConfiguration(), VZUSBScreenCoordinatePointingDeviceConfiguration()]
@@ -238,8 +332,59 @@ public enum VMConfigurationBuilder {
         return try VZEFIVariableStore(creatingVariableStoreAt: bundle.efiVariableStoreURL)
     }
 
-    /// A stable MAC address per bundle, so the guest keeps its NAT address across boots.
-    private static func macAddress(for bundle: VMBundle) throws -> VZMACAddress {
+    private static func networkDevices(_ plan: VMDevicePlan, bundle: VMBundle, lease: VMNetworkLease?) throws -> [VZNetworkDeviceConfiguration] {
+        let device = VZVirtioNetworkDeviceConfiguration()
+        switch plan.network {
+        case .none:
+            return []
+        case .nat:
+            device.attachment = VZNATNetworkDeviceAttachment()
+        case .privateNetwork(let id):
+            device.attachment = try vmnetAttachment(id, lease: lease)
+        }
+        device.macAddress = try macAddress(for: bundle, custom: plan.customMACAddress)
+        return [device]
+    }
+
+    private static func vmnetAttachment(_ id: UUID, lease: VMNetworkLease?) throws -> VZNetworkDeviceAttachment {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *), let lease, lease.networkID == id, let pointer = lease.pointer {
+            return VZVmnetNetworkDeviceAttachment(network: pointer)
+        }
+        #endif
+        throw VMErrors.failure("The private VM network isn't available.", remedy: "Switch the virtual machine to NAT in its settings.")
+    }
+
+    /// A speaker and/or a microphone on one Virtio sound device; none when both are off.
+    private static func audioDevices(_ plan: VMDevicePlan) -> [VZAudioDeviceConfiguration] {
+        var streams: [VZVirtioSoundDeviceStreamConfiguration] = []
+        if plan.audioOutput {
+            let output = VZVirtioSoundDeviceOutputStreamConfiguration()
+            output.sink = VZHostAudioOutputStreamSink()
+            streams.append(output)
+        }
+        if plan.audioInput {
+            let input = VZVirtioSoundDeviceInputStreamConfiguration()
+            input.source = VZHostAudioInputStreamSource()
+            streams.append(input)
+        }
+        guard !streams.isEmpty else { return [] }
+        let sound = VZVirtioSoundDeviceConfiguration()
+        sound.streams = streams
+        return [sound]
+    }
+
+    /// A stable MAC address per bundle, so the guest keeps its address across boots. The
+    /// `MACAddress` file is the source of truth (the Network Map matches DHCP leases with it): a
+    /// custom address is written there, an automatic one is generated once.
+    static func macAddress(for bundle: VMBundle, custom: String?) throws -> VZMACAddress {
+        if let custom {
+            guard let address = VZMACAddress(string: custom) else { throw VMErrors.failure("\(custom) isn't a valid MAC address.") }
+            if bundle.readMACAddress() != custom {
+                try custom.write(to: bundle.macAddressURL, atomically: true, encoding: .utf8)
+            }
+            return address
+        }
         if let text = try? String(contentsOf: bundle.macAddressURL, encoding: .utf8),
            let address = VZMACAddress(string: text.trimmingCharacters(in: .whitespacesAndNewlines)) {
             return address

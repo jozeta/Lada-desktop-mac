@@ -138,7 +138,8 @@ struct NetworkMapView: View {
 
     private var fullModel: NetworkMapModel {
         NetworkMapModel.build(networks: appState.networks, containers: appState.containers, machines: appState.machines,
-                              virtualMachines: appState.virtualMachines.machines, vmAddresses: appState.vmNetworkAddresses)
+                              virtualMachines: appState.virtualMachines.machines, vmAddresses: appState.vmNetworkAddresses,
+                              vmNetworks: appState.vmNetworks.networks)
     }
 
     var body: some View {
@@ -335,6 +336,7 @@ struct NetworkMapView: View {
     private func zoneSubtitle(_ zone: NetworkMapModel.Zone) -> String {
         switch zone.kind {
         case .vmNAT: return "Apple NAT · address set by macOS"
+        case .vmPrivate: return [zone.subnet ?? "subnet not set", zone.mode ?? ""].filter { !$0.isEmpty }.joined(separator: "  ·  ")
         case .unknown: return zone.id == NetworkMapModel.unreportedZoneID ? "no network matches these workloads" : "network not found"
         case .containerNetwork:
             var parts = [zone.subnet ?? "subnet not reported"]
@@ -373,9 +375,13 @@ struct NetworkMapView: View {
     private func zoneColors(_ layout: NetworkMapLayout) -> [String: Color] {
         var result: [String: Color] = [:]
         var k = 0
+        var v = 0
         for box in layout.zones {
             if box.id == NetworkMapModel.vmNATZoneID {
                 result[box.id] = Self.vmColor
+            } else if box.id.hasPrefix("vmnet:") {
+                result[box.id] = Self.vmNetworkPalette[v % Self.vmNetworkPalette.count]
+                v += 1
             } else if box.id.hasPrefix("net:") {
                 result[box.id] = Self.palette[k % Self.palette.count]
                 k += 1
@@ -395,6 +401,12 @@ struct NetworkMapView: View {
         Color(red: 0.50, green: 0.58, blue: 0.80)    // dusk
     ]
     static let vmColor = Color(red: 0.61, green: 0.49, blue: 0.78)
+    /// Låda private VM networks: the purple family of `vmColor`.
+    static let vmNetworkPalette: [Color] = [
+        Color(red: 0.73, green: 0.42, blue: 0.80),
+        Color(red: 0.50, green: 0.42, blue: 0.85),
+        Color(red: 0.80, green: 0.47, blue: 0.67)
+    ]
 
     static func color(for kind: NetworkMapModel.WorkloadKind) -> Color {
         switch kind {
@@ -526,6 +538,11 @@ struct NetworkMapView: View {
         case .vmNAT:
             rows.append(("Network", "Apple NAT (Virtualization)"))
             rows.append(("Addresses", "Set by macOS, read from its DHCP leases"))
+        case .vmPrivate:
+            rows.append(("Network", "Låda private VM network"))
+            rows.append(("IPv4 subnet", zone.subnet ?? "—"))
+            rows.append(("Mode", zone.mode ?? "—"))
+            rows.append(("Internet", zone.hasUplink ? "Yes" : "No (host-only)"))
         case .unknown:
             rows.append(("Status", zone.id == NetworkMapModel.unreportedZoneID ? "No network reported" : "Not in the runtime's network list"))
         }

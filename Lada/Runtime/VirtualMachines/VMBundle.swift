@@ -26,6 +26,86 @@ public struct VMShare: Codable, Hashable, Sendable {
     }
 }
 
+/// How a VM reaches the network.
+public enum VMNetworkChoice: Codable, Hashable, Sendable {
+    /// Apple's shared NAT (macOS gives the address): what every VM had before 1.24.
+    case nat
+    /// No network device at all.
+    case none
+    /// A Låda private VM network (vmnet, macOS 26+), by its id in `VMNetworks.json`.
+    case privateNetwork(UUID)
+
+    private static let privatePrefix = "private:"
+
+    /// Stored as one string: `nat`, `none` or `private:<UUID>`.
+    public init(from decoder: Decoder) throws {
+        let text = try decoder.singleValueContainer().decode(String.self)
+        switch text {
+        case "nat": self = .nat
+        case "none": self = .none
+        default:
+            // An unknown mode is an error, never NAT: a VM meant to be isolated must not get a network.
+            guard text.hasPrefix(Self.privatePrefix), let id = UUID(uuidString: String(text.dropFirst(Self.privatePrefix.count))) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown network mode \(text)"))
+            }
+            self = .privateNetwork(id)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .nat: try container.encode("nat")
+        case .none: try container.encode("none")
+        case .privateNetwork(let id): try container.encode(Self.privatePrefix + id.uuidString)
+        }
+    }
+
+    public var privateNetworkID: UUID? {
+        if case .privateNetwork(let id) = self { return id }
+        return nil
+    }
+}
+
+/// How the disk image's blocks are allocated.
+public enum VMDiskAllocation: String, Codable, CaseIterable, Sendable {
+    /// Blocks are allocated as the guest writes (the default).
+    case sparse
+    /// Every block is reserved when the VM is created.
+    case full
+}
+
+/// The guest's display.
+public struct VMDisplay: Equatable, Sendable {
+    public static let minimumWidth = 640
+    public static let minimumHeight = 480
+    /// The largest Apple display (Pro Display XDR).
+    public static let maximumWidth = 6016
+    public static let maximumHeight = 3384
+    /// The density Låda used for every macOS VM before the Retina option existed.
+    public static let legacyPixelsPerInch = 80
+
+    public var width: Int
+    public var height: Int
+    /// macOS guests: Retina (220 ppi) or not (110 ppi); nil for VMs made before the option (80 ppi).
+    /// Linux guests ignore it (the guest scales itself).
+    public var hiDPI: Bool?
+
+    public init(width: Int, height: Int, hiDPI: Bool?) {
+        self.width = width
+        self.height = height
+        self.hiDPI = hiDPI
+    }
+
+    public var pixelsPerInch: Int {
+        switch hiDPI {
+        case .some(true): return 220
+        case .some(false): return 110
+        case .none: return Self.legacyPixelsPerInch
+        }
+    }
+}
+
 /// A virtual machine's settings, stored as `config.json` in its bundle.
 public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
@@ -44,10 +124,34 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
     /// The catalog image the VM waits for (its installer is still downloading, or the download
     /// stopped). Cleared when the installation or first start begins; the VM never boots while set.
     public var pendingImageID: String?
+    /// NAT (default), none, or a Låda private VM network.
+    public var network: VMNetworkChoice
+    /// A custom MAC address (lowercase, colon-separated); nil = automatic (generated once and kept
+    /// in the bundle's `MACAddress` file, which stays the source of truth for both).
+    public var macAddress: String?
+    /// See `VMDisplay.hiDPI`.
+    public var displayHiDPI: Bool?
+    /// A speaker (host audio output). On for new VMs; off for VMs made before 1.24 (they had none).
+    public var audioOutput: Bool
+    /// A microphone (host audio input; macOS asks for permission on first start).
+    public var audioInput: Bool
+    /// Start this VM when Låda opens.
+    public var startAtLaunch: Bool
+    /// Linux: boot with the installer attached (when there is one). Off boots from the disk while
+    /// keeping `installerPath`.
+    public var attachInstaller: Bool
+    /// Linux: let the guest run its own VMs (needs `VZGenericPlatformConfiguration.isNestedVirtualizationSupported`).
+    public var nestedVirtualization: Bool
+    /// Write the guest's serial console to `console.log` in the bundle (size-capped).
+    public var serialLog: Bool
+    public var diskAllocation: VMDiskAllocation
 
     public init(id: UUID, name: String, kind: VMKind, cpus: Int, memoryMB: Int, diskGB: Int, shares: [VMShare],
                 rosetta: Bool, clipboard: Bool, installerPath: String?, displayWidth: Int, displayHeight: Int,
-                pendingImageID: String? = nil) {
+                pendingImageID: String? = nil, network: VMNetworkChoice = .nat, macAddress: String? = nil,
+                displayHiDPI: Bool? = nil, audioOutput: Bool = true, audioInput: Bool = false, startAtLaunch: Bool = false,
+                attachInstaller: Bool = true, nestedVirtualization: Bool = false, serialLog: Bool = false,
+                diskAllocation: VMDiskAllocation = .sparse) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -61,11 +165,32 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
         self.displayWidth = displayWidth
         self.displayHeight = displayHeight
         self.pendingImageID = pendingImageID
+        self.network = network
+        self.macAddress = macAddress
+        self.displayHiDPI = displayHiDPI
+        self.audioOutput = audioOutput
+        self.audioInput = audioInput
+        self.startAtLaunch = startAtLaunch
+        self.attachInstaller = attachInstaller
+        self.nestedVirtualization = nestedVirtualization
+        self.serialLog = serialLog
+        self.diskAllocation = diskAllocation
+    }
+
+    public var display: VMDisplay {
+        get { VMDisplay(width: displayWidth, height: displayHeight, hiDPI: displayHiDPI) }
+        set {
+            displayWidth = newValue.width
+            displayHeight = newValue.height
+            displayHiDPI = newValue.hiDPI
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, cpus, memoryMB, diskGB, shares, rosetta, clipboard, installerPath, displayWidth, displayHeight
         case pendingImageID
+        case network, macAddress, displayHiDPI, audioOutput, audioInput, startAtLaunch, attachInstaller, nestedVirtualization
+        case serialLog, diskAllocation
     }
 
     public init(from decoder: Decoder) throws {
@@ -84,6 +209,37 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
         displayHeight = try c.decode(Int.self, forKey: .displayHeight)
         // Configs written before pending images existed have no such key.
         pendingImageID = try c.decodeIfPresent(String.self, forKey: .pendingImageID)
+        // Configs written before 1.24 have none of these: the defaults are what those VMs had.
+        network = try c.decodeIfPresent(VMNetworkChoice.self, forKey: .network) ?? .nat
+        macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
+        displayHiDPI = try c.decodeIfPresent(Bool.self, forKey: .displayHiDPI)
+        audioOutput = try c.decodeIfPresent(Bool.self, forKey: .audioOutput) ?? false
+        audioInput = try c.decodeIfPresent(Bool.self, forKey: .audioInput) ?? false
+        startAtLaunch = try c.decodeIfPresent(Bool.self, forKey: .startAtLaunch) ?? false
+        attachInstaller = try c.decodeIfPresent(Bool.self, forKey: .attachInstaller) ?? true
+        nestedVirtualization = try c.decodeIfPresent(Bool.self, forKey: .nestedVirtualization) ?? false
+        serialLog = try c.decodeIfPresent(Bool.self, forKey: .serialLog) ?? false
+        diskAllocation = try c.decodeIfPresent(VMDiskAllocation.self, forKey: .diskAllocation) ?? .sparse
+    }
+}
+
+extension VMConfig {
+    /// Why `changed` can't replace this VM's settings (`hasSavedState`: it has a saved state), or nil.
+    public func updateProblem(_ changed: VMConfig, hasSavedState: Bool) -> String? {
+        if changed.id != id { return "Those settings belong to another virtual machine." }
+        if changed.kind != kind { return "A virtual machine can't change between Linux and macOS." }
+        if changed.diskGB != diskGB || changed.diskAllocation != diskAllocation {
+            return "The disk can't change after the virtual machine is created."
+        }
+        if hasSavedState {
+            var comparable = changed
+            comparable.name = name
+            comparable.startAtLaunch = startAtLaunch
+            if comparable != self {
+                return "It has a saved state, which only restores with the same hardware. Start it and shut it down first."
+            }
+        }
+        return nil
     }
 }
 
@@ -159,6 +315,14 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     /// The catalog image this VM waits for, if any.
     public var pendingImageID: String? { config?.pendingImageID }
 
+    /// Stopped, or waiting for an image whose download isn't running: its settings may change.
+    public var canChangeSettings: Bool {
+        switch state {
+        case .stopped, .waitingForImage: return true
+        default: return false
+        }
+    }
+
     /// Stopped, or waiting for an image (deleting it leaves the download running).
     public var canDelete: Bool {
         switch state {
@@ -206,6 +370,13 @@ public struct VMBundle: Sendable {
     public var machineIdentifierURL: URL { url.appendingPathComponent("MachineIdentifier") }
     public var macAddressURL: URL { url.appendingPathComponent("MACAddress") }
     public var saveFileURL: URL { url.appendingPathComponent("SaveFile.vzvmsave") }
+    /// The guest's serial console output, when `serialLog` is on (size-capped).
+    public var consoleLogURL: URL { url.appendingPathComponent("console.log") }
+
+    /// The MAC address in the bundle's `MACAddress` file (normalized), if any.
+    public func readMACAddress() -> String? {
+        (try? String(contentsOf: macAddressURL, encoding: .utf8)).flatMap { ValidationUtils.normalizedMACAddress($0) }
+    }
 
     public static func defaultRoot() -> URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -239,12 +410,52 @@ public struct VMBundle: Sendable {
 
     /// A sparse raw disk image: the full size is logical, blocks are allocated as the guest writes.
     public static func createSparseDisk(at url: URL, sizeGB: Int) throws {
+        try createDisk(at: url, bytes: UInt64(sizeGB) * 1_073_741_824, allocation: .sparse)
+    }
+
+    /// A raw disk image of `bytes`: sparse, or with every block reserved up front (`full`).
+    public static func createDisk(at url: URL, bytes: UInt64, allocation: VMDiskAllocation) throws {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
             throw VMErrors.failure("Couldn't create the disk image at \(url.path).")
         }
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
-        try handle.truncate(atOffset: UInt64(sizeGB) * 1_073_741_824)
+        if allocation == .full {
+            var store = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE, fst_offset: 0,
+                                 fst_length: off_t(bytes), fst_bytesalloc: 0)
+            if fcntl(handle.fileDescriptor, F_PREALLOCATE, &store) == -1 {
+                let reason = String(cString: strerror(errno))
+                throw VMErrors.failure("Couldn't reserve the full-size disk image (\(reason)).",
+                                       remedy: "Free up space, or use a sparse disk.")
+            }
+        }
+        try handle.truncate(atOffset: bytes)
+    }
+
+    /// Why a disk of this size can't be created with `availableBytes` free, or nil. Only full-size
+    /// disks need the space now; unknown free space refuses a full-size disk.
+    public static func diskSpaceProblem(sizeGB: Int, allocation: VMDiskAllocation, availableBytes: Int64?) -> String? {
+        guard allocation == .full else { return nil }
+        let needed = Int64(sizeGB) * 1_073_741_824
+        guard let availableBytes else {
+            return "Låda couldn't read how much space is free, so it can't reserve a full-size disk. Use a sparse disk."
+        }
+        guard needed <= availableBytes else {
+            return "A full-size \(sizeGB) GB disk needs \(sizeGB) GB free; only \(HostCapabilities.gigabytes(UInt64(max(availableBytes, 0)))) is free. "
+                + "Use a smaller or sparse disk, or free up space."
+        }
+        return nil
+    }
+
+    /// The space free for important data on the volume holding `url` (or its nearest existing
+    /// folder), or nil when it can't be read.
+    public static func availableBytes(at url: URL) -> Int64? {
+        var probe = url
+        while !FileManager.default.fileExists(atPath: probe.path), probe.pathComponents.count > 1 {
+            probe = probe.deletingLastPathComponent()
+        }
+        return (try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
     }
 }
 

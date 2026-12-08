@@ -16,9 +16,12 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private var hasScanned = false
     @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
     @ObservationIgnored private var downloadWaiters: Set<UUID> = []
+    @ObservationIgnored private let networks: any VMNetworkService
+    @ObservationIgnored private var serialLogs: [UUID: VMSerialLog] = [:]
 
-    public init(root: URL = VMBundle.defaultRoot()) {
+    public init(root: URL = VMBundle.defaultRoot(), networks: any VMNetworkService) {
         self.root = root
+        self.networks = networks
     }
 
     // MARK: Inventory
@@ -85,14 +88,21 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func create(_ config: VMConfig) async throws {
         ensureScanned()
-        if let problem = VMConfigurationBuilder.problem(for: config, existingNames: machines.map(\.name)) {
+        if let problem = VMConfigurationBuilder.problem(for: config, existingNames: machines.map(\.name))
+            ?? settingsProblem(config, networks: networks)
+            ?? VMBundle.diskSpaceProblem(sizeGB: config.diskGB, allocation: config.diskAllocation,
+                                         availableBytes: config.diskAllocation == .full ? VMBundle.availableBytes(at: root) : nil) {
             throw VMErrors.failure(problem)
         }
+        var config = config
+        config.macAddress = config.macAddress.flatMap { ValidationUtils.normalizedMACAddress($0) }
         let bundle = bundle(config.id)
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try bundle.create(config)
-            try VMBundle.createSparseDisk(at: bundle.diskURL, sizeGB: config.diskGB)
+            try VMBundle.createDisk(at: bundle.diskURL, bytes: UInt64(config.diskGB) * 1_073_741_824, allocation: config.diskAllocation)
+            // The MACAddress file is what the Network Map reads; a custom address is there from the start.
+            if let mac = config.macAddress { try mac.write(to: bundle.macAddressURL, atomically: true, encoding: .utf8) }
         } catch {
             try? FileManager.default.removeItem(at: bundle.url)
             throw Self.mapped(error)
@@ -112,6 +122,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         defer {
             observation?.invalidate()
             instances[id] = nil
+            networks.release(vm: id)
             update(id) { $0.state = .stopped; $0.progress = nil }
         }
         do {
@@ -132,7 +143,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             platform.auxiliaryStorage = try VZMacAuxiliaryStorage(creatingStorageAt: bundle.auxiliaryStorageURL,
                                                                   hardwareModel: requirements.hardwareModel,
                                                                   options: [.allowOverwrite])
-            let vzConfig = try VMConfigurationBuilder.makeConfiguration(for: config, bundle: bundle, macPlatform: platform)
+            let lease = try config.network.privateNetworkID.map { try networks.acquire(networkID: $0, for: id) }
+            let vzConfig = try VMConfigurationBuilder.makeConfiguration(for: config, bundle: bundle, macPlatform: platform, network: lease)
             let machine = VZVirtualMachine(configuration: vzConfig)
             instances[id] = machine
             let installer = VZMacOSInstaller(virtualMachine: machine, restoringFromImageAt: ipsw)
@@ -236,7 +248,26 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     private func makeMachine(_ id: UUID, config: VMConfig, bundle: VMBundle) throws -> VZVirtualMachine {
-        let vzConfig = try VMConfigurationBuilder.makeConfiguration(for: config, bundle: bundle)
+        // A second attempt (a restore that fell back to a cold boot) gets a fresh log; the network
+        // lease is kept (acquire is idempotent per VM), as the first machine may still hold it.
+        serialLogs.removeValue(forKey: id)?.close()
+        var lease: VMNetworkLease?
+        if let networkID = config.network.privateNetworkID {
+            lease = try networks.acquire(networkID: networkID, for: id)
+        }
+        var serial: VMSerialLog?
+        let vzConfig: VZVirtualMachineConfiguration
+        do {
+            if config.serialLog {
+                serial = try VMSerialLog(url: bundle.consoleLogURL)
+                serialLogs[id] = serial
+            }
+            vzConfig = try VMConfigurationBuilder.makeConfiguration(for: config, bundle: bundle, network: lease,
+                                                                    serialOutput: serial?.guestOutput)
+        } catch {
+            releaseResources(id)
+            throw error
+        }
         let machine = VZVirtualMachine(configuration: vzConfig)
         let proxy = VMDelegateProxy { [weak self] error in
             self?.guestStopped(id, error: error)
@@ -320,11 +351,18 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         }
     }
 
+    /// The VM's private-network lease and serial log (both kept only while it runs).
+    private func releaseResources(_ id: UUID) {
+        networks.release(vm: id)
+        serialLogs.removeValue(forKey: id)?.close()
+    }
+
     /// Drops the instance and marks the VM stopped.
     private func release(_ id: UUID) {
         instances[id]?.delegate = nil
         instances[id] = nil
         delegates[id] = nil
+        releaseResources(id)
         let hasSave = FileManager.default.fileExists(atPath: bundle(id).saveFileURL.path)
         update(id) { $0.state = .stopped; $0.progress = nil; $0.hasSavedState = hasSave }
     }
@@ -340,6 +378,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         var copy = config
         copy.id = UUID()
         copy.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Two VMs can't share a MAC address: the copy gets an automatic one.
+        copy.macAddress = nil
         let source = bundle(id)
         let target = bundle(copy.id)
         do {
@@ -378,6 +418,36 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         changed.installerPath = nil
         try bundle(id).writeConfig(changed)
         refresh()
+    }
+
+    public func updateConfig(_ config: VMConfig) async throws {
+        let (vm, current) = try usable(config.id)
+        guard vm.canChangeSettings else { throw VMErrors.invalidState(vm.name, "change the settings of", vm.state) }
+        var changed = config
+        changed.name = changed.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        changed.macAddress = changed.macAddress.flatMap { ValidationUtils.normalizedMACAddress($0) } ?? changed.macAddress
+        if let problem = current.updateProblem(changed, hasSavedState: vm.hasSavedState)
+            ?? VMConfigurationBuilder.problem(for: changed, existingNames: machines.filter { $0.id != config.id }.map(\.name))
+            ?? settingsProblem(changed, networks: networks) {
+            throw VMErrors.failure(problem)
+        }
+        let bundle = bundle(config.id)
+        try bundle.writeConfig(changed)
+        if let mac = changed.macAddress, bundle.readMACAddress() != mac {
+            try mac.write(to: bundle.macAddressURL, atomically: true, encoding: .utf8)
+        }
+        refresh()
+    }
+
+    public func macAddresses() -> [UUID: String] {
+        ensureScanned()
+        var result: [UUID: String] = [:]
+        for vm in machines {
+            if let mac = vm.config?.macAddress.flatMap({ ValidationUtils.normalizedMACAddress($0) }) ?? VMBundle(url: vm.bundleURL).readMACAddress() {
+                result[vm.id] = mac
+            }
+        }
+        return result
     }
 
     public func virtualMachine(for id: UUID) -> VZVirtualMachine? { instances[id] }

@@ -182,6 +182,8 @@ public final class AppState: ObservableObject {
     /// Linux and macOS virtual machines on Apple's Virtualization framework (in-process; not the
     /// `container` CLI). Observable: views reading `machines` update on their own.
     public let virtualMachines: any VirtualMachineService
+    /// Låda's private VM networks (vmnet, macOS 26).
+    public let vmNetworks: any VMNetworkService
     /// Installer images for VMs: catalog, library and downloads (owned here so VMs can wait on them).
     public let vmImages: any VMImageService
     /// Opens a VM's display window; set by the main window (only views can open windows).
@@ -248,7 +250,8 @@ public final class AppState: ObservableObject {
         credentialStore: CredentialStore = KeychainCredentialStore(),
         restartPolicyStore: RestartPolicyStore? = nil,
         virtualMachineService: (any VirtualMachineService)? = nil,
-        vmImageService: (any VMImageService)? = nil
+        vmImageService: (any VMImageService)? = nil,
+        vmNetworkService: (any VMNetworkService)? = nil
     ) {
         self.credentialStore = credentialStore
         let resolvedPreferences = preferences ?? AppPreferences()
@@ -265,8 +268,13 @@ public final class AppState: ObservableObject {
         self.liveService = ContainerCLIClient()
         self.mockService = MockContainerRuntimeService()
         // With the mock runtime injected (tests, snapshots) the VM section shows mock VMs too.
+        let networks = vmNetworkService
+            ?? (injectedService is MockContainerRuntimeService ? MockVMNetworkService() : LiveVMNetworkService())
+        self.vmNetworks = networks
         self.virtualMachines = virtualMachineService
-            ?? (injectedService is MockContainerRuntimeService ? MockVirtualMachineService.withSampleMachines() : LiveVirtualMachineService())
+            ?? (injectedService is MockContainerRuntimeService
+                ? MockVirtualMachineService.withSampleMachines(networks: networks)
+                : LiveVirtualMachineService(networks: networks))
         // Tests and snapshots neither read nor save the user's map arrangement.
         self.networkMap = NetworkMapState(defaults: injectedService == nil ? .standard : nil)
         let usesMockUpdates = injectedService is MockContainerRuntimeService
@@ -366,6 +374,27 @@ public final class AppState: ObservableObject {
         hostCapabilities = hostCapabilitiesProbe(installation.cliVersion?.description)
     }
 
+    /// Starts the VMs marked "Start when Låda opens" (Apple's two-macOS limit and a blocked start
+    /// respected); each one that can't start is recorded in Activity with the reason.
+    func startVirtualMachinesAtLaunch() async {
+        let selection = VMLaunchSelection.make(machines: virtualMachines.machines, blockedReason: virtualMachines.startBlockedReason)
+        for skipped in selection.skipped {
+            recordActivity(category: "Virtual Machines", title: "VM \(skipped.name) Not Started at Launch",
+                           detail: skipped.reason, outcome: .warning)
+        }
+        for id in selection.start {
+            let name = virtualMachines.machine(id)?.name ?? id.uuidString
+            do {
+                try await virtualMachines.start(id: id)
+                recordActivity(category: "Virtual Machines", title: "Started VM \(name) at Launch",
+                               detail: "“\(name)” is set to start when Låda opens.", outcome: .success)
+            } catch {
+                recordActivity(category: "Virtual Machines", title: "VM \(name) Not Started at Launch",
+                               detail: VMImageErrors.message(for: error), outcome: .failure)
+            }
+        }
+    }
+
     // MARK: - Lifecycle & Discovery
 
     public func performInitialBootstrap() async {
@@ -377,8 +406,12 @@ public final class AppState: ObservableObject {
         }
         await refreshAll(isUserInitiated: false)
         await autoStartContainersAtLaunch()
+        if let problem = vmNetworks.loadProblem {
+            recordActivity(category: "Virtual Machines", title: "VM Networks Reset", detail: problem, outcome: .warning)
+        }
         virtualMachines.refresh()
         vmCreation.resumePendingAtLaunch()
+        await startVirtualMachinesAtLaunch()
         if !preferences.hasCompletedFirstLaunchSetup || !installation.isInstalled || !hostEnvironment.isAppleSilicon || !hostEnvironment.isSupportedMacOS {
             if !preferences.hasCompletedFirstLaunchSetup {
                 showSetupWizard = true

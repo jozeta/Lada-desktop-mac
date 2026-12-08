@@ -30,10 +30,16 @@ final class VMCreationCoordinator {
         self.openDisplay = openDisplay
     }
 
+    /// VMs created with "Start after creating" off: a Linux VM gets its installer attached but isn't
+    /// started (macOS still installs, as that is how its disk is made).
+    private var noStartAfterCreate: Set<UUID> = []
+
     /// Creates the VM, then installs or starts it from its image (downloading the image first when
     /// needed). Throws when the VM can't be created, or the download, install or start fails; a
-    /// cancelled download isn't an error (the VM waits for its image).
-    func create(_ config: VMConfig, image: VMImageChoice) async throws {
+    /// cancelled download isn't an error (the VM waits for its image). `startAfterCreate` (the
+    /// wizard's option, not stored) off leaves a Linux VM stopped once its image is attached.
+    func create(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool = true) async throws {
+        if !startAfterCreate { noStartAfterCreate.insert(config.id) }
         var config = config
         switch image {
         case .library(let libraryID):
@@ -50,7 +56,7 @@ final class VMCreationCoordinator {
             try await continueWithImage(config.id, entry)
         case .catalog(let catalogID):
             if let entry = images.libraryEntry(forCatalogID: catalogID), !images.isMissing(entry) {
-                try await create(config, image: .library(entry.id))
+                try await create(config, image: .library(entry.id), startAfterCreate: startAfterCreate)
                 return
             }
             guard let catalogEntry = images.catalog.first(where: { $0.id == catalogID }) else {
@@ -117,6 +123,9 @@ final class VMCreationCoordinator {
         if vm.pendingImageID != nil {
             return "Created “\(config.name)”; it waits for its installer image."
         }
+        if config.kind == .linux, !vm.state.isActive {
+            return "Created “\(config.name)”; its installer is attached."
+        }
         return config.kind == .macOS
             ? "Created “\(config.name)” and installed macOS."
             : "Created “\(config.name)” and started its installer."
@@ -167,10 +176,12 @@ final class VMCreationCoordinator {
         switch config.kind {
         case .linux:
             try await vms.clearPendingImage(id: id, installerPath: file.path)
+            if noStartAfterCreate.remove(id) != nil { return }
             try await vms.start(id: id)
             // An installer nobody can see looks like nothing happened.
             openDisplay(id)
         case .macOS:
+            noStartAfterCreate.remove(id)
             try await vms.clearPendingImage(id: id, installerPath: nil)
             try await vms.installMacOS(id: id, ipsw: file) { _ in }
         }

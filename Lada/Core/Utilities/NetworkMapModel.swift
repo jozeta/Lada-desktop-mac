@@ -11,6 +11,8 @@ public struct NetworkMapModel: Equatable, Sendable {
         case containerNetwork
         /// The NAT macOS gives Låda's virtual machines.
         case vmNAT
+        /// A Låda private VM network (vmnet).
+        case vmPrivate
         /// A network a workload names that the runtime doesn't list (deleted), or workloads with
         /// no network reported at all.
         case unknown
@@ -55,6 +57,8 @@ public struct NetworkMapModel: Equatable, Sendable {
     public static let vmNATZoneID = "vm-nat"
     public static let unreportedZoneID = "unreported"
 
+    public static func vmNetworkZoneID(_ id: UUID) -> String { "vmnet:\(id.uuidString)" }
+
     public var zones: [Zone] = []
     public var workloads: [Workload] = []
     public var attachments: [Attachment] = []
@@ -77,7 +81,8 @@ public struct NetworkMapModel: Equatable, Sendable {
         containers: [ContainerModel],
         machines: [MachineModel],
         virtualMachines: [VMSummary],
-        vmAddresses: [UUID: String]
+        vmAddresses: [UUID: String],
+        vmNetworks: [VMNetwork] = []
     ) -> NetworkMapModel {
         var zones: [String: Zone] = [:]
         var workloads: [Workload] = []
@@ -135,9 +140,27 @@ public struct NetworkMapModel: Equatable, Sendable {
             attachments.append(Attachment(workloadID: wid, zoneID: zone, address: ip))
         }
 
-        if !virtualMachines.isEmpty {
-            zones[vmNATZoneID] = Zone(id: vmNATZoneID, name: "VM NAT (Låda)", subnet: nil, ipv6Subnet: nil, gateway: nil, mode: "NAT",
-                                      kind: .vmNAT, hasUplink: true)
+        let vmNetworksByID = Dictionary(vmNetworks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        /// The zone a VM's network choice puts it in.
+        func vmZoneID(_ vm: VMSummary) -> String {
+            switch vm.config?.network ?? .nat {
+            case .nat:
+                if zones[vmNATZoneID] == nil {
+                    zones[vmNATZoneID] = Zone(id: vmNATZoneID, name: "VM NAT (Låda)", subnet: nil, ipv6Subnet: nil, gateway: nil, mode: "NAT",
+                                              kind: .vmNAT, hasUplink: true)
+                }
+                return vmNATZoneID
+            case .none:
+                return unreported()
+            case .privateNetwork(let id):
+                guard let net = vmNetworksByID[id] else { return zoneID(forNetwork: "VM network \(id.uuidString.prefix(8))") }
+                let zid = vmNetworkZoneID(id)
+                if zones[zid] == nil {
+                    zones[zid] = Zone(id: zid, name: net.name, subnet: net.subnet, ipv6Subnet: nil, gateway: nil, mode: net.modeName,
+                                      kind: .vmPrivate, hasUplink: net.internetAccess)
+                }
+                return zid
+            }
         }
         for vm in virtualMachines {
             let wid = "vm:\(vm.id.uuidString)"
@@ -145,7 +168,7 @@ public struct NetworkMapModel: Equatable, Sendable {
                                       destination: .virtualMachine(vm.id)))
             // A stopped VM's last lease is history, not its address.
             let ip = vm.state.isActive ? vmAddresses[vm.id].flatMap { address($0) } : nil
-            attachments.append(Attachment(workloadID: wid, zoneID: vmNATZoneID, address: ip))
+            attachments.append(Attachment(workloadID: wid, zoneID: vmZoneID(vm), address: ip))
         }
 
         workloads.sort { ($0.name, $0.id) < ($1.name, $1.id) }
@@ -249,13 +272,14 @@ public struct NetworkMapLayout: Equatable, Sendable {
 
     /// Zones top to bottom: `default` first, then each next zone the one sharing the most
     /// workloads with the one before it (ties by kind and name), missing networks after real
-    /// ones, VM NAT last.
+    /// ones, Låda private VM networks next and VM NAT last.
     public static func zoneOrder(_ model: NetworkMapModel) -> [String] {
         func rank(_ z: NetworkMapModel.Zone) -> Int {
             switch z.kind {
             case .containerNetwork: return 0
             case .unknown: return z.id == NetworkMapModel.unreportedZoneID ? 2 : 1
-            case .vmNAT: return 3
+            case .vmPrivate: return 3
+            case .vmNAT: return 4
             }
         }
         func key(_ z: NetworkMapModel.Zone) -> (Int, String, String) { (rank(z), z.name, z.id) }
@@ -264,7 +288,8 @@ public struct NetworkMapLayout: Equatable, Sendable {
             let ids = Set(links.map(\.zoneID))
             for a in ids { for b in ids where a != b { shared[a, default: [:]][b, default: 0] += 1 } }
         }
-        var remaining = model.zones.filter { $0.kind != .vmNAT }.sorted { key($0) < key($1) }
+        // VM zones go last (private networks by name, then VM NAT); the rest is chained by shared workloads.
+        var remaining = model.zones.filter { $0.kind != .vmNAT && $0.kind != .vmPrivate }.sorted { key($0) < key($1) }
         var order: [String] = []
         if let first = remaining.firstIndex(where: { $0.id == "net:default" }) ?? (remaining.isEmpty ? nil : 0) {
             order.append(remaining.remove(at: first).id)
@@ -278,6 +303,7 @@ public struct NetworkMapLayout: Equatable, Sendable {
             }
             order.append(remaining.remove(at: best).id)
         }
+        order += model.zones.filter { $0.kind == .vmPrivate }.sorted { key($0) < key($1) }.map(\.id)
         order += model.zones.filter { $0.kind == .vmNAT }.map(\.id)
         return order
     }

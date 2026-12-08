@@ -41,6 +41,12 @@ public protocol VirtualMachineService: AnyObject {
     /// A waiting VM's image is no longer offered: it waits for `catalogID` instead. Ignored for
     /// VMs without a pending image.
     func replacePendingImage(id: UUID, with catalogID: String) async throws
+    /// Saves changed settings of a stopped VM (`config.id` names it). Refused while it runs, for a
+    /// change of kind or disk, for anything but its name and Start at launch while it has a saved
+    /// state (restoring needs the same hardware), and for settings `problem`/`settingsProblem` reject.
+    func updateConfig(_ config: VMConfig) async throws
+    /// Every VM's MAC address (custom, or the automatic one in its bundle once it has one).
+    func macAddresses() -> [UUID: String]
     func virtualMachine(for id: UUID) -> VZVirtualMachine?
     /// The IPv4 address macOS's NAT gave each running VM, as reported in its DHCP leases (matched
     /// by the VM's MAC address). VMs with no lease are left out; never fails.
@@ -49,6 +55,30 @@ public protocol VirtualMachineService: AnyObject {
 
 extension VirtualMachineService {
     public func machine(_ id: UUID) -> VMSummary? { machines.first { $0.id == id } }
+
+    /// Other VMs' names → MAC addresses, for `ValidationUtils.macAddressProblem(_:usedBy:)`.
+    public func macAddressesInUse(excluding id: UUID?) -> [String: String] {
+        let addresses = macAddresses()
+        var result: [String: String] = [:]
+        for vm in machines where vm.id != id {
+            if let mac = addresses[vm.id] { result[vm.name] = mac }
+        }
+        return result
+    }
+
+    /// What blocks these settings beyond `VMConfigurationBuilder.problem`: a MAC address another VM
+    /// uses, a private network that doesn't exist (or can't be used on this Mac). Nil when fine.
+    public func settingsProblem(_ config: VMConfig, networks: (any VMNetworkService)?) -> String? {
+        if let mac = config.macAddress,
+           let problem = ValidationUtils.macAddressProblem(mac, usedBy: macAddressesInUse(excluding: config.id)) {
+            return problem
+        }
+        if let networkID = config.network.privateNetworkID {
+            guard let networks, networks.supportsPrivateNetworks else { return "Private VM networks need macOS 26 or later." }
+            guard networks.network(networkID) != nil else { return "Its private VM network no longer exists; choose another." }
+        }
+        return nil
+    }
 
     public var activeMachines: [VMSummary] { machines.filter { $0.state.isActive } }
 }

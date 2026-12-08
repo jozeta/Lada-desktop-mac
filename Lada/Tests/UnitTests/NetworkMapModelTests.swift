@@ -93,6 +93,31 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertEqual(model.workloads.first { $0.id == "vm:\(mac.uuidString)" }?.isActive, false)
     }
 
+    func testVMsOnAPrivateNetworkGetThatNetworksZone() throws {
+        let lab = VMNetwork(id: UUID(), name: "lab", subnet: "192.168.70.0/24", internetAccess: false)
+        var onLab = vm(1, "on-lab", .running)
+        onLab.config?.network = .privateNetwork(lab.id)
+        var isolated = vm(2, "isolated", .stopped)
+        isolated.config?.network = .none
+        var orphan = vm(3, "orphan", .stopped)
+        orphan.config?.network = .privateNetwork(UUID())
+        let model = NetworkMapModel.build(networks: [defaultNet], containers: [], machines: [],
+                                          virtualMachines: [onLab, isolated, orphan],
+                                          vmAddresses: [onLab.id: "192.168.70.3"], vmNetworks: [lab])
+        XCTAssertNil(model.zones.first { $0.id == NetworkMapModel.vmNATZoneID }, "no VM on NAT: no VM NAT zone")
+        let zone = try XCTUnwrap(model.zones.first { $0.id == NetworkMapModel.vmNetworkZoneID(lab.id) })
+        XCTAssertEqual(zone.kind, .vmPrivate)
+        XCTAssertEqual(zone.name, "lab")
+        XCTAssertEqual(zone.subnet, "192.168.70.0/24")
+        XCTAssertFalse(zone.hasUplink, "no internet access")
+        XCTAssertEqual(attachments(model, "vm:\(onLab.id.uuidString)"),
+                       [.init(workloadID: "vm:\(onLab.id.uuidString)", zoneID: zone.id, address: "192.168.70.3")])
+        XCTAssertEqual(attachments(model, "vm:\(isolated.id.uuidString)").first?.zoneID, NetworkMapModel.unreportedZoneID)
+        let orphanZone = try XCTUnwrap(attachments(model, "vm:\(orphan.id.uuidString)").first?.zoneID)
+        XCTAssertEqual(model.zones.first { $0.id == orphanZone }?.kind, .unknown)
+        XCTAssertEqual(NetworkMapLayout.zoneOrder(model).first, "net:default")
+    }
+
     func testNoVMsMeansNoVMZone() {
         let model = NetworkMapModel.build(networks: [defaultNet], containers: [], machines: [], virtualMachines: [], vmAddresses: [:])
         XCTAssertEqual(model.zones.map(\.id), ["net:default"])
