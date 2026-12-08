@@ -421,10 +421,14 @@ public struct MainWindowView: View {
 
     @ToolbarContentBuilder
     private var trailingToolbarContent: some ToolbarContent {
-        // Pushes the items after it to the right end of the top bar.
+        // Pushes the items after it to the right end of the top bar. `ToolbarSpacer` comes with the
+        // macOS 26 SDK (Swift 6.2); older toolchains and systems rely on the detail column's
+        // `.automatic` placement, which already sits at the trailing end there.
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             ToolbarSpacer(.flexible)
         }
+        #endif
 
         ToolbarItemGroup(placement: .automatic) {
             Button {
@@ -508,7 +512,7 @@ public struct MainWindowView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(NordicTheme.primaryText)
                 Text("Apple Container Studio")
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(NordicTheme.secondaryText)
             }
         }
