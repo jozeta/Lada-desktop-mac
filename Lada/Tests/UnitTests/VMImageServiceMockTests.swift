@@ -48,6 +48,50 @@ final class VMImageServiceMockTests: XCTestCase {
         XCTAssertNil(service.downloads[id])
     }
 
+    func testRetryAfterCancelSurvivesTheOldDownloadFinishingLate() async throws {
+        let service = MockVMImageService()
+        service.downloadDuration = .seconds(30)
+        service.cancelLatency = .milliseconds(300)
+        let id = try XCTUnwrap(service.catalog.first?.id)
+        let old = Task { try await service.download(catalogID: id) }
+        while service.downloadsStarted == 0 { await Task.yield() }
+        service.cancelDownload(catalogID: id)
+
+        service.downloadDuration = .milliseconds(600)
+        let retry = Task { try await service.download(catalogID: id) }
+        while service.downloads[id] == nil { await Task.yield() }
+
+        // The old download ends (late) while the retry is under way.
+        do {
+            _ = try await old.value
+            XCTFail("the cancelled download finished")
+        } catch {}
+        guard case .running = service.downloads[id] else { return XCTFail("the retry's progress was cleared by the old download") }
+
+        let result = try await retry.value
+        XCTAssertEqual(result.catalogID, id)
+        XCTAssertEqual(service.libraryEntry(forCatalogID: id), result)
+        XCTAssertEqual(service.library.count, 1)
+        XCTAssertNil(service.downloads[id])
+        XCTAssertEqual(service.downloadsStarted, 2)
+    }
+
+    func testRetryWaitsForTheCancelledDownloadBeforeStarting() async throws {
+        let service = MockVMImageService()
+        service.downloadDuration = .seconds(30)
+        service.cancelLatency = .milliseconds(300)
+        let id = try XCTUnwrap(service.catalog.first?.id)
+        let old = Task { try await service.download(catalogID: id) }
+        while service.downloadsStarted == 0 { await Task.yield() }
+        service.cancelDownload(catalogID: id)
+        service.downloadDuration = .zero
+        let retry = Task { try await service.download(catalogID: id) }
+        _ = try? await old.value
+        _ = try await retry.value
+        // The retry's work began only after the old one had stopped touching its files.
+        XCTAssertEqual(service.overlappingRuns, 0)
+    }
+
     func testUnknownCatalogIDThrows() async {
         let service = MockVMImageService()
         do {
@@ -177,11 +221,43 @@ final class VMImageServiceMockTests: XCTestCase {
     func testNetworkPolicy() {
         XCTAssertTrue(VMImageNetworkPolicy.allows(URL(string: "https://cdimage.ubuntu.com/a.iso")!))
         XCTAssertTrue(VMImageNetworkPolicy.allows(URL(string: "https://updates.cdn-apple.com/a.ipsw")!))
+        XCTAssertTrue(VMImageNetworkPolicy.allows(URL(string: "https://dl.fedoraproject.org/pub/a.iso")!))
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "http://cdimage.ubuntu.com/a.iso")!))
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "https://example.com/a.iso")!))
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "https://cdimage.ubuntu.com.example.com/a.iso")!))
-        XCTAssertTrue(VMImageNetworkPolicy.allowsRedirect(to: URL(string: "https://mirror.example.org/fedora/a.iso")!))
-        XCTAssertFalse(VMImageNetworkPolicy.allowsRedirect(to: URL(string: "http://mirror.example.org/fedora/a.iso")!))
+    }
+
+    private func redirect(_ from: String, _ to: String, _ purpose: VMImageNetworkPolicy.Purpose) -> Bool {
+        VMImageNetworkPolicy.allowsRedirect(from: URL(string: from), to: URL(string: to), purpose: purpose)
+    }
+
+    func testChecksumListRedirectToAnotherHostIsRefused() {
+        XCTAssertFalse(redirect("https://cdimage.ubuntu.com/ubuntu/releases/26.04/release/SHA256SUMS",
+                                "https://evil.example.com/SHA256SUMS", .trustAnchor))
+        XCTAssertFalse(redirect("https://cdimage.debian.org/debian-cd/current/arm64/iso-cd/SHA256SUMS",
+                                "https://mirror.example.org/SHA256SUMS", .trustAnchor))
+        // Trust anchors follow no redirect at all, not even to an allowed host.
+        XCTAssertFalse(redirect("https://mesu.apple.com/a.xml", "https://updates.cdn-apple.com/a.xml", .trustAnchor))
+    }
+
+    func testImageRedirectFromMirrorHandingHostsIsAllowed() {
+        XCTAssertTrue(redirect("https://cdimage.debian.org/debian-cd/current/arm64/iso-cd/debian-13.8.0-arm64-netinst.iso",
+                               "https://mirror.example.org/debian-cd/debian-13.8.0-arm64-netinst.iso", .image))
+        XCTAssertTrue(redirect("https://download.fedoraproject.org/pub/a.iso", "https://mirror.example.org/fedora/a.iso", .image))
+    }
+
+    func testImageRedirectFromOtherHostsStaysOnTheAllowlist() {
+        XCTAssertFalse(redirect("https://updates.cdn-apple.com/a.ipsw", "https://evil.example.com/a.ipsw", .image))
+        XCTAssertFalse(redirect("https://cdimage.ubuntu.com/a.iso", "https://mirror.example.org/a.iso", .image))
+        XCTAssertFalse(redirect("https://dl.fedoraproject.org/pub/a.iso", "https://mirror.example.org/a.iso", .image))
+        XCTAssertTrue(redirect("https://mesu.apple.com/a.ipsw", "https://updates.cdn-apple.com/a.ipsw", .image))
+    }
+
+    func testHTTPRedirectIsAlwaysRefused() {
+        XCTAssertFalse(redirect("https://cdimage.debian.org/a.iso", "http://mirror.example.org/a.iso", .image))
+        XCTAssertFalse(redirect("https://download.fedoraproject.org/a.iso", "http://download.fedoraproject.org/a.iso", .image))
+        XCTAssertFalse(redirect("https://updates.cdn-apple.com/a.ipsw", "http://updates.cdn-apple.com/a.ipsw", .image))
+        XCTAssertFalse(redirect("https://cdimage.debian.org/a.iso", "http://cdimage.debian.org/a.iso", .trustAnchor))
     }
 
     func testResumeOffset() {
@@ -209,7 +285,8 @@ final class VMImageServiceMockTests: XCTestCase {
         XCTAssertNil(VMImageDownloadPlan.httpProblem(status: 206, entry: builtIn))
         XCTAssertEqual(VMImageDownloadPlan.httpProblem(status: 404, entry: ubuntu),
                        "The server answered 404 for ubuntu-26.04-desktop-arm64.iso.")
-        XCTAssertEqual(VMImageDownloadPlan.checksumMismatch, "The download didn't match its checksum; nothing was installed.")
+        XCTAssertEqual(VMImageDownloadPlan.checksumMismatch(for: .linux), "The download didn't match its checksum; nothing was installed.")
+        XCTAssertEqual(VMImageDownloadPlan.checksumMismatch(for: .macOS), "The download didn't match Apple's checksum; nothing was installed.")
     }
 
     func testFedoraChecksumFileFoundInFolderListing() {
@@ -227,7 +304,7 @@ final class VMImageServiceMockTests: XCTestCase {
         let entry = VMImageCatalogComposer.linuxEntry(
             source: source, fileName: "Fedora-Workstation-Live-43-1.6.aarch64.iso", sha256: String(repeating: "d", count: 64))
         XCTAssertEqual(entry.downloadURL.absoluteString,
-                       "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Workstation/aarch64/iso/Fedora-Workstation-Live-43-1.6.aarch64.iso")
+                       "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Workstation/aarch64/iso/Fedora-Workstation-Live-43-1.6.aarch64.iso")
         XCTAssertEqual(entry.version, "43-1.6")
         XCTAssertNil(entry.sizeBytes)
         XCTAssertEqual(entry.checksum, .sha256(String(repeating: "d", count: 64)))

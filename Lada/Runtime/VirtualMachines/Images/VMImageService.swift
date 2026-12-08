@@ -105,28 +105,51 @@ enum VMImageCatalogComposer {
     }
 }
 
-/// Which servers image requests may go to: HTTPS to the known hosts, and HTTPS-only redirects
-/// (download.fedoraproject.org and cdimage.debian.org hand out mirrors).
+/// Which servers image requests may go to: HTTPS to the known hosts only.
 enum VMImageNetworkPolicy {
+    /// What a request fetches, which decides the redirects it may follow.
+    enum Purpose: Sendable {
+        /// Checksum lists, folder listings and Apple's catalog: they supply the hashes, so they
+        /// follow no redirect at all.
+        case trustAnchor
+        /// An image file (or its HEAD): checked against a hash afterwards.
+        case image
+    }
+
     static let allowedHosts: Set<String> = [
-        "mesu.apple.com", "updates.cdn-apple.com", "cdimage.ubuntu.com", "download.fedoraproject.org", "cdimage.debian.org"
+        "mesu.apple.com", "updates.cdn-apple.com", "cdimage.ubuntu.com",
+        "download.fedoraproject.org", "dl.fedoraproject.org", "cdimage.debian.org"
     ]
+    /// Hosts that hand image downloads out to HTTPS mirrors elsewhere.
+    static let mirrorRedirectHosts: Set<String> = ["download.fedoraproject.org", "cdimage.debian.org"]
 
     static func allows(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
         return allowedHosts.contains(host)
     }
 
-    static func allowsRedirect(to url: URL?) -> Bool {
-        guard let url, url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty else { return false }
-        return true
+    /// A redirect is HTTPS only. Trust anchors follow none; an image may go to any HTTPS mirror
+    /// when the request started at a mirror-handing host, else only to an allowed host.
+    static func allowsRedirect(from original: URL?, to target: URL?, purpose: Purpose) -> Bool {
+        guard purpose == .image, let target, target.scheme?.lowercased() == "https",
+              let host = target.host?.lowercased(), !host.isEmpty else { return false }
+        if let origin = original?.host?.lowercased(), original?.scheme?.lowercased() == "https",
+           mirrorRedirectHosts.contains(origin) {
+            return true
+        }
+        return allowedHosts.contains(host)
     }
 }
 
 /// The decisions around one download, kept pure so they can be tested without a network.
 enum VMImageDownloadPlan {
     static let spareBytes: Int64 = 1_000_000_000
-    static let checksumMismatch = "The download didn't match its checksum; nothing was installed."
+    /// Apple publishes the macOS hashes; Linux hashes come from the distribution's checksum list.
+    static func checksumMismatch(for kind: VMKind) -> String {
+        kind == .macOS
+            ? "The download didn't match Apple's checksum; nothing was installed."
+            : "The download didn't match its checksum; nothing was installed."
+    }
 
     /// Where to continue: the size of the partial file when the server takes ranges and the partial
     /// is shorter than the image, else 0 (start again).

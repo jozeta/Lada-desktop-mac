@@ -16,7 +16,14 @@ final class MockVMImageService: VMImageService {
     @ObservationIgnored var downloadDuration: Duration = .zero
     @ObservationIgnored private(set) var downloadsStarted = 0
     @ObservationIgnored private(set) var joins = 0
+    /// Test hook: how long a cancelled fake download keeps going before it stops.
+    @ObservationIgnored var cancelLatency: Duration = .zero
+    /// Test hook: how often two fake downloads of one image ran at the same time (should stay 0).
+    @ObservationIgnored private(set) var overlappingRuns = 0
+    @ObservationIgnored private var activeRuns: [String: Int] = [:]
     @ObservationIgnored private var inFlight: [String: Task<VMImageLibraryEntry, Error>] = [:]
+    @ObservationIgnored private var finishing: [String: Task<VMImageLibraryEntry, Error>] = [:]
+    @ObservationIgnored private var generations: [String: UUID] = [:]
 
     private static let folder = URL(fileURLWithPath: "/tmp/lada-mock-vm-images", isDirectory: true)
 
@@ -46,34 +53,66 @@ final class MockVMImageService: VMImageService {
             return try await running.value
         }
         guard let entry = catalog.first(where: { $0.id == catalogID }) else { throw VMImageErrors.unknownCatalogID(catalogID) }
-        downloadsStarted += 1
+        let generation = UUID()
+        generations[catalogID] = generation
         downloads[catalogID] = .running(progress: 0, bytes: 0, total: entry.sizeBytes)
         let duration = downloadDuration
+        let latency = cancelLatency
+        let previous = finishing[catalogID]
         let task = Task<VMImageLibraryEntry, Error> {
-            try await Task.sleep(for: duration)
-            return VMImageLibraryEntry(
-                id: UUID(), catalogID: entry.id, kind: entry.kind,
-                displayName: entry.build.map { "\(entry.displayName) (\($0))" } ?? entry.displayName, version: entry.version,
-                fileName: entry.fileName, customPath: nil, checksum: entry.checksum, sizeBytes: entry.sizeBytes,
-                addedAt: Date(), isCustom: false)
+            if let previous { _ = await previous.result }
+            try Task.checkCancellation()
+            if let existing = self.libraryEntry(forCatalogID: catalogID) { return existing }
+            return try await self.fakeDownload(entry, duration: duration, cancelLatency: latency)
         }
         inFlight[catalogID] = task
-        defer { if inFlight[catalogID] == task { inFlight[catalogID] = nil } }
+        defer {
+            if inFlight[catalogID] == task { inFlight[catalogID] = nil }
+            if finishing[catalogID] == task { finishing[catalogID] = nil }
+        }
         do {
             let result = try await task.value
-            library.append(result)
-            downloads[catalogID] = nil
+            if !library.contains(where: { $0.id == result.id }) { library.append(result) }
+            if generations[catalogID] == generation {
+                downloads[catalogID] = nil
+                generations[catalogID] = nil
+            }
             return result
         } catch {
-            downloads[catalogID] = task.isCancelled ? nil : .failed(VMImageErrors.message(for: error))
+            if generations[catalogID] == generation {
+                downloads[catalogID] = task.isCancelled ? nil : .failed(VMImageErrors.message(for: error))
+                generations[catalogID] = nil
+            }
             throw error
         }
     }
 
+    private func fakeDownload(_ entry: VMImageCatalogEntry, duration: Duration, cancelLatency: Duration) async throws -> VMImageLibraryEntry {
+        downloadsStarted += 1
+        activeRuns[entry.id, default: 0] += 1
+        if activeRuns[entry.id, default: 0] > 1 { overlappingRuns += 1 }
+        defer { activeRuns[entry.id, default: 1] -= 1 }
+        do {
+            try await Task.sleep(for: duration)
+        } catch {
+            // A cancelled download that takes a while to stop, like a URLSession task or a hash.
+            await Task.detached { try? await Task.sleep(for: cancelLatency) }.value
+            throw error
+        }
+        return VMImageLibraryEntry(
+            id: UUID(), catalogID: entry.id, kind: entry.kind,
+            displayName: entry.build.map { "\(entry.displayName) (\($0))" } ?? entry.displayName, version: entry.version,
+            fileName: entry.fileName, customPath: nil, checksum: entry.checksum, sizeBytes: entry.sizeBytes,
+            addedAt: Date(), isCustom: false)
+    }
+
     func cancelDownload(catalogID: String) {
-        inFlight[catalogID]?.cancel()
+        guard let task = inFlight[catalogID] else { return }
+        task.cancel()
+        finishing[catalogID] = task
         inFlight[catalogID] = nil
         downloads[catalogID] = nil
+        generations[catalogID] = nil
     }
 
     func delete(libraryID: UUID) throws {

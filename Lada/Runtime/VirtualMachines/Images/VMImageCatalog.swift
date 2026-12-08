@@ -57,7 +57,7 @@ struct LinuxImageSource: Sendable {
             id: "fedora-workstation-43",
             displayName: "Fedora Workstation 43",
             checksumListURL: nil,
-            folderURL: URL(string: "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Workstation/aarch64/iso/")!,
+            folderURL: URL(string: "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Workstation/aarch64/iso/")!,
             filePattern: #"Fedora-Workstation-Live-43-[\d.]+\.aarch64\.iso"#),
         LinuxImageSource(
             id: "debian-13-netinst",

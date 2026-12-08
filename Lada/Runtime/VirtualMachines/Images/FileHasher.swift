@@ -6,8 +6,9 @@ import Foundation
 enum FileHasher {
     static let chunkSize = 1_048_576
 
-    /// True when the file's digest equals the expected one (hex, case ignored).
-    static func hash(of url: URL, algorithm: ImageChecksum) throws -> Bool {
+    /// True when the file's digest equals the expected one (hex, case ignored). `isCancelled` is
+    /// checked between chunks; when it turns true, `CancellationError` is thrown.
+    static func hash(of url: URL, algorithm: ImageChecksum, isCancelled: () -> Bool = { false }) throws -> Bool {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let digest: String
@@ -15,20 +16,21 @@ enum FileHasher {
         switch algorithm {
         case .sha256(let value):
             var hasher = SHA256()
-            try stream(handle) { hasher.update(data: $0) }
+            try stream(handle, isCancelled) { hasher.update(data: $0) }
             digest = hex(of: hasher.finalize())
             expected = value
         case .sha1(let value):
             var hasher = Insecure.SHA1()
-            try stream(handle) { hasher.update(data: $0) }
+            try stream(handle, isCancelled) { hasher.update(data: $0) }
             digest = hex(of: hasher.finalize())
             expected = value
         }
         return digest == expected.lowercased()
     }
 
-    private static func stream(_ handle: FileHandle, _ update: (Data) -> Void) throws {
+    private static func stream(_ handle: FileHandle, _ isCancelled: () -> Bool, _ update: (Data) -> Void) throws {
         while let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty {
+            if isCancelled() { throw CancellationError() }
             update(chunk)
         }
     }

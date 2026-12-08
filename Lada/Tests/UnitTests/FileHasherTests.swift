@@ -33,6 +33,13 @@ final class FileHasherTests: XCTestCase {
         XCTAssertTrue(try FileHasher.hash(of: file, algorithm: .sha256("f5e25b6b994188fdb721357d459785dc479934edfd40f95658a45ab2ce2d8027")))
     }
 
+    func testStopsWhenCancelled() throws {
+        try Data(repeating: 0x61, count: 3 * 1_048_576).write(to: file)
+        XCTAssertThrowsError(try FileHasher.hash(of: file, algorithm: .sha1(String(repeating: "0", count: 40)), isCancelled: { true })) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+    }
+
     func testMissingFileThrows() {
         XCTAssertThrowsError(try FileHasher.hash(of: file.appendingPathExtension("gone"), algorithm: .sha1(String(repeating: "0", count: 40))))
     }

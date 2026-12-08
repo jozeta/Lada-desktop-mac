@@ -22,6 +22,10 @@ final class LiveVMImageService: VMImageService {
     @ObservationIgnored private var lastRefresh: Date?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var inFlight: [String: Task<VMImageLibraryEntry, Error>] = [:]
+    /// Cancelled downloads that haven't stopped yet; a retry waits for them before touching the partial file.
+    @ObservationIgnored private var finishing: [String: Task<VMImageLibraryEntry, Error>] = [:]
+    /// The download that owns `downloads[id]`; a cancelled one that ends late leaves the state alone.
+    @ObservationIgnored private var generations: [String: UUID] = [:]
 
     static let catalogLifetime: TimeInterval = 24 * 60 * 60
 
@@ -162,27 +166,49 @@ final class LiveVMImageService: VMImageService {
         if let existing = libraryEntry(forCatalogID: catalogID), !isMissing(existing) { return existing }
         if let running = inFlight[catalogID] { return try await running.value }
         guard let entry = catalog.first(where: { $0.id == catalogID }) else { throw VMImageErrors.unknownCatalogID(catalogID) }
+        let generation = UUID()
+        generations[catalogID] = generation
         downloads[catalogID] = .running(progress: 0, bytes: 0, total: entry.sizeBytes)
-        let task = Task<VMImageLibraryEntry, Error> { try await self.fetch(entry) }
+        let previous = finishing[catalogID]
+        let task = Task<VMImageLibraryEntry, Error> {
+            // A cancelled download of the same image may still be writing, hashing or deleting the
+            // partial file: let it stop first.
+            if let previous { _ = await previous.result }
+            try Task.checkCancellation()
+            if let existing = self.libraryEntry(forCatalogID: catalogID), !self.isMissing(existing) { return existing }
+            return try await self.fetch(entry, generation: generation)
+        }
         inFlight[catalogID] = task
-        defer { if inFlight[catalogID] == task { inFlight[catalogID] = nil } }
+        defer {
+            if inFlight[catalogID] == task { inFlight[catalogID] = nil }
+            if finishing[catalogID] == task { finishing[catalogID] = nil }
+        }
         do {
             let result = try await task.value
-            downloads[catalogID] = nil
+            if generations[catalogID] == generation {
+                downloads[catalogID] = nil
+                generations[catalogID] = nil
+            }
             return result
         } catch {
-            downloads[catalogID] = task.isCancelled ? nil : .failed(VMImageErrors.message(for: error))
+            if generations[catalogID] == generation {
+                downloads[catalogID] = task.isCancelled ? nil : .failed(VMImageErrors.message(for: error))
+                generations[catalogID] = nil
+            }
             throw error
         }
     }
 
     func cancelDownload(catalogID: String) {
-        inFlight[catalogID]?.cancel()
+        guard let task = inFlight[catalogID] else { return }
+        task.cancel()
+        finishing[catalogID] = task
         inFlight[catalogID] = nil
         downloads[catalogID] = nil
+        generations[catalogID] = nil
     }
 
-    private func fetch(_ entry: VMImageCatalogEntry) async throws -> VMImageLibraryEntry {
+    private func fetch(_ entry: VMImageCatalogEntry, generation: UUID) async throws -> VMImageLibraryEntry {
         guard VMImageNetworkPolicy.allows(entry.downloadURL), !entry.fileName.isEmpty, !entry.fileName.contains("/"),
               !entry.fileName.hasPrefix(".") else {
             throw VMErrors.failure("Låda won't download “\(entry.fileName)” from \(entry.downloadURL.host ?? "that server").")
@@ -210,15 +236,22 @@ final class LiveVMImageService: VMImageService {
             // With an unknown size, progress is published in 10 MB steps.
             let value = expected.map { Double(bytes) / Double(max($0, 1)) } ?? Double(bytes / 10_000_000)
             guard throttle.shouldPublish(value) else { return }
-            Task { @MainActor in self?.publishProgress(catalogID, bytes: bytes, total: expected) }
+            Task { @MainActor in self?.publishProgress(catalogID, generation: generation, bytes: bytes, total: expected) }
         }
 
         // The whole file is checked, including bytes kept from an earlier, interrupted download.
         let checksum = entry.checksum
-        let matches = try await Task.detached(priority: .utility) { try FileHasher.hash(of: partial, algorithm: checksum) }.value
+        let stop = CancellationFlag()
+        let matches = try await withTaskCancellationHandler {
+            try await Task.detached(priority: .utility) {
+                try FileHasher.hash(of: partial, algorithm: checksum, isCancelled: { stop.isSet })
+            }.value
+        } onCancel: {
+            stop.set()
+        }
         guard matches else {
             try? FileManager.default.removeItem(at: partial)
-            throw VMErrors.failure(VMImageDownloadPlan.checksumMismatch, remedy: "Download the image again.")
+            throw VMErrors.failure(VMImageDownloadPlan.checksumMismatch(for: entry.kind), remedy: "Download the image again.")
         }
         try Task.checkCancellation()
         try? FileManager.default.removeItem(at: destination)
@@ -237,8 +270,8 @@ final class LiveVMImageService: VMImageService {
         return added
     }
 
-    private func publishProgress(_ catalogID: String, bytes: Int64, total: Int64?) {
-        guard case .running = downloads[catalogID] else { return }
+    private func publishProgress(_ catalogID: String, generation: UUID, bytes: Int64, total: Int64?) {
+        guard generations[catalogID] == generation, case .running = downloads[catalogID] else { return }
         let progress = total.map { $0 > 0 ? min(Double(bytes) / Double($0), 1) : 0 } ?? 0
         downloads[catalogID] = .running(progress: progress, bytes: bytes, total: total)
     }
@@ -246,12 +279,29 @@ final class LiveVMImageService: VMImageService {
 
 // MARK: - Network
 
-/// Refuses redirects to anything but HTTPS.
+/// Applies `VMImageNetworkPolicy`'s redirect rule for the session's purpose.
 final class VMImageRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    private let purpose: VMImageNetworkPolicy.Purpose
+
+    init(purpose: VMImageNetworkPolicy.Purpose) {
+        self.purpose = purpose
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(VMImageNetworkPolicy.allowsRedirect(to: request.url) ? request : nil)
+        let allowed = VMImageNetworkPolicy.allowsRedirect(from: task.originalRequest?.url, to: request.url, purpose: purpose)
+        completionHandler(allowed ? request : nil)
     }
+}
+
+/// A cancel request that code running outside the task (the detached hash) can see.
+final class CancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool { lock.withLock { value } }
+
+    func set() { lock.withLock { value = true } }
 }
 
 /// Resolves the catalog over the network: the distributions' checksum files, Fedora's folder
@@ -261,15 +311,21 @@ enum VMImageCatalogLoader {
     static let mesuURL = URL(string: "https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml")!
 
     static func fetch() async throws -> VMImageCatalogFetch {
-        let session = URLSession(configuration: .ephemeral, delegate: VMImageRedirectGuard(), delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        // Checksum lists, the Fedora listing and Apple's catalog follow no redirects; HEADs for
+        // image sizes follow the image rule.
+        let session = URLSession(configuration: .ephemeral, delegate: VMImageRedirectGuard(purpose: .trustAnchor), delegateQueue: nil)
+        let imageSession = URLSession(configuration: .ephemeral, delegate: VMImageRedirectGuard(purpose: .image), delegateQueue: nil)
+        defer {
+            session.finishTasksAndInvalidate()
+            imageSession.finishTasksAndInvalidate()
+        }
         async let linux = linuxEntries(session)
         async let mesu = currentMacOS(session)
         async let latest = latestSupportedBuild()
         let (linuxFound, mesuFound, latestBuild) = await (linux, mesu, latest)
         if linuxFound.isEmpty && mesuFound == nil { throw URLError(.notConnectedToInternet) }
         let current = mesuFound ?? []
-        let sized = await withSizes(linuxFound + current, session)
+        let sized = await withSizes(linuxFound + current, imageSession)
         return VMImageCatalogFetch(
             linux: sized.filter { $0.kind == .linux }, macOSCurrent: sized.filter { $0.kind == .macOS },
             latestSupportedBuild: latestBuild)
@@ -358,7 +414,7 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
     /// A HEAD request: status, `Content-Length` and whether `Accept-Ranges: bytes` is offered.
     static func probe(_ url: URL, session: URLSession? = nil) async throws -> Probe {
         guard VMImageNetworkPolicy.allows(url) else { throw URLError(.unsupportedURL) }
-        let owned = session == nil ? URLSession(configuration: .ephemeral, delegate: VMImageRedirectGuard(), delegateQueue: nil) : nil
+        let owned = session == nil ? URLSession(configuration: .ephemeral, delegate: VMImageRedirectGuard(purpose: .image), delegateQueue: nil) : nil
         defer { owned?.finishTasksAndInvalidate() }
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
@@ -373,7 +429,7 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
     static func download(_ entry: VMImageCatalogEntry, to destination: URL, offset: Int64, total: Int64?,
                          onProgress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
         let downloader = VMImageDownloader(entry: entry, destination: destination, offset: offset, total: total, onProgress: onProgress)
-        let session = URLSession(configuration: .default, delegate: downloader, delegateQueue: nil)
+        let session = URLSession(configuration: .ephemeral, delegate: downloader, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: entry.downloadURL)
         if offset > 0 { request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range") }
@@ -390,8 +446,9 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        guard VMImageNetworkPolicy.allowsRedirect(to: request.url) else {
-            lock.withLock { failure = VMErrors.failure("The server for \(entry.fileName) redirected to a connection that isn't HTTPS, so Låda stopped.") }
+        guard VMImageNetworkPolicy.allowsRedirect(from: task.originalRequest?.url, to: request.url, purpose: .image) else {
+            let target = request.url?.host ?? "another server"
+            lock.withLock { failure = VMErrors.failure("The server for \(entry.fileName) redirected to \(target), which Låda doesn't download from, so it stopped.") }
             completionHandler(nil)
             return
         }
