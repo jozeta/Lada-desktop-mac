@@ -18,6 +18,13 @@ public struct VMNetwork: Codable, Identifiable, Hashable, Sendable {
 
     /// "Shared (internet)" or "Host-only".
     public var modeName: String { internetAccess ? "Shared (internet)" : "Host-only" }
+
+    /// The Mac's address on a network with internet access (the guests' router); nil for host-only
+    /// networks, whose DHCP offers no router.
+    public var gateway: String? {
+        guard internetAccess, let subnet = VMNetworkStore.vmnetSubnet(subnet) else { return nil }
+        return IPv4.string(subnet.gateway)
+    }
 }
 
 /// `~/Library/Application Support/Lada/VMNetworks.json`: the private VM networks.
@@ -48,6 +55,17 @@ public struct VMNetworkStore: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(networks).write(to: url, options: .atomic)
+    }
+
+    /// What vmnet's `vmnet_network_configuration_set_ipv4_subnet` takes: the gateway (the
+    /// subnet's first host, which is the Mac) and the mask, both in host byte order. vmnet refuses
+    /// the network address itself at run time ("can't have the gateway at the subnet address").
+    public static func vmnetSubnet(_ cidr: String) -> (gateway: UInt32, mask: UInt32)? {
+        guard let range = ValidationUtils.ipv4Range(cidr),
+              let prefix = cidr.split(separator: "/").last.flatMap({ UInt32($0.trimmingCharacters(in: .whitespaces)) }),
+              prefix <= 30 else { return nil }
+        let mask: UInt32 = prefix == 0 ? 0 : ~UInt32(0) << (32 - prefix)
+        return (range.lowerBound &+ 1, mask)
     }
 
     /// Smallest and largest subnets allowed: /29 leaves 5 addresses for VMs after vmnet reserves

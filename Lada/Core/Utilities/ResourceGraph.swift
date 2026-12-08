@@ -280,6 +280,11 @@ enum IPv4 {
         return parts.reduce(0) { $0 << 8 | $1 }
     }
 
+    /// Dotted-quad text of an address (host byte order).
+    static func string(_ value: UInt32) -> String {
+        [24, 16, 8, 0].map { String((value >> UInt32($0)) & 0xFF) }.joined(separator: ".")
+    }
+
     static func contains(cidr: String, address: String) -> Bool {
         let pieces = cidr.split(separator: "/")
         guard pieces.count == 2, let base = value(String(pieces[0])), let bits = UInt32(pieces[1]), bits <= 32,

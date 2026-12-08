@@ -263,6 +263,23 @@ final class VMNetworkStoreTests: XCTestCase {
         XCTAssertNotNil(service.loadProblem)
     }
 
+    /// vmnet takes the gateway (the subnet's first host) and the mask, never the network address:
+    /// with x.x.x.0 the VM starts and its network drops a moment later.
+    func testVmnetGetsTheGatewayAddressAndMask() throws {
+        let slash24 = try XCTUnwrap(VMNetworkStore.vmnetSubnet("192.168.70.0/24"))
+        XCTAssertEqual(IPv4.string(slash24.gateway), "192.168.70.1")
+        XCTAssertEqual(IPv4.string(slash24.mask), "255.255.255.0")
+        let slash16 = try XCTUnwrap(VMNetworkStore.vmnetSubnet("10.20.0.0/16"))
+        XCTAssertEqual(IPv4.string(slash16.gateway), "10.20.0.1")
+        XCTAssertEqual(IPv4.string(slash16.mask), "255.255.0.0")
+        let slash29 = try XCTUnwrap(VMNetworkStore.vmnetSubnet("172.16.5.8/29"))
+        XCTAssertEqual(IPv4.string(slash29.gateway), "172.16.5.9")
+        XCTAssertEqual(IPv4.string(slash29.mask), "255.255.255.248")
+        XCTAssertNil(VMNetworkStore.vmnetSubnet("192.168.70.0"))
+        XCTAssertEqual(VMNetwork(name: "lab", subnet: "192.168.70.0/24", internetAccess: true).gateway, "192.168.70.1")
+        XCTAssertNil(VMNetwork(name: "lab", subnet: "192.168.70.0/24", internetAccess: false).gateway, "host-only: no router")
+    }
+
     @MainActor
     func testMockServiceTracksLeases() throws {
         let service = MockVMNetworkService()
@@ -490,6 +507,17 @@ final class VMSettingsServiceTests: XCTestCase {
         launch.startAtLaunch = true
         try await service.updateConfig(launch)
         XCTAssertEqual(try bundle.readConfig().startAtLaunch, true)
+    }
+
+    func testALostNetworkIsANoteAndAnActivityFailure() async throws {
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        let vms = try XCTUnwrap(state.virtualMachines as? MockVirtualMachineService)
+        let linux = try XCTUnwrap(vms.machines.first { $0.kind == .linux })
+        vms.simulateNetworkLoss(id: linux.id, message: "Internal Network Error.")
+        XCTAssertEqual(vms.machine(linux.id)?.note, "“\(linux.name)” lost its network: Internal Network Error.")
+        let event = try XCTUnwrap(state.activityEvents.first { $0.title == "VM \(linux.name) Lost Its Network" })
+        XCTAssertEqual(event.outcome, .failure)
+        XCTAssertEqual(event.detail, "“\(linux.name)” lost its network: Internal Network Error.")
     }
 
     func testBootstrapDoesNotWaitForVMsStartingAtLaunch() async throws {

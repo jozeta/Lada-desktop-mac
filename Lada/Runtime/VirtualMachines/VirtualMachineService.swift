@@ -51,6 +51,9 @@ public protocol VirtualMachineService: AnyObject {
     /// The IPv4 address macOS's NAT gave each running VM, as reported in its DHCP leases (matched
     /// by the VM's MAC address). VMs with no lease are left out; never fails.
     func networkAddresses() async -> [UUID: String]
+    /// Called when a running VM's network device is disconnected (the VM keeps running): the VM
+    /// and the message in plain words. The framework's only signal for it.
+    var onNetworkLost: (@MainActor (UUID, String) -> Void)? { get set }
 }
 
 extension VirtualMachineService {
@@ -81,6 +84,12 @@ extension VirtualMachineService {
     }
 
     public var activeMachines: [VMSummary] { machines.filter { $0.state.isActive } }
+
+    /// "“lab-vm” lost its network: Internal Network Error."
+    public static func networkLostMessage(_ name: String, reason: String) -> String {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "“\(name)” lost its network: \(trimmed.hasSuffix(".") ? trimmed : trimmed + ".")"
+    }
 }
 
 /// Lets through only progress worth redrawing: a step of at least 0.5 %, any change after 0.25 s,

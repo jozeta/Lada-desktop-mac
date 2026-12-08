@@ -104,7 +104,7 @@ public final class LiveVMNetworkService: VMNetworkService {
     private static func createVmnetNetwork(_ network: VMNetwork) throws -> OpaquePointer {
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
-            guard let range = ValidationUtils.ipv4Range(network.subnet), let prefix = network.subnet.split(separator: "/").last.flatMap({ UInt32($0) }) else {
+            guard let subnet = VMNetworkStore.vmnetSubnet(network.subnet) else {
                 throw VMErrors.failure("\(network.name) has an invalid subnet (\(network.subnet)).", remedy: "Fix it in the VM network settings.")
             }
             var status: vmnet_return_t = .VMNET_SUCCESS
@@ -112,9 +112,10 @@ public final class LiveVMNetworkService: VMNetworkService {
                 throw failure(network, status)
             }
             defer { releaseObject(configuration) }
-            let mask: UInt32 = prefix == 0 ? 0 : ~UInt32(0) << (32 - prefix)
-            var subnetAddress = in_addr(s_addr: range.lowerBound.bigEndian)
-            var subnetMask = in_addr(s_addr: mask.bigEndian)
+            // The gateway address, not the network address: with x.x.x.0 the VM starts and its
+            // network device is disconnected a moment later ("Internal Network Error").
+            var subnetAddress = in_addr(s_addr: subnet.gateway.bigEndian)
+            var subnetMask = in_addr(s_addr: subnet.mask.bigEndian)
             status = vmnet_network_configuration_set_ipv4_subnet(configuration, &subnetAddress, &subnetMask)
             guard status == .VMNET_SUCCESS else { throw failure(network, status) }
             guard let created = vmnet_network_create(configuration, &status) else { throw failure(network, status) }

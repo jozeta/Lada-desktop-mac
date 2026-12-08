@@ -110,12 +110,22 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertEqual(zone.name, "lab")
         XCTAssertEqual(zone.subnet, "192.168.70.0/24")
         XCTAssertFalse(zone.hasUplink, "no internet access")
+        XCTAssertNil(zone.gateway, "host-only: vmnet's DHCP offers no router")
         XCTAssertEqual(attachments(model, "vm:\(onLab.id.uuidString)"),
                        [.init(workloadID: "vm:\(onLab.id.uuidString)", zoneID: zone.id, address: "192.168.70.3")])
         XCTAssertEqual(attachments(model, "vm:\(isolated.id.uuidString)").first?.zoneID, NetworkMapModel.unreportedZoneID)
         let orphanZone = try XCTUnwrap(attachments(model, "vm:\(orphan.id.uuidString)").first?.zoneID)
         XCTAssertEqual(model.zones.first { $0.id == orphanZone }?.kind, .unknown)
         XCTAssertEqual(NetworkMapLayout.zoneOrder(model).first, "net:default")
+    }
+
+    func testASharedVMNetworkShowsItsGateway() throws {
+        let lab = VMNetwork(id: UUID(), name: "lab", subnet: "192.168.70.0/24", internetAccess: true)
+        var onLab = vm(1, "on-lab", .running)
+        onLab.config?.network = .privateNetwork(lab.id)
+        let model = NetworkMapModel.build(networks: [], containers: [], machines: [], virtualMachines: [onLab],
+                                          vmAddresses: [:], vmNetworks: [lab])
+        XCTAssertEqual(try XCTUnwrap(model.zones.first { $0.id == NetworkMapModel.vmNetworkZoneID(lab.id) }).gateway, "192.168.70.1")
     }
 
     func testAnAddressOutsideTheVMNetworksSubnetIsNotShown() {

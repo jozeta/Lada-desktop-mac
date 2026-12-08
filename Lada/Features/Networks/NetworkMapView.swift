@@ -541,6 +541,7 @@ struct NetworkMapView: View {
         case .vmPrivate:
             rows.append(("Network", "Låda private VM network"))
             rows.append(("IPv4 subnet", zone.subnet ?? "—"))
+            if let gateway = zone.gateway { rows.append(("Gateway", gateway)) }
             rows.append(("Mode", zone.mode ?? "—"))
             rows.append(("Internet", zone.hasUplink ? "Yes" : "No (host-only)"))
         case .unknown:

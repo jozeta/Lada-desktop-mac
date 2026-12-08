@@ -124,6 +124,20 @@ final class DHCPLeasesParserTests: XCTestCase {
         XCTAssertEqual(map, [known: "192.168.64.7"])
     }
 
+    /// vmnet's DHCP (private VM networks) drops leading zeros per octet too; the VM's MAC file
+    /// keeps them. Both sides are normalized before matching.
+    func testPrivateNetworkLeaseMatchesAZeroPaddedMACFile() throws {
+        let lease = "{\n\tname=lab-vm\n\tip_address=192.168.70.2\n\thw_address=1,36:37:1:75:90:23\n\tlease=0x6756c1a2\n}\n"
+        let leases = DHCPLeasesParser.addresses(from: lease, now: past)
+        XCTAssertEqual(leases["36:37:01:75:90:23"], "192.168.70.2")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("lada-mac-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "36:37:01:75:90:23".write(to: file, atomically: true, encoding: .utf8)
+        let id = UUID()
+        XCTAssertEqual(DHCPLeasesParser.addresses(forMACFiles: [(id, file)], leases: leases), [id: "192.168.70.2"])
+        XCTAssertEqual(DHCPLeasesParser.normalizedMAC("36:37:1:75:90:23"), DHCPLeasesParser.normalizedMAC("36:37:01:75:90:23"))
+    }
+
     @MainActor
     func testMockReportsTheSampleLinuxVMAddressOnlyWhileItRuns() async throws {
         let service = MockVirtualMachineService.withSampleMachines()

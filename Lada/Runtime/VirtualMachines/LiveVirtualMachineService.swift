@@ -13,6 +13,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private let root: URL
     @ObservationIgnored private var instances: [UUID: VZVirtualMachine] = [:]
     @ObservationIgnored private var delegates: [UUID: VMDelegateProxy] = [:]
+    @ObservationIgnored public var onNetworkLost: (@MainActor (UUID, String) -> Void)?
     @ObservationIgnored private var hasScanned = false
     @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
     @ObservationIgnored private var downloadWaiters: Set<UUID> = []
@@ -269,9 +270,11 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             throw error
         }
         let machine = VZVirtualMachine(configuration: vzConfig)
-        let proxy = VMDelegateProxy { [weak self] error in
+        let proxy = VMDelegateProxy(onStop: { [weak self] error in
             self?.guestStopped(id, error: error)
-        }
+        }, onNetworkLost: { [weak self] reason in
+            self?.networkLost(id, reason: reason)
+        })
         machine.delegate = proxy
         instances[id] = machine
         delegates[id] = proxy
@@ -349,6 +352,14 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         if let error {
             update(id) { $0.note = "Stopped with an error: \(error.localizedDescription)" }
         }
+    }
+
+    /// The network device was disconnected; the guest keeps running without it.
+    private func networkLost(_ id: UUID, reason: String) {
+        guard let vm = machine(id) else { return }
+        let text = Self.networkLostMessage(vm.name, reason: reason)
+        update(id) { $0.note = text }
+        onNetworkLost?(id, text)
     }
 
     /// The VM's private-network lease and serial log (both kept only while it runs).
@@ -518,9 +529,11 @@ final class LockedProgressThrottle: @unchecked Sendable {
 @MainActor
 private final class VMDelegateProxy: NSObject, VZVirtualMachineDelegate {
     private let onStop: @MainActor (Error?) -> Void
+    private let onNetworkLost: @MainActor (String) -> Void
 
-    init(onStop: @escaping @MainActor (Error?) -> Void) {
+    init(onStop: @escaping @MainActor (Error?) -> Void, onNetworkLost: @escaping @MainActor (String) -> Void) {
         self.onStop = onStop
+        self.onNetworkLost = onNetworkLost
     }
 
     nonisolated func guestDidStop(_ virtualMachine: VZVirtualMachine) {
@@ -530,6 +543,12 @@ private final class VMDelegateProxy: NSObject, VZVirtualMachineDelegate {
     nonisolated func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
         let message = error.localizedDescription
         MainActor.assumeIsolated { onStop(VMErrors.failure(message)) }
+    }
+
+    nonisolated func virtualMachine(_ virtualMachine: VZVirtualMachine, networkDevice: VZNetworkDevice,
+                                    attachmentWasDisconnectedWithError error: Error) {
+        let message = error.localizedDescription
+        MainActor.assumeIsolated { onNetworkLost(message) }
     }
 }
 

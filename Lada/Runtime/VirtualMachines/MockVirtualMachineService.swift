@@ -11,6 +11,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
 
     /// The private networks VMs may use (nil: none exist).
     @ObservationIgnored public var networks: (any VMNetworkService)?
+    @ObservationIgnored public var onNetworkLost: (@MainActor (UUID, String) -> Void)?
 
     public init(networks: (any VMNetworkService)? = nil) {
         self.networks = networks
@@ -35,6 +36,14 @@ public final class MockVirtualMachineService: VirtualMachineService {
 
     private func bundleURL(_ id: UUID) -> URL {
         VMBundle.url(for: id, in: URL(fileURLWithPath: "/tmp/lada-mock-vms", isDirectory: true))
+    }
+
+    /// Test hook: the VM's network device was disconnected, as the framework reports it.
+    public func simulateNetworkLoss(id: UUID, message: String) {
+        guard let vm = machine(id) else { return }
+        let text = Self.networkLostMessage(vm.name, reason: message)
+        update(id) { $0.note = text }
+        onNetworkLost?(id, text)
     }
 
     /// Test hook: pretend macOS finished installing.

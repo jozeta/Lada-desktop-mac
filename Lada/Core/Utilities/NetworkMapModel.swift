@@ -156,7 +156,7 @@ public struct NetworkMapModel: Equatable, Sendable {
                 guard let net = vmNetworksByID[id] else { return zoneID(forNetwork: "VM network \(id.uuidString.prefix(8))") }
                 let zid = vmNetworkZoneID(id)
                 if zones[zid] == nil {
-                    zones[zid] = Zone(id: zid, name: net.name, subnet: net.subnet, ipv6Subnet: nil, gateway: nil, mode: net.modeName,
+                    zones[zid] = Zone(id: zid, name: net.name, subnet: net.subnet, ipv6Subnet: nil, gateway: net.gateway, mode: net.modeName,
                                       kind: .vmPrivate, hasUplink: net.internetAccess)
                 }
                 return zid

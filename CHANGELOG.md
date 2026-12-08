@@ -6,6 +6,18 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.24.2] - 2026-12-08
+
+### Fixed
+
+- Private VM networks: Låda now gives macOS the network's gateway address (its first host, which
+  is the Mac) instead of the subnet address. Before, a VM on a private network started and lost
+  its network a moment later.
+- A VM whose network connection drops while it runs now says so: its page shows "lost its
+  network" with macOS's reason, and Activity records it as a failure
+- Network Map: a private VM network with internet access shows its gateway; host-only networks
+  show none (their guests get no router)
+
 ## [1.24.1] - 2026-12-08
 
 ### Fixed
