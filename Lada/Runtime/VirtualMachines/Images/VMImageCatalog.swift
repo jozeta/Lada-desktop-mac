@@ -1,24 +1,24 @@
 import Foundation
 
 /// A published hash for a catalog image. Apple publishes only SHA-1; Linux distributions publish SHA-256.
-enum ImageChecksum: Codable, Equatable, Sendable {
+public enum ImageChecksum: Codable, Equatable, Sendable {
     case sha256(String)
     case sha1(String)
 }
 
 /// One downloadable installer image, fully resolved (URL, file name and hash known).
-struct VMImageCatalogEntry: Codable, Equatable, Identifiable, Sendable {
+public struct VMImageCatalogEntry: Codable, Equatable, Identifiable, Sendable {
     /// Stable catalog id, for example `ubuntu-26.04-desktop` or `macos-15.6.1-24G90`.
-    var id: String
-    var kind: VMKind
-    var displayName: String
-    var version: String
-    var build: String?
-    var downloadURL: URL
-    var fileName: String
+    public var id: String
+    public var kind: VMKind
+    public var displayName: String
+    public var version: String
+    public var build: String?
+    public var downloadURL: URL
+    public var fileName: String
     /// Only set when the source reports it; never guessed.
-    var sizeBytes: Int64?
-    var checksum: ImageChecksum
+    public var sizeBytes: Int64?
+    public var checksum: ImageChecksum
 }
 
 /// A Linux distribution image that is resolved at runtime from the distribution's checksum file,

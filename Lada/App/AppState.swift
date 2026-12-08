@@ -178,6 +178,8 @@ public final class AppState: ObservableObject {
     /// Linux and macOS virtual machines on Apple's Virtualization framework (in-process; not the
     /// `container` CLI). Observable: views reading `machines` update on their own.
     public let virtualMachines: any VirtualMachineService
+    /// Installer images for VMs: catalog, library and downloads (owned here so VMs can wait on them).
+    public let vmImages: any VMImageService
     @Published public var selectedVirtualMachineID: UUID?
     /// What this Mac reports about virtualization (`refreshHostCapabilities()`).
     @Published public private(set) var hostCapabilities: HostCapabilities?
@@ -195,7 +197,8 @@ public final class AppState: ObservableObject {
         healthService: RuntimeHealthService = RuntimeHealthService(),
         credentialStore: CredentialStore = KeychainCredentialStore(),
         restartPolicyStore: RestartPolicyStore? = nil,
-        virtualMachineService: (any VirtualMachineService)? = nil
+        virtualMachineService: (any VirtualMachineService)? = nil,
+        vmImageService: (any VMImageService)? = nil
     ) {
         self.credentialStore = credentialStore
         let resolvedPreferences = preferences ?? AppPreferences()
@@ -214,6 +217,8 @@ public final class AppState: ObservableObject {
         // With the mock runtime injected (tests, snapshots) the VM section shows mock VMs too.
         self.virtualMachines = virtualMachineService
             ?? (injectedService is MockContainerRuntimeService ? MockVirtualMachineService.withSampleMachines() : LiveVirtualMachineService())
+        self.vmImages = vmImageService
+            ?? (injectedService is MockContainerRuntimeService ? MockVMImageService() : LiveVMImageService())
 
         let initialService = injectedService ?? liveService
         let detectedHost = initialService.detectHostEnvironment()
@@ -257,6 +262,9 @@ public final class AppState: ObservableObject {
     public func performInitialBootstrap() async {
         if let problem = restartPolicyStore.loadProblem {
             recordActivity(category: "Containers", title: "Restart Policies Reset", detail: problem, outcome: .warning)
+        }
+        if let problem = (vmImages as? LiveVMImageService)?.loadProblem {
+            recordActivity(category: "Virtual Machines", title: "VM Image Library Rebuilt", detail: problem, outcome: .warning)
         }
         await refreshAll(isUserInitiated: false)
         await autoStartContainersAtLaunch()
