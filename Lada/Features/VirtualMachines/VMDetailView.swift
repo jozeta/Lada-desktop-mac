@@ -40,7 +40,9 @@ struct VMDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Its disk and saved state go with it. You can still restore the bundle from the Trash in Finder.")
+            Text(vm.pendingImageID == nil
+                 ? "Its disk and saved state go with it. You can still restore the bundle from the Trash in Finder."
+                 : "Its disk goes with it. The image download keeps going and the image stays in the library.")
         }
         .alert("Duplicate “\(vm.name)”", isPresented: $showDuplicatePrompt) {
             TextField("Name", text: $duplicateName)
@@ -74,6 +76,8 @@ struct VMDetailView: View {
     private func controls(_ config: VMConfig) -> some View {
         HStack(spacing: 8) {
             switch vm.state {
+            case .waitingForImage, .downloading where vm.pendingImageID != nil:
+                pendingControls
             case .stopped:
                 if vm.needsInstall {
                     installMenu
@@ -121,7 +125,7 @@ struct VMDetailView: View {
                     .accessibilityIdentifier(AccessibilityID.vmShowInFinder)
                 Divider()
                 Button("Move to Trash…", role: .destructive) { showDeleteConfirm = true }
-                    .disabled(vm.state != .stopped)
+                    .disabled(!vm.canDelete)
                     .accessibilityIdentifier(AccessibilityID.vmDelete)
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -131,6 +135,41 @@ struct VMDetailView: View {
             .help("More actions")
         }
         .controlSize(.regular)
+    }
+
+    // MARK: Waiting for an image
+
+    private var pendingImageName: String {
+        guard let id = vm.pendingImageID else { return "" }
+        return appState.vmImages.catalog.first { $0.id == id }?.displayName ?? id
+    }
+
+    @ViewBuilder
+    private var pendingControls: some View {
+        if case .waitingForImage = vm.state {
+            Button {
+                Task { await appState.vmCreation.retry(id: vm.id) }
+            } label: {
+                Label("Retry", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(accent)
+            .accessibilityIdentifier(AccessibilityID.vmRetryImage)
+        } else if let catalogID = vm.pendingImageID {
+            let others = VMCreationCoordinator.othersWaiting(on: catalogID, besides: vm.id, in: service.machines)
+            Button(role: .destructive) {
+                appState.vmImages.cancelDownload(catalogID: catalogID)
+            } label: {
+                Label(others == 0 ? "Cancel Download"
+                      : "Cancel Download (also used by \(others) other VM\(others == 1 ? "" : "s"))",
+                      systemImage: "xmark.circle")
+            }
+            .accessibilityIdentifier(AccessibilityID.vmCancelImageDownload)
+        }
+        Button(role: .destructive) { showDeleteConfirm = true } label: {
+            Label("Delete", systemImage: "trash")
+        }
+        .accessibilityIdentifier(AccessibilityID.vmDelete)
     }
 
     private var installMenu: some View {
@@ -177,7 +216,21 @@ struct VMDetailView: View {
 
     @ViewBuilder
     private var progressPanel: some View {
-        if vm.state == .downloading {
+        if case .waitingForImage(let reason) = vm.state {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: "Waiting for \(pendingImageName)").font(.system(size: 12, weight: .semibold))
+                Text(reason).font(.system(size: 12)).foregroundStyle(NordicTheme.secondaryText)
+                Text("It installs or starts once the image is downloaded. Retry continues the download.")
+                    .font(.system(size: 11)).foregroundStyle(NordicTheme.secondaryText)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .nordicSurface()
+            .accessibilityIdentifier(AccessibilityID.vmPendingImage)
+        } else if vm.state == .downloading, vm.pendingImageID != nil {
+            progressRow("Downloading \(pendingImageName)", vm.progress ?? 0)
+                .accessibilityIdentifier(AccessibilityID.vmPendingImage)
+        } else if vm.state == .downloading {
             progressRow("Downloading macOS from Apple", vm.progress ?? 0)
         }
         if vm.state == .installing {

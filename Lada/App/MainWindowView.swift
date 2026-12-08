@@ -7,6 +7,7 @@ public struct MainWindowView: View {
     @State private var isDockerfileDropTargeted: Bool = false
     @StateObject private var search = UniversalSearchPanel()
     @State private var searchAnchor = ScreenAnchor()
+    @Environment(\.openWindow) private var openWindow
 
     public init(appState: AppState) {
         self.appState = appState
@@ -103,6 +104,7 @@ public struct MainWindowView: View {
             handleWindowDrop(providers: providers)
         }
         .task {
+            appState.openVMDisplay = { [openWindow] id in openWindow(id: VMDisplayWindow.windowID, value: id) }
             await appState.performInitialBootstrap()
         }
     }

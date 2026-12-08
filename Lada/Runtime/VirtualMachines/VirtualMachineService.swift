@@ -26,6 +26,15 @@ public protocol VirtualMachineService: AnyObject {
     func duplicate(id: UUID, newName: String) async throws -> UUID
     func delete(id: UUID) async throws
     func detachInstaller(id: UUID) async throws
+    /// A VM waiting for its image: the download isn't running, for this reason. Kept across
+    /// `refresh()`. Ignored for VMs without a pending image.
+    func markWaiting(id: UUID, reason: String)
+    /// A VM waiting for its image: the download is running. Kept across `refresh()`. Ignored for
+    /// VMs without a pending image.
+    func markDownloading(id: UUID, progress: Double)
+    /// The image arrived: forgets the pending image (and attaches `installerPath`, when given) so
+    /// the VM can be installed or started. The VM is stopped afterwards.
+    func clearPendingImage(id: UUID, installerPath: String?) async throws
     func virtualMachine(for id: UUID) -> VZVirtualMachine?
 }
 

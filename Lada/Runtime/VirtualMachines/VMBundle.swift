@@ -41,9 +41,13 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
     public var installerPath: String?
     public var displayWidth: Int
     public var displayHeight: Int
+    /// The catalog image the VM waits for (its installer is still downloading, or the download
+    /// stopped). Cleared when the installation or first start begins; the VM never boots while set.
+    public var pendingImageID: String?
 
     public init(id: UUID, name: String, kind: VMKind, cpus: Int, memoryMB: Int, diskGB: Int, shares: [VMShare],
-                rosetta: Bool, clipboard: Bool, installerPath: String?, displayWidth: Int, displayHeight: Int) {
+                rosetta: Bool, clipboard: Bool, installerPath: String?, displayWidth: Int, displayHeight: Int,
+                pendingImageID: String? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -56,12 +60,36 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
         self.installerPath = installerPath
         self.displayWidth = displayWidth
         self.displayHeight = displayHeight
+        self.pendingImageID = pendingImageID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, kind, cpus, memoryMB, diskGB, shares, rosetta, clipboard, installerPath, displayWidth, displayHeight
+        case pendingImageID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        kind = try c.decode(VMKind.self, forKey: .kind)
+        cpus = try c.decode(Int.self, forKey: .cpus)
+        memoryMB = try c.decode(Int.self, forKey: .memoryMB)
+        diskGB = try c.decode(Int.self, forKey: .diskGB)
+        shares = try c.decode([VMShare].self, forKey: .shares)
+        rosetta = try c.decode(Bool.self, forKey: .rosetta)
+        clipboard = try c.decode(Bool.self, forKey: .clipboard)
+        installerPath = try c.decodeIfPresent(String.self, forKey: .installerPath)
+        displayWidth = try c.decode(Int.self, forKey: .displayWidth)
+        displayHeight = try c.decode(Int.self, forKey: .displayHeight)
+        // Configs written before pending images existed have no such key.
+        pendingImageID = try c.decodeIfPresent(String.self, forKey: .pendingImageID)
     }
 }
 
 // MARK: - State shown in the list
 
-public enum VMState: String, Sendable, Equatable {
+public enum VMState: Sendable, Hashable {
     case stopped
     case starting
     case running
@@ -70,6 +98,12 @@ public enum VMState: String, Sendable, Equatable {
     case stopping
     case downloading
     case installing
+    /// Waiting for its installer image: the download isn't running (interrupted, failed or
+    /// cancelled). The reason is in plain words.
+    case waitingForImage(String)
+
+    /// What a bundle with a pending image shows until Låda knows more (after a relaunch).
+    public static let interruptedDownload = VMState.waitingForImage(VMPendingReason.downloadInterrupted)
 
     public var displayName: String {
         switch self {
@@ -81,6 +115,7 @@ public enum VMState: String, Sendable, Equatable {
         case .stopping: return "Stopping"
         case .downloading: return "Downloading"
         case .installing: return "Installing"
+        case .waitingForImage: return "Waiting for image"
         }
     }
 
@@ -88,9 +123,17 @@ public enum VMState: String, Sendable, Equatable {
     public var isActive: Bool {
         switch self {
         case .running, .paused, .starting, .saving, .stopping, .installing: return true
-        case .stopped, .downloading: return false
+        case .stopped, .downloading, .waitingForImage: return false
         }
     }
+}
+
+/// Why a VM is waiting for its image, when the download didn't say more.
+public enum VMPendingReason {
+    /// Låda quit (or the VM list was read) while the download wasn't running.
+    public static let downloadInterrupted = "Download interrupted"
+    /// The download was cancelled.
+    public static let imageNotDownloaded = "Image not downloaded"
 }
 
 public struct VMSummary: Identifiable, Equatable, Sendable {
@@ -113,6 +156,17 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     public var name: String { config?.name ?? bundleURL.deletingPathExtension().lastPathComponent }
     public var kind: VMKind? { config?.kind }
     public var isDamaged: Bool { damageReason != nil }
+    /// The catalog image this VM waits for, if any.
+    public var pendingImageID: String? { config?.pendingImageID }
+
+    /// Stopped, or waiting for an image (deleting it leaves the download running).
+    public var canDelete: Bool {
+        switch state {
+        case .stopped, .waitingForImage: return true
+        case .downloading: return pendingImageID != nil
+        default: return false
+        }
+    }
 
     public init(id: UUID, config: VMConfig?, bundleURL: URL, state: VMState = .stopped, hasSavedState: Bool = false,
                 needsInstall: Bool = false, damageReason: String? = nil, note: String? = nil, progress: Double? = nil) {
@@ -128,8 +182,9 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     }
 
     init(entry: VMBundleEntry) {
-        self.init(id: entry.id, config: entry.config, bundleURL: entry.url, hasSavedState: entry.hasSavedState,
-                  needsInstall: entry.needsInstall, damageReason: entry.damageReason)
+        let pending = entry.config?.pendingImageID != nil && entry.damageReason == nil
+        self.init(id: entry.id, config: entry.config, bundleURL: entry.url, state: pending ? .interruptedDownload : .stopped,
+                  hasSavedState: entry.hasSavedState, needsInstall: entry.needsInstall, damageReason: entry.damageReason)
     }
 }
 
@@ -285,6 +340,12 @@ public enum VMErrors {
         LadaError(category: .unsupportedOperation,
                   explanation: "“\(name)” has a saved state that was taken with the installer attached; detaching it now would throw that state away.",
                   suggestedRemediation: "Start the virtual machine, shut it down, then detach the installer.", documentationURL: nil)
+    }
+
+    public static func waitingForImage(_ name: String) -> LadaError {
+        LadaError(category: .unsupportedOperation,
+                  explanation: "“\(name)” is waiting for its installer image.",
+                  suggestedRemediation: "Wait for the download to finish, or use Retry.", documentationURL: nil)
     }
 
     public static func invalidState(_ name: String, _ action: String, _ state: VMState) -> LadaError {

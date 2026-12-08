@@ -27,8 +27,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         machines = Self.merge(entries: VMBundleScanner.scan(root: root), previous: machines, liveIDs: Set(instances.keys))
     }
 
-    /// A fresh scan, keeping what only this process knows: notes, and the state and progress of
-    /// VMs with a live instance or an install, start or restore-image download under way.
+    /// A fresh scan, keeping what only this process knows: notes, the state and progress of VMs
+    /// with a live instance or an install, start or download under way, and why a VM still
+    /// waiting for its image is waiting.
     nonisolated static func merge(entries: [VMBundleEntry], previous: [VMSummary], liveIDs: Set<UUID>) -> [VMSummary] {
         let previous = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return entries.map { entry in
@@ -38,6 +39,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
                 if liveIDs.contains(entry.id) || [.installing, .starting, .downloading].contains(old.state) {
                     summary.state = old.state
                     summary.progress = old.progress
+                } else if case .waitingForImage = old.state, summary.pendingImageID != nil {
+                    summary.state = old.state
                 }
             }
             return summary
@@ -201,6 +204,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         try requireEntitlement()
         let (vm, config) = try usable(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "start", vm.state) }
+        if config.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.needsInstall { throw VMErrors.failure("macOS isn't installed in “\(vm.name)” yet.", remedy: "Install macOS first.") }
         let bundle = bundle(id)
         update(id) { $0.state = .starting; $0.note = nil }
@@ -355,7 +359,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func delete(id: UUID) async throws {
         let vm = try existing(id)
-        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
+        guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
         // To the Trash, so a mistaken delete can be undone in Finder.
         try FileManager.default.trashItem(at: vm.bundleURL, resultingItemURL: nil)
         refresh()
@@ -372,6 +376,32 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     public func virtualMachine(for id: UUID) -> VZVirtualMachine? { instances[id] }
+
+    // MARK: Pending images
+
+    public func markWaiting(id: UUID, reason: String) {
+        ensureScanned()
+        guard machine(id)?.pendingImageID != nil else { return }
+        update(id) { $0.state = .waitingForImage(reason); $0.progress = nil }
+    }
+
+    public func markDownloading(id: UUID, progress: Double) {
+        ensureScanned()
+        guard machine(id)?.pendingImageID != nil else { return }
+        update(id) { $0.state = .downloading; $0.progress = progress }
+    }
+
+    public func clearPendingImage(id: UUID, installerPath: String?) async throws {
+        let (vm, config) = try usable(id)
+        guard config.pendingImageID != nil else { return }
+        guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "attach the image to", vm.state) }
+        var changed = config
+        changed.pendingImageID = nil
+        if let installerPath { changed.installerPath = installerPath }
+        try bundle(id).writeConfig(changed)
+        update(id) { $0.state = .stopped; $0.progress = nil }
+        refresh()
+    }
 
     // MARK: Errors
 

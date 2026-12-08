@@ -130,7 +130,7 @@ public struct VirtualMachinesView: View {
             if vm.isDamaged {
                 NordicStatusBadge(label: "Damaged", tone: .critical)
             } else {
-                if vm.needsInstall && !vm.state.isActive { NordicStatusBadge(label: "Needs install", tone: .warning) }
+                if vm.needsInstall && !vm.state.isActive && vm.pendingImageID == nil { NordicStatusBadge(label: "Needs install", tone: .warning) }
                 if vm.hasSavedState && vm.state == .stopped { NordicStatusBadge(label: "Saved", tone: .accent, showDot: false) }
                 NordicStatusBadge(label: stateLabel(vm), tone: tone(vm.state))
             }
@@ -141,6 +141,7 @@ public struct VirtualMachinesView: View {
         if let p = vm.progress, vm.state == .installing || vm.state == .downloading {
             return "\(vm.state.displayName) \(Int((p * 100).rounded()))%"
         }
+        if case .waitingForImage(let reason) = vm.state { return "\(vm.state.displayName): \(reason)" }
         return vm.state.displayName
     }
 
@@ -150,6 +151,7 @@ public struct VirtualMachinesView: View {
         case .paused, .saving, .stopping, .starting: return .warning
         case .installing, .downloading: return .accent
         case .stopped: return .neutral
+        case .waitingForImage: return .warning
         }
     }
 

@@ -43,12 +43,15 @@ public final class MockVirtualMachineService: VirtualMachineService {
         if let problem = VMConfigurationBuilder.problem(for: config, existingNames: machines.map(\.name)) {
             throw VMErrors.failure(problem)
         }
-        machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id), needsInstall: config.kind == .macOS))
+        machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id),
+                                  state: config.pendingImageID == nil ? .stopped : .interruptedDownload,
+                                  needsInstall: config.kind == .macOS))
     }
 
     public func installMacOS(id: UUID, ipsw: URL, progress: @escaping @MainActor (Double) -> Void) async throws {
         let vm = try existing(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "install macOS on", vm.state) }
+        installSources[id] = ipsw
         for step in [0.25, 0.5, 0.75, 1.0] { progress(step) }
         update(id) { $0.needsInstall = false }
     }
@@ -74,10 +77,13 @@ public final class MockVirtualMachineService: VirtualMachineService {
     @ObservationIgnored public var downloadDuration: Duration = .zero
     @ObservationIgnored public private(set) var downloadsStarted = 0
     @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
+    /// Test hook: the restore image each VM was installed from.
+    @ObservationIgnored public private(set) var installSources: [UUID: URL] = [:]
 
     public func start(id: UUID) async throws {
         let vm = try existing(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "start", vm.state) }
+        if vm.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.kind == .macOS {
             guard !vm.needsInstall else { throw VMErrors.failure("macOS isn't installed in this virtual machine yet.") }
             if machines.filter({ $0.kind == .macOS && $0.state.isActive }).count >= 2 { throw VMErrors.limitExceeded }
@@ -125,7 +131,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
 
     public func delete(id: UUID) async throws {
         let vm = try existing(id)
-        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
+        guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
         machines.removeAll { $0.id == id }
     }
 
@@ -137,6 +143,28 @@ public final class MockVirtualMachineService: VirtualMachineService {
     }
 
     public func virtualMachine(for id: UUID) -> VZVirtualMachine? { nil }
+
+    public func markWaiting(id: UUID, reason: String) {
+        guard machine(id)?.pendingImageID != nil else { return }
+        update(id) { $0.state = .waitingForImage(reason); $0.progress = nil }
+    }
+
+    public func markDownloading(id: UUID, progress: Double) {
+        guard machine(id)?.pendingImageID != nil else { return }
+        update(id) { $0.state = .downloading; $0.progress = progress }
+    }
+
+    public func clearPendingImage(id: UUID, installerPath: String?) async throws {
+        let vm = try existing(id)
+        guard vm.pendingImageID != nil else { return }
+        guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "attach the image to", vm.state) }
+        update(id) {
+            $0.config?.pendingImageID = nil
+            if let installerPath { $0.config?.installerPath = installerPath }
+            $0.state = .stopped
+            $0.progress = nil
+        }
+    }
 
     // MARK: Helpers
 

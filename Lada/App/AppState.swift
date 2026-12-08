@@ -180,6 +180,19 @@ public final class AppState: ObservableObject {
     public let virtualMachines: any VirtualMachineService
     /// Installer images for VMs: catalog, library and downloads (owned here so VMs can wait on them).
     public let vmImages: any VMImageService
+    /// Opens a VM's display window; set by the main window (only views can open windows).
+    var openVMDisplay: ((UUID) -> Void)?
+    /// Creates VMs from installer images, including ones still downloading.
+    lazy var vmCreation: VMCreationCoordinator = {
+        let coordinator = VMCreationCoordinator(vms: virtualMachines, images: vmImages) { [weak self] id in
+            self?.openVMDisplay?(id)
+        }
+        coordinator.onFailure = { [weak self] name, error in
+            self?.recordActivity(category: "Virtual Machines", title: "Set Up VM \(name)",
+                                 detail: VMImageErrors.message(for: error), outcome: .failure)
+        }
+        return coordinator
+    }()
     @Published public var selectedVirtualMachineID: UUID?
     /// What this Mac reports about virtualization (`refreshHostCapabilities()`).
     @Published public private(set) var hostCapabilities: HostCapabilities?
@@ -269,6 +282,7 @@ public final class AppState: ObservableObject {
         await refreshAll(isUserInitiated: false)
         await autoStartContainersAtLaunch()
         virtualMachines.refresh()
+        vmCreation.resumePendingAtLaunch()
         if !preferences.hasCompletedFirstLaunchSetup || !installation.isInstalled || !hostEnvironment.isAppleSilicon || !hostEnvironment.isSupportedMacOS {
             if !preferences.hasCompletedFirstLaunchSetup {
                 showSetupWizard = true

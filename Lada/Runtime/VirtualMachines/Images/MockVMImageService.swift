@@ -18,6 +18,8 @@ final class MockVMImageService: VMImageService {
     @ObservationIgnored private(set) var joins = 0
     /// Test hook: how long a cancelled fake download keeps going before it stops.
     @ObservationIgnored var cancelLatency: Duration = .zero
+    /// Test hook: when set, fake downloads fail with this message.
+    @ObservationIgnored var downloadFailure: String?
     /// Test hook: how often two fake downloads of one image ran at the same time (should stay 0).
     @ObservationIgnored private(set) var overlappingRuns = 0
     @ObservationIgnored private var activeRuns: [String: Int] = [:]
@@ -58,11 +60,13 @@ final class MockVMImageService: VMImageService {
         downloads[catalogID] = .running(progress: 0, bytes: 0, total: entry.sizeBytes)
         let duration = downloadDuration
         let latency = cancelLatency
+        let failure = downloadFailure
         let previous = finishing[catalogID]
         let task = Task<VMImageLibraryEntry, Error> {
             if let previous { _ = await previous.result }
             try Task.checkCancellation()
             if let existing = self.libraryEntry(forCatalogID: catalogID) { return existing }
+            if let failure { throw VMErrors.failure(failure) }
             return try await self.fakeDownload(entry, duration: duration, cancelLatency: latency)
         }
         inFlight[catalogID] = task
