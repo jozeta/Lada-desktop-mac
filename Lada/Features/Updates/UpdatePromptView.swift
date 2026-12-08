@@ -41,11 +41,14 @@ struct UpdatePromptView: View {
         case .ready: return "Update Ready"
         case .releasePageOnly(let version, _, _): return "Låda \(version) is available"
         case .failed: return "Update Didn't Complete"
+        case .installedNotReopened(let version, _): return "Låda \(version) Is Installed"
         }
     }
 
-    private var subtitle: String {
-        switch updates.state {
+    private var subtitle: String { Self.subtitle(for: updates.state) }
+
+    static func subtitle(for state: UpdateController.State) -> String {
+        switch state {
         case .idle: return "Låda \(AppVersion.marketing)"
         case .checking: return "Asking GitHub for the latest release."
         case .upToDate: return "There's no newer release on GitHub."
@@ -54,6 +57,7 @@ struct UpdatePromptView: View {
         case .ready(let version, _, _): return "Låda \(version) is ready to install."
         case .releasePageOnly: return "This copy of Låda can't install it itself."
         case .failed: return "Låda is unchanged."
+        case .installedNotReopened: return "The update is installed. Quit Låda and open it again to finish."
         }
     }
 
@@ -61,7 +65,7 @@ struct UpdatePromptView: View {
         switch updates.state {
         case .downloading, .installing, .ready: return "Install and Restart"
         case .releasePageOnly: return "View Release"
-        case .idle, .checking, .upToDate, .failed: return "OK"
+        case .idle, .checking, .upToDate, .failed, .installedNotReopened: return "OK"
         }
     }
 
@@ -69,7 +73,7 @@ struct UpdatePromptView: View {
         switch updates.state {
         case .checking, .downloading, .installing: return "Hide"
         case .ready, .releasePageOnly: return "Later"
-        case .idle, .upToDate, .failed: return nil
+        case .idle, .upToDate, .failed, .installedNotReopened: return nil
         }
     }
 
@@ -122,7 +126,7 @@ struct UpdatePromptView: View {
         case .releasePageOnly(_, _, let reason):
             message(reason)
             message("Download it from the release page on GitHub.")
-        case .failed(let reason):
+        case .failed(let reason), .installedNotReopened(_, let reason):
             message(reason)
         }
     }
@@ -210,6 +214,7 @@ struct UpdateSettingsSection: View {
         case .ready(let version, _, _): return ("Låda \(version) is ready to install.", false)
         case .releasePageOnly(let version, _, let reason): return ("Låda \(version) is available. \(reason)", false)
         case .failed(let reason): return (reason, true)
+        case .installedNotReopened(_, let reason): return (reason, true)
         }
     }
 }

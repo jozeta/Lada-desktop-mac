@@ -6,6 +6,11 @@ public enum AccessibilityID {
     public static func sidebarRow(_ section: NavigationSection) -> String { "lada.sidebar.\(String(describing: section))" }
     public static let sidebarLibraryGroup = "lada.sidebar.group.library"
     public static let containerDiskDonut = "lada.container.disk"
+    public static let nodeGraphLayout = "lada.nodeGraph.layout"
+    public static let nodeGraphRearrange = "lada.nodeGraph.rearrange"
+    public static let nodeGraphHideStopped = "lada.nodeGraph.hideStopped"
+    public static let nodeGraphSelection = "lada.nodeGraph.selection"
+    public static let nodeGraphLegend = "lada.nodeGraph.legend"
     public static let runtimeStatusBadge = "lada.toolbar.runtimeStatus"
     public static let globalSearchField = "lada.toolbar.searchField"
     public static let refreshButton = "lada.toolbar.refreshButton"

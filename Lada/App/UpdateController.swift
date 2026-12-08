@@ -19,6 +19,8 @@ public final class UpdateController: ObservableObject {
         /// Newer, but this copy can't install it (or there's no download): offer the release page.
         case releasePageOnly(version: String, url: URL, reason: String)
         case failed(String)
+        /// The new version replaced Låda but couldn't be opened: Låda isn't unchanged any more.
+        case installedNotReopened(version: String, reason: String)
     }
 
     /// The most release-note lines shown in the prompt.
@@ -173,6 +175,7 @@ public final class UpdateController: ObservableObject {
             try await service.relaunch(bundleURL)
         } catch {
             abortInstall(version: version, title: "Installed, Not Reopened", error: error)
+            state = .installedNotReopened(version: version, reason: Self.message(for: error))
         }
     }
 
@@ -188,7 +191,7 @@ public final class UpdateController: ObservableObject {
     public func dismissPrompt() {
         isPromptPresented = false
         switch state {
-        case .upToDate, .failed: state = .idle
+        case .upToDate, .failed, .installedNotReopened: state = .idle
         default: break
         }
     }

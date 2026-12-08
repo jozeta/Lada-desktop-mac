@@ -403,6 +403,15 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         refresh()
     }
 
+    public func replacePendingImage(id: UUID, with catalogID: String) async throws {
+        let (_, config) = try usable(id)
+        guard config.pendingImageID != nil, config.pendingImageID != catalogID else { return }
+        var changed = config
+        changed.pendingImageID = catalogID
+        try bundle(id).writeConfig(changed)
+        update(id) { $0.config = changed }
+    }
+
     // MARK: Errors
 
     static func mapped(_ error: Error) -> Error {

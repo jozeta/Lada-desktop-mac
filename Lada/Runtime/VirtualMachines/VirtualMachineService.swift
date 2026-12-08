@@ -35,6 +35,9 @@ public protocol VirtualMachineService: AnyObject {
     /// The image arrived: forgets the pending image (and attaches `installerPath`, when given) so
     /// the VM can be installed or started. The VM is stopped afterwards.
     func clearPendingImage(id: UUID, installerPath: String?) async throws
+    /// A waiting VM's image is no longer offered: it waits for `catalogID` instead. Ignored for
+    /// VMs without a pending image.
+    func replacePendingImage(id: UUID, with catalogID: String) async throws
     func virtualMachine(for id: UUID) -> VZVirtualMachine?
 }
 

@@ -67,13 +67,58 @@ final class VMCreationCoordinator {
     }
 
     /// Downloads a waiting VM's image again (joining a download already running) and continues.
+    /// When the image left the catalog (Apple's current macOS build moved on), a macOS VM waits for
+    /// the catalog's image of the same major version, else the current macOS; otherwise it keeps
+    /// waiting with a message to create it again.
     func retry(id: UUID) async {
-        guard let vm = vms.machine(id), let catalogID = vm.pendingImageID else { return }
+        guard let vm = vms.machine(id), var catalogID = vm.pendingImageID else { return }
         do {
+            if !isObtainable(catalogID) {
+                await images.refreshCatalog()
+            }
+            if !isObtainable(catalogID) {
+                guard let replacement = vm.kind.flatMap({ Self.replacementCatalogID(for: catalogID, kind: $0, in: images.catalog) }) else {
+                    vms.markWaiting(id: id, reason: VMImageErrors.message(for: VMImageErrors.noLongerOffered))
+                    throw VMImageErrors.noLongerOffered
+                }
+                try await vms.replacePendingImage(id: id, with: replacement)
+                catalogID = replacement
+            }
             try await fetchImage(id, catalogID: catalogID)
         } catch {
             onFailure?(vm.name, error)
         }
+    }
+
+    /// In the library already, or offered by the catalog.
+    private func isObtainable(_ catalogID: String) -> Bool {
+        images.libraryEntry(forCatalogID: catalogID) != nil || images.catalog.contains { $0.id == catalogID }
+    }
+
+    /// The catalog image that stands in for a macOS image that is no longer offered: the newest of
+    /// the same major version, else the newest macOS. Linux ids name a release line, so a vanished
+    /// one has no stand-in.
+    static func replacementCatalogID(for catalogID: String, kind: VMKind, in catalog: [VMImageCatalogEntry]) -> String? {
+        guard kind == .macOS else { return nil }
+        let offered = catalog.filter { $0.kind == .macOS }
+        let major = catalogID.split(separator: "-").dropFirst().first?.split(separator: ".").first.map(String.init)
+        let sameMajor = offered.filter { $0.version.split(separator: ".").first.map(String.init) == major }
+        let pool = sameMajor.isEmpty ? offered : sameMajor
+        return VMImageCatalogComposer.currentMacOS(from: pool, latestSupportedBuild: nil)?.id
+    }
+
+    /// What Activity records once `create` returned: a VM deleted while its image downloaded,
+    /// one still waiting for its image (a cancelled download), or one installed or started.
+    func activitySummary(for config: VMConfig) -> String {
+        guard let vm = vms.machine(config.id) else {
+            return "“\(config.name)” was deleted before its installer image finished downloading."
+        }
+        if vm.pendingImageID != nil {
+            return "Created “\(config.name)”; it waits for its installer image."
+        }
+        return config.kind == .macOS
+            ? "Created “\(config.name)” and installed macOS."
+            : "Created “\(config.name)” and started its installer."
     }
 
     /// At launch no download is running: every VM with a pending image waits, with Retry.

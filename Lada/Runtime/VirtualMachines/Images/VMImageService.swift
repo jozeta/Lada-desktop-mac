@@ -59,6 +59,11 @@ enum VMImageErrors {
         VMErrors.failure("Låda doesn't offer the image “\(id)” right now.", remedy: "Refresh the image list and try again.")
     }
 
+    /// A waiting VM's image left the catalog and nothing can stand in for it.
+    static let noLongerOffered = VMErrors.failure(
+        "Låda no longer offers this virtual machine's image, so delete the virtual machine and create it again.",
+        remedy: "Delete the virtual machine, then create it again with an image from the list.")
+
     static func message(for error: Error) -> String {
         (error as? LadaError)?.explanation ?? error.localizedDescription
     }
@@ -171,6 +176,26 @@ enum VMImageDownloadPlan {
         guard available < needed else { return nil }
         let format = { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
         return "There isn't enough free space for this image: it needs \(format(needed)) (the image plus 1 GB to spare) and \(format(available)) is free."
+    }
+
+    /// The most bytes an image of `kind` may have when no size is known (or a larger one is
+    /// claimed): well above today's images (Linux ISOs up to about 7 GB, macOS restore images up
+    /// to about 20 GB).
+    static func hardCap(for kind: VMKind) -> Int64 {
+        kind == .macOS ? 40_000_000_000 : 20_000_000_000
+    }
+
+    /// How many bytes a download may write: the known size, never more than the hard cap.
+    static func byteLimit(expected: Int64?, kind: VMKind) -> Int64 {
+        let cap = hardCap(for: kind)
+        guard let expected, expected > 0 else { return cap }
+        return min(expected, cap)
+    }
+
+    /// A plain-words problem once a download has written more than its limit.
+    static func overrunProblem(written: Int64, limit: Int64, fileName: String) -> String? {
+        guard written > limit else { return nil }
+        return "The server sent more data for \(fileName) than the image's size, so Låda stopped and deleted the partial download."
     }
 
     static func httpProblem(status: Int, entry: VMImageCatalogEntry) -> String? {

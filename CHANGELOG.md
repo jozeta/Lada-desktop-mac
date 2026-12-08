@@ -6,6 +6,38 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.21.1] - 2026-12-08
+
+### Security
+
+- Updater: Install and Restart verifies the downloaded app again, in full (bundle identifier,
+  version, strict code signature, Developer ID team and notarization), after moving it to the
+  staging folder and right before it replaces Låda, so a copy changed in the temporary folder after
+  the first check is refused and deleted. Only an app this session verified can be installed
+- Updater: `LadaUpdate-<UUID>` folders left in the temporary folder by earlier sessions are deleted
+  at launch (real folders with that exact name only; symlinks and files are left alone)
+- VM image downloads stop and delete the partial file once the server sends more than the image's
+  known size, or more than 20 GB (Linux) / 40 GB (macOS) when no size is known
+- SECURITY.md describes what the updater and the VM image downloads trust
+
+### Fixed
+
+- Retry on a macOS VM waiting for its image works again after Apple's current build changed: it
+  waits for the catalog's image of the same macOS version (else the current macOS) instead of
+  failing with "Refresh the image list"; when nothing can stand in, it says to delete the VM and
+  create it again
+- Activity no longer reports "Created … and installed macOS / started its installer" for a VM that
+  was deleted while its image downloaded
+- After a failed relaunch the update sheet says the update is installed and to quit and open Låda
+  again, instead of "Låda is unchanged."
+- A refused or finished install now always deletes its `LadaUpdate-*` folder (it was left behind
+  once the app had been moved out of it)
+- README and the VM Library's servers note: Fedora images come from `dl.fedoraproject.org`; only
+  Debian sends downloads to mirrors
+- Node Graph controls take their accessibility identifiers from `AccessibilityIdentifiers`
+- Snapshots set the sidebar, density, accent and appearance choices explicitly, so stored values
+  don't change the PNGs
+
 ## [1.21.0] - 2026-12-08
 
 ### Changed

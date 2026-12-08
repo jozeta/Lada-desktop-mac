@@ -226,3 +226,13 @@ final class NodeGraphStateTests: XCTestCase {
         for (name, seconds) in timings { XCTAssertLessThan(seconds, 1.0, "\(name) too slow (debug build)") }
     }
 }
+
+final class NodeGraphAccessibilityTests: XCTestCase {
+    /// CLAUDE.md: UI controls take their identifier from `AccessibilityIdentifiers`, not a literal.
+    func testNodeGraphViewUsesNoInlineIdentifiers() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Features/NodeGraph/NodeGraphView.swift"), encoding: .utf8)
+        XCTAssertFalse(source.contains(".accessibilityIdentifier(\""), "inline accessibility identifier in NodeGraphView")
+        XCTAssertEqual(AccessibilityID.nodeGraphHideStopped, "lada.nodeGraph.hideStopped")
+    }
+}

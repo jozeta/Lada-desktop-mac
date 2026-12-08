@@ -404,7 +404,12 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
     private var handle: FileHandle?
     private var written: Int64 = 0
     private var total: Int64?
+    /// Bytes this download may write in all (resumed bytes included); see `VMImageDownloadPlan.byteLimit`.
+    private var limit: Int64
+    /// The limit came from a size known before the request (catalog or HEAD), not from this answer.
+    private let limitFromKnownSize: Bool
     private var failure: Error?
+    private var overran = false
 
     private init(entry: VMImageCatalogEntry, destination: URL, offset: Int64, total: Int64?,
                  onProgress: @escaping @Sendable (Int64, Int64?) -> Void) {
@@ -412,6 +417,8 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
         self.destination = destination
         self.offset = offset
         self.total = total
+        self.limit = VMImageDownloadPlan.byteLimit(expected: total, kind: entry.kind)
+        self.limitFromKnownSize = total != nil
         self.onProgress = onProgress
     }
 
@@ -479,6 +486,8 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
                 self.handle = handle
                 written = resuming ? offset : 0
                 if let length { total = resuming ? offset + length : length }
+                // Without a size known beforehand, the answer's own length bounds the download.
+                if !limitFromKnownSize, let total { limit = VMImageDownloadPlan.byteLimit(expected: total, kind: entry.kind) }
             }
             completionHandler(.allow)
         } catch {
@@ -490,6 +499,11 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         do {
             let (bytes, expected) = try lock.withLock { () throws -> (Int64, Int64?) in
+                if let problem = VMImageDownloadPlan.overrunProblem(
+                    written: written + Int64(data.count), limit: limit, fileName: entry.fileName) {
+                    overran = true
+                    throw VMErrors.failure(problem, remedy: "Download the image again later.")
+                }
                 try handle?.write(contentsOf: data)
                 written += Int64(data.count)
                 return (written, total)
@@ -505,6 +519,8 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
         let (continuation, failure) = lock.withLock { () -> (CheckedContinuation<Void, Error>?, Error?) in
             try? handle?.close()
             handle = nil
+            // Too much data: nothing of it is kept, so a retry can't resume from it.
+            if overran { try? FileManager.default.removeItem(at: destination) }
             defer { self.continuation = nil }
             return (self.continuation, self.failure)
         }

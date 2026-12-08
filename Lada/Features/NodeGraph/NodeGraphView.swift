@@ -193,7 +193,7 @@ public struct NodeGraphView: View {
                 .pickerStyle(.menu)
                 .fixedSize()
                 .controlSize(.small)
-                .accessibilityIdentifier("lada.nodeGraph.layout")
+                .accessibilityIdentifier(AccessibilityID.nodeGraphLayout)
                 NordicInfoTip(state.layout.explanation, title: state.layout.rawValue)
                 Button {
                     arrange(shown, keepPinned: false)
@@ -202,14 +202,14 @@ public struct NodeGraphView: View {
                 }
                 .controlSize(.small)
                 .help("Run the layout again; nodes you moved are placed too")
-                .accessibilityIdentifier("lada.nodeGraph.rearrange")
+                .accessibilityIdentifier(AccessibilityID.nodeGraphRearrange)
                 Toggle(isOn: $state.hideInactive) {
                     Label("Hide Stopped", systemImage: state.hideInactive ? "eye.slash" : "eye")
                 }
                 .toggleStyle(.button)
                 .controlSize(.small)
                 .help(state.hideInactive ? "Show stopped containers and machines again" : "Hide stopped containers and machines")
-                .accessibilityIdentifier("lada.nodeGraph.hideStopped")
+                .accessibilityIdentifier(AccessibilityID.nodeGraphHideStopped)
             }
         }
         .padding(.horizontal, NordicTheme.Spacing.l)
@@ -318,7 +318,7 @@ public struct NodeGraphView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .nordicSurface(cornerRadius: 12)
-        .accessibilityIdentifier("lada.nodeGraph.selection")
+        .accessibilityIdentifier(AccessibilityID.nodeGraphSelection)
     }
 
     private func hoverCard(_ node: ResourceGraph.Node, graph: ResourceGraph) -> some View {
@@ -391,7 +391,7 @@ public struct NodeGraphView: View {
         .padding(10)
         .frame(width: 160)
         .nordicSurface()
-        .accessibilityIdentifier("lada.nodeGraph.legend")
+        .accessibilityIdentifier(AccessibilityID.nodeGraphLegend)
     }
 
     private var zoomControls: some View {

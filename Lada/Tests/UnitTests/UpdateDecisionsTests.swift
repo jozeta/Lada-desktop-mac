@@ -400,6 +400,116 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.appendingPathComponent("Lada.app").path))
     }
 
+    /// A reader whose answer can change after verification, as if the unpacked app were swapped.
+    private final class SwitchableReader: CodeSignatureReading, @unchecked Sendable {
+        var valid = true
+        private(set) var checkedPaths: [String] = []
+        func teamID(of url: URL) throws -> String? { "ABCDE12345" }
+        func isValid(_ url: URL) -> Bool { checkedPaths.append(url.path); return valid }
+        func isNotarized(_ url: URL) -> Bool { true }
+        func satisfiesUpdateRequirement(_ url: URL, teamID: String, bundleID: String) -> Bool { valid }
+    }
+
+    private func extractedUpdate(reader: CodeSignatureReading) async throws -> (LiveUpdateService, URL, URL) {
+        let source = try scratch()
+        try makeApp(named: "Lada.app", in: source)
+        let zip = try await zipIntoWorkFolder(source)
+        let folder = try XCTUnwrap(LiveUpdateService.workFolder(containing: zip))
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let service = LiveUpdateService(reader: reader, runningTeamID: { "ABCDE12345" }, currentVersion: SemanticVersion(parsing: "1.17.1"))
+        let app = try await service.extractAndVerify(zip: zip, release: release)
+        return (service, app, folder)
+    }
+
+    func testInstallReverifiesAndRefusesAnAppThatChangedAfterVerification() async throws {
+        let reader = SwitchableReader()
+        let (service, app, folder) = try await extractedUpdate(reader: reader)
+        let target = try scratch()
+        try makeApp(named: "Lada.app", in: target, version: "1.17.1")
+        let installed = target.appendingPathComponent("Lada.app")
+
+        reader.valid = false
+        XCTAssertThrowsError(try service.install(app, replacing: installed)) { error in
+            guard case .installFailed = error as? UpdateError else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1", "nothing is replaced")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "the refused update is deleted")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent(LiveUpdateService.backupItemName).path))
+    }
+
+    func testInstallRefusesAnAppWhoseVersionChangedAfterVerification() async throws {
+        let (service, app, _) = try await extractedUpdate(reader: SwitchableReader())
+        let plist: [String: Any] = ["CFBundleIdentifier": "app.lada.desktop", "CFBundleShortVersionString": "1.99.0"]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let target = try scratch()
+        try makeApp(named: "Lada.app", in: target, version: "1.17.1")
+        let installed = target.appendingPathComponent("Lada.app")
+
+        XCTAssertThrowsError(try service.install(app, replacing: installed))
+        XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1")
+    }
+
+    func testInstallRefusesAnAppThisServiceNeverVerified() async throws {
+        let folder = try LiveUpdateService.makeWorkFolder()
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        try makeApp(named: "Lada.app", in: folder.appendingPathComponent("extracted"))
+        let target = try scratch()
+        try makeApp(named: "Lada.app", in: target, version: "1.17.1")
+        let installed = target.appendingPathComponent("Lada.app")
+
+        XCTAssertThrowsError(try service().install(folder.appendingPathComponent("extracted/Lada.app"), replacing: installed))
+        XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1")
+    }
+
+    func testInstallReplacesAppWhenStagedCopyStillVerifies() async throws {
+        let reader = SwitchableReader()
+        let (service, app, folder) = try await extractedUpdate(reader: reader)
+        let target = try scratch()
+        try makeApp(named: "Lada.app", in: target, version: "1.17.1")
+        let installed = target.appendingPathComponent("Lada.app")
+
+        try service.install(app, replacing: installed)
+        XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.18.0")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(reader.checkedPaths.count, 2, "checked once after unpacking and once more when staged")
+        XCTAssertFalse(reader.checkedPaths.last?.contains(LiveUpdateService.workFolderPrefix) ?? true, "the last check ran on the staged copy")
+    }
+
+    func testLaunchCleanupRemovesOnlyStaleUpdateFolders() throws {
+        let temp = try scratch()
+        let fileManager = FileManager.default
+        let launch = Date()
+        func folder(_ name: String, created: Date) throws -> URL {
+            let url = temp.appendingPathComponent(name)
+            try fileManager.createDirectory(at: url.appendingPathComponent("extracted"), withIntermediateDirectories: true)
+            try fileManager.setAttributes([.creationDate: created], ofItemAtPath: url.path)
+            return url
+        }
+        let old = launch.addingTimeInterval(-3_600)
+        let stale = try folder("LadaUpdate-\(UUID().uuidString)", created: old)
+        let current = try folder("LadaUpdate-\(UUID().uuidString)", created: launch.addingTimeInterval(5))
+        let notUUID = try folder("LadaUpdate-notes", created: old)
+        let lowercase = try folder("LadaUpdate-\(UUID().uuidString.lowercased())", created: old)
+        let other = try folder("LadaUpdateTest-\(UUID().uuidString)", created: old)
+        // A symlink with the right name pointing at a folder that must survive.
+        let keep = try folder("Keep", created: old)
+        let link = temp.appendingPathComponent("LadaUpdate-\(UUID().uuidString)")
+        try fileManager.createSymbolicLink(at: link, withDestinationURL: keep)
+        let file = temp.appendingPathComponent("LadaUpdate-\(UUID().uuidString)")
+        try Data("x".utf8).write(to: file)
+        try fileManager.setAttributes([.creationDate: old], ofItemAtPath: file.path)
+
+        let removed = LiveUpdateService.removeStaleWorkFolders(in: temp, createdBefore: launch)
+
+        XCTAssertEqual(removed.map(\.lastPathComponent), [stale.lastPathComponent])
+        XCTAssertFalse(fileManager.fileExists(atPath: stale.path))
+        for survivor in [current, notUUID, lowercase, other, keep, keep.appendingPathComponent("extracted"), file] {
+            XCTAssertTrue(fileManager.fileExists(atPath: survivor.path), survivor.lastPathComponent)
+        }
+        XCTAssertNotNil(try? fileManager.destinationOfSymbolicLink(atPath: link.path), "the symlink itself is left alone")
+    }
+
     func testCodeSignatureReaderOnRealAndUnsignedBundles() throws {
         let reader = CodeSignatureReader()
         let calculator = URL(fileURLWithPath: "/System/Applications/Calculator.app")

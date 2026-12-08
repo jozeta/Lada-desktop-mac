@@ -17,6 +17,9 @@ public final class LiveUpdateService: UpdateService {
     private let reader: CodeSignatureReading
     private let runningTeamID: @Sendable () -> String?
     private let currentVersion: SemanticVersion?
+    /// Release versions of the apps this service verified, by path. `install` accepts only these
+    /// and checks the staged copy again against the same version.
+    private var verifiedReleases: [String: SemanticVersion] = [:]
 
     public init(
         reader: CodeSignatureReading = CodeSignatureReader(),
@@ -134,7 +137,9 @@ public final class LiveUpdateService: UpdateService {
                     bundleInfo: LiveUpdateService.bundleInfo(of:)
                 )
             }.value
-            return try verdict.get()
+            let app = try verdict.get()
+            verifiedReleases[app.standardizedFileURL.path] = releaseVersion
+            return app
         } catch {
             Self.removeWorkFolder(containing: zip)
             throw error
@@ -186,14 +191,21 @@ public final class LiveUpdateService: UpdateService {
     // MARK: Install
 
     public func install(_ app: URL, replacing bundleURL: URL) throws {
-        guard Self.isInsideWorkFolder(app), app.pathExtension == "app" else {
+        guard Self.isInsideWorkFolder(app), app.pathExtension == "app",
+              let workFolder = Self.workFolder(containing: app) else {
             throw UpdateError.installFailed("the new app isn't the verified download.")
         }
         guard bundleURL.pathExtension == "app" else {
             throw UpdateError.installFailed("Låda isn't running as an app.")
         }
         let fileManager = FileManager.default
-        defer { Self.removeWorkFolder(containing: app) }
+        // Found before the app is moved: once it's gone, its path no longer resolves the same way.
+        defer { try? fileManager.removeItem(at: workFolder) }
+        guard let releaseVersion = verifiedReleases.removeValue(forKey: app.standardizedFileURL.path) else {
+            throw UpdateError.installFailed("the new app isn't the verified download.")
+        }
+        guard let currentVersion else { throw UpdateError.invalidResponse }
+        guard let requiredTeamID = runningTeamID(), !requiredTeamID.isEmpty else { throw UpdateError.noTeamID }
 
         // Stage on the same volume as the installed app so the swap is a rename, not a copy.
         let staging: URL
@@ -204,10 +216,29 @@ public final class LiveUpdateService: UpdateService {
         }
         defer { try? fileManager.removeItem(at: staging) }
 
+        // The verified copy waited in the temporary folder, where any process of this user could
+        // change it. Check the staged copy again, in full, right before it replaces Låda.
+        let staged = staging.appendingPathComponent(UpdateVerification.expectedAppName)
+        do {
+            try fileManager.moveItem(at: app, to: staged)
+        } catch {
+            throw UpdateError.installFailed(error.localizedDescription)
+        }
+        let recheck = UpdateVerification.verify(
+            extractedItems: (try? fileManager.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)) ?? [],
+            expectedBundleID: AppVersion.bundleIdentifier,
+            releaseVersion: releaseVersion,
+            currentVersion: currentVersion,
+            requiredTeamID: requiredTeamID,
+            reader: reader,
+            bundleInfo: LiveUpdateService.bundleInfo(of:)
+        )
+        if case .failure(let reason) = recheck {
+            throw UpdateError.installFailed("the update changed after it was checked. \(reason.localizedDescription)")
+        }
+
         let backup = bundleURL.deletingLastPathComponent().appendingPathComponent(Self.backupItemName)
         do {
-            let staged = staging.appendingPathComponent(bundleURL.lastPathComponent)
-            try fileManager.moveItem(at: app, to: staged)
             _ = try fileManager.replaceItemAt(
                 bundleURL,
                 withItemAt: staged,
@@ -273,6 +304,36 @@ public final class LiveUpdateService: UpdateService {
     nonisolated static func isInsideWorkFolder(_ url: URL) -> Bool {
         guard let folder = workFolder(containing: url) else { return false }
         return url.standardizedFileURL.path != folder.standardizedFileURL.path
+    }
+
+    /// Deletes `LadaUpdate-<UUID>` folders left in `directory` by earlier sessions (an update
+    /// postponed with "Later" and then quit, or a crash). Only real folders whose name is the exact
+    /// prefix plus an upper-case UUID, created before `createdBefore` (this launch), are removed;
+    /// symlinks and files are never followed or touched. Returns what was removed.
+    @discardableResult
+    nonisolated static func removeStaleWorkFolders(
+        in directory: URL = FileManager.default.temporaryDirectory,
+        createdBefore: Date
+    ) -> [URL] {
+        let fileManager = FileManager.default
+        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isDirectoryKey, .creationDateKey]
+        guard let items = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: []) else {
+            return []
+        }
+        var removed: [URL] = []
+        for item in items where isWorkFolderName(item.lastPathComponent) {
+            guard let values = try? item.resourceValues(forKeys: keys),
+                  values.isSymbolicLink == false, values.isDirectory == true,
+                  let created = values.creationDate, created < createdBefore else { continue }
+            if (try? fileManager.removeItem(at: item)) != nil { removed.append(item) }
+        }
+        return removed
+    }
+
+    nonisolated static func isWorkFolderName(_ name: String) -> Bool {
+        guard name.hasPrefix(workFolderPrefix) else { return false }
+        let suffix = String(name.dropFirst(workFolderPrefix.count))
+        return UUID(uuidString: suffix)?.uuidString == suffix
     }
 
     nonisolated static func removeWorkFolder(containing url: URL) {

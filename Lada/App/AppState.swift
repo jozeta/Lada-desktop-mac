@@ -242,6 +242,11 @@ public final class AppState: ObservableObject {
             ?? (injectedService is MockContainerRuntimeService ? MockVirtualMachineService.withSampleMachines() : LiveVirtualMachineService())
         let usesMockUpdates = injectedService is MockContainerRuntimeService
         let updater: any UpdateService = usesMockUpdates ? MockUpdateService() : LiveUpdateService()
+        if !usesMockUpdates {
+            // Update copies left by earlier sessions; folders this session creates are newer.
+            let launch = Date()
+            Task.detached(priority: .utility) { LiveUpdateService.removeStaleWorkFolders(createdBefore: launch) }
+        }
         self.updateService = updater
         self.updates = UpdateController(
             service: updater,

@@ -21,9 +21,40 @@ final class ViewSnapshotTests: XCTestCase {
         return url
     }
 
+    /// Persisted UI choices the snapshots depend on, set explicitly so a value left in the
+    /// defaults by an earlier run (or another test) never changes the PNGs.
+    static func useSnapshotDefaults(_ preferences: AppPreferences) {
+        preferences.sidebarLibraryCollapsed = false
+        preferences.defaultLandingSectionRaw = NavigationSection.overview.rawValue
+        preferences.appearanceModeRaw = AppAppearanceMode.system.rawValue
+        preferences.uiDensityModeRaw = UIDensityMode.comfortable.rawValue
+        preferences.accentThemeChoiceRaw = AccentThemeChoice.nordicFjord.rawValue
+        preferences.enableExperimentalPathMasking = false
+    }
+
+    /// Runs without `LADA_SNAPSHOT_DIR`: the defaults above win over whatever is stored.
+    func testSnapshotStateIgnoresStoredUIChoices() async {
+        let keys = ["lada.sidebar.libraryCollapsed", "lada.uiDensityMode", "lada.accentThemeChoice"]
+        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+        }
+        UserDefaults.standard.set(true, forKey: "lada.sidebar.libraryCollapsed")
+        UserDefaults.standard.set(UIDensityMode.compact.rawValue, forKey: "lada.uiDensityMode")
+        UserDefaults.standard.set(AccentThemeChoice.lingonberry.rawValue, forKey: "lada.accentThemeChoice")
+        let preferences = AppPreferences()
+        Self.useSnapshotDefaults(preferences)
+        XCTAssertFalse(preferences.sidebarLibraryCollapsed)
+        XCTAssertEqual(preferences.uiDensityModeRaw, UIDensityMode.comfortable.rawValue)
+        XCTAssertEqual(AccentThemeChoice.current, .nordicFjord)
+    }
+
     private func makeAppState() async -> AppState {
         let preferences = AppPreferences()
         preferences.hasCompletedFirstLaunchSetup = true
+        Self.useSnapshotDefaults(preferences)
         let state = AppState(preferences: preferences, injectedService: MockContainerRuntimeService())
         // The mock's Mac, signed: snapshots never show the machine they were taken on, and the
         // This Mac card agrees with the host details Settings shows from the mock runtime.

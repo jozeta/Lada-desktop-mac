@@ -117,6 +117,23 @@ final class VMCreationCoordinatorTests: XCTestCase {
         XCTAssertNotNil(images.libraryEntry(forCatalogID: ubuntuID))
         XCTAssertNil(vms.machine(config.id))
         XCTAssertTrue(opened.isEmpty)
+        let summary = coordinator.activitySummary(for: config)
+        XCTAssertFalse(summary.contains("started its installer"), summary)
+        XCTAssertEqual(summary, "“ubuntu-dev” was deleted before its installer image finished downloading.")
+    }
+
+    func testActivitySummaryAfterCreate() async throws {
+        let config = linux()
+        try await coordinator.create(config, image: .catalog(ubuntuID))
+        XCTAssertEqual(coordinator.activitySummary(for: config), "Created “ubuntu-dev” and started its installer.")
+
+        let mac = VMConfigTests.macOS()
+        try await coordinator.create(mac, image: .catalog(macOSCatalogID))
+        XCTAssertEqual(coordinator.activitySummary(for: mac), "Created “\(mac.name)” and installed macOS.")
+
+        let waiter = linux("waiter")
+        _ = try await waitingVM(waiter, pending: ubuntuID)
+        XCTAssertEqual(coordinator.activitySummary(for: waiter), "Created “waiter”; it waits for its installer image.")
     }
 
     func testOtherVMsWaitingForTheSameImageAreCounted() async throws {
@@ -150,6 +167,73 @@ final class VMCreationCoordinatorTests: XCTestCase {
         vms.markWaiting(id: config.id, reason: "x")
         vms.markDownloading(id: config.id, progress: 0.5)
         XCTAssertEqual(vms.machine(config.id)?.state, .stopped)
+    }
+
+    // MARK: Retry after the catalog moved on
+
+    /// A "current" macOS entry as Apple's catalog would add it, next to the built-in rows.
+    private func currentMacOS(_ version: String, _ build: String) -> VMImageCatalogEntry {
+        var entry = MacOSRestoreCatalog.builtIn[0]
+        entry.id = "macos-\(version)-\(build)"
+        entry.version = version
+        entry.build = build
+        entry.displayName = "macOS \(version)"
+        entry.fileName = "UniversalMac_\(version)_\(build)_Restore.ipsw"
+        return entry
+    }
+
+    private func waitingVM(_ config: VMConfig, pending: String) async throws -> UUID {
+        var config = config
+        config.pendingImageID = pending
+        try await vms.create(config)
+        vms.markWaiting(id: config.id, reason: "Download interrupted")
+        return config.id
+    }
+
+    func testRetryOfASupersededMacOSBuildUsesTheCatalogEntryOfTheSameMajor() async throws {
+        let current = currentMacOS("26.7", "25H20")
+        images = MockVMImageService(catalog: [current] + MacOSRestoreCatalog.builtIn)
+        coordinator = VMCreationCoordinator(vms: vms, images: images) { [weak self] id in self?.opened.append(id) }
+        let id = try await waitingVM(VMConfigTests.macOS(), pending: "macos-26.7-25H10")
+        var failures: [String] = []
+        coordinator.onFailure = { _, error in failures.append(error.localizedDescription) }
+
+        await coordinator.retry(id: id)
+
+        XCTAssertEqual(failures, [])
+        let entry = try XCTUnwrap(images.libraryEntry(forCatalogID: current.id))
+        XCTAssertEqual(vms.installSources[id], images.fileURL(for: entry))
+        XCTAssertNil(vms.machine(id)?.config?.pendingImageID)
+    }
+
+    func testRetryOfASupersededMacOSBuildKeepsAnOlderMajorWhenOffered() {
+        let catalog = [currentMacOS("27.1", "26B50")] + MacOSRestoreCatalog.builtIn
+        XCTAssertEqual(VMCreationCoordinator.replacementCatalogID(for: "macos-15.6-24G84", kind: .macOS, in: catalog),
+                       "macos-15.6.1-24G90")
+        // No macOS 25 in the catalog: the current macOS.
+        XCTAssertEqual(VMCreationCoordinator.replacementCatalogID(for: "macos-25.1-xx", kind: .macOS, in: catalog),
+                       "macos-27.1-26B50")
+        // Linux catalog ids name a release line; a vanished one has no stand-in.
+        XCTAssertNil(VMCreationCoordinator.replacementCatalogID(for: "ubuntu-25.10-desktop", kind: .linux, in: catalog))
+        XCTAssertNil(VMCreationCoordinator.replacementCatalogID(for: "macos-26.7-25H10", kind: .macOS, in: MockVMImageService.sampleCatalog.filter { $0.kind == .linux }))
+    }
+
+    func testRetryWithNoImageToFallBackToSaysToCreateTheVMAgain() async throws {
+        images = MockVMImageService(catalog: MockVMImageService.sampleCatalog.filter { $0.kind == .linux })
+        coordinator = VMCreationCoordinator(vms: vms, images: images) { [weak self] id in self?.opened.append(id) }
+        let id = try await waitingVM(VMConfigTests.macOS(), pending: "macos-26.7-25H10")
+        var failures: [String] = []
+        coordinator.onFailure = { _, error in failures.append(error.localizedDescription) }
+
+        await coordinator.retry(id: id)
+
+        let message = VMImageErrors.noLongerOffered.localizedDescription
+        XCTAssertTrue(message.contains("delete the virtual machine and create it again"), message)
+        XCTAssertEqual(failures, [message])
+        guard case .waitingForImage(let reason) = vms.machine(id)?.state else { return XCTFail("still waiting") }
+        XCTAssertEqual(reason, VMImageErrors.message(for: VMImageErrors.noLongerOffered))
+        XCTAssertEqual(vms.machine(id)?.config?.pendingImageID, "macos-26.7-25H10")
+        XCTAssertEqual(images.downloadsStarted, 0)
     }
 
     func testImageOfTheWrongKindIsRefused() async throws {

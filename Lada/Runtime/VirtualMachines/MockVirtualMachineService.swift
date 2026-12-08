@@ -166,6 +166,11 @@ public final class MockVirtualMachineService: VirtualMachineService {
         }
     }
 
+    public func replacePendingImage(id: UUID, with catalogID: String) async throws {
+        guard try existing(id).pendingImageID != nil else { return }
+        update(id) { $0.config?.pendingImageID = catalogID }
+    }
+
     // MARK: Helpers
 
     private func existing(_ id: UUID) throws -> VMSummary {

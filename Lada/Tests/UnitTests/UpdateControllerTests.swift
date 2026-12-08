@@ -254,12 +254,25 @@ final class UpdateControllerTests: XCTestCase {
     func testFailedRelaunchKeepsTheQuitGuardAndIsShown() async throws {
         let (state, service) = try await readyAppState()
         service.relaunchError = .relaunchFailed("not found.")
+        guard case .ready(let version, _, _) = state.updates.state else { return XCTFail("not ready") }
         await state.updates.installAndRestart()
 
         XCTAssertFalse(state.virtualMachinesSettledForQuit)
-        XCTAssertEqual(state.updates.state, .failed(UpdateError.relaunchFailed("not found.").localizedDescription))
+        XCTAssertEqual(state.updates.state, .installedNotReopened(
+            version: version,
+            reason: UpdateError.relaunchFailed("not found.").localizedDescription
+        ))
         XCTAssertTrue(state.updates.isPromptPresented)
         XCTAssertEqual(service.installs.count, 1)
+        state.updates.dismissPrompt()
+        XCTAssertEqual(state.updates.state, .idle)
+    }
+
+    func testPromptSubtitleSaysWhetherLadaChanged() {
+        XCTAssertEqual(UpdatePromptView.subtitle(for: .failed("disk full")), "Låda is unchanged.")
+        let reopened = UpdatePromptView.subtitle(for: .installedNotReopened(version: "1.99.0", reason: "not found."))
+        XCTAssertFalse(reopened.contains("unchanged"))
+        XCTAssertEqual(reopened, "The update is installed. Quit Låda and open it again to finish.")
     }
 
     func testSuccessfulInstallSettlesTheQuitGuard() async throws {

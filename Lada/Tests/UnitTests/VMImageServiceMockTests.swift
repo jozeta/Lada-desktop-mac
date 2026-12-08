@@ -270,6 +270,31 @@ final class VMImageServiceMockTests: XCTestCase {
         XCTAssertEqual(VMImageDownloadPlan.resumeOffset(partialSize: 2_000, acceptsRanges: true, total: 1_000), 0)
     }
 
+    func testServersNoteMatchesTheRedirectPolicy() {
+        let note = VMLibraryModel.serversNote
+        // Fedora images come from dl.fedoraproject.org only; only Debian hands out mirrors.
+        XCTAssertFalse(note.contains("Fedora and Debian"), note)
+        XCTAssertTrue(note.contains("the HTTPS mirrors Debian sends downloads to"), note)
+        XCTAssertFalse(LinuxImageSource.all.contains { VMImageNetworkPolicy.mirrorRedirectHosts.contains($0.folderURL.host ?? "") && $0.id.hasPrefix("fedora") })
+    }
+
+    func testDownloadByteLimitIsTheKnownSizeCappedPerKind() {
+        let gigabyte: Int64 = 1_000_000_000
+        XCTAssertEqual(VMImageDownloadPlan.byteLimit(expected: 3 * gigabyte, kind: .linux), 3 * gigabyte)
+        XCTAssertEqual(VMImageDownloadPlan.byteLimit(expected: nil, kind: .linux), VMImageDownloadPlan.hardCap(for: .linux))
+        XCTAssertEqual(VMImageDownloadPlan.byteLimit(expected: nil, kind: .macOS), VMImageDownloadPlan.hardCap(for: .macOS))
+        // A size claimed above the cap doesn't raise it.
+        XCTAssertEqual(VMImageDownloadPlan.byteLimit(expected: 500 * gigabyte, kind: .linux), VMImageDownloadPlan.hardCap(for: .linux))
+        XCTAssertEqual(VMImageDownloadPlan.byteLimit(expected: 0, kind: .linux), VMImageDownloadPlan.hardCap(for: .linux))
+        XCTAssertGreaterThan(VMImageDownloadPlan.hardCap(for: .macOS), VMImageDownloadPlan.hardCap(for: .linux))
+    }
+
+    func testDownloadOverrunProblem() {
+        XCTAssertNil(VMImageDownloadPlan.overrunProblem(written: 1_000, limit: 1_000, fileName: "a.iso"))
+        XCTAssertEqual(VMImageDownloadPlan.overrunProblem(written: 1_001, limit: 1_000, fileName: "a.iso"),
+                       "The server sent more data for a.iso than the image's size, so Låda stopped and deleted the partial download.")
+    }
+
     func testFreeSpaceNeedsSizePlusOneGigabyte() {
         let gigabyte: Int64 = 1_000_000_000
         XCTAssertNil(VMImageDownloadPlan.freeSpaceProblem(available: 7 * gigabyte, remaining: 6 * gigabyte))

@@ -181,12 +181,7 @@ public struct VirtualMachinesView: View {
             await appState.performOperation(category: "Virtual Machines", title: "Create VM \(config.name)", refreshAfter: false) {
                 try await appState.vmCreation.create(config, image: image)
                 // A cancelled download isn't an error: the VM waits for its image, with Retry.
-                if service.machine(config.id)?.pendingImageID != nil {
-                    return "Created “\(config.name)”; it waits for its installer image."
-                }
-                return config.kind == .macOS
-                    ? "Created “\(config.name)” and installed macOS."
-                    : "Created “\(config.name)” and started its installer."
+                return appState.vmCreation.activitySummary(for: config)
             }
             if service.machine(config.id) == nil { selectFirstIfNeeded() }
         }
