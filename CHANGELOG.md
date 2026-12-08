@@ -6,6 +6,58 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.20.0] - 2026-12-08
+
+### Added
+
+- Virtual Machines: an image library in `~/Library/Application Support/Lada/VMImages/` keeps
+  downloaded installer images for reuse; macOS restore images downloaded earlier are added to it
+  automatically
+- Virtual Machines: Låda can download Ubuntu, Fedora and Debian installer ISOs and older macOS
+  restore images itself, resumes interrupted downloads when the server allows it, and keeps an image
+  only after it matches the published SHA-256 (Linux) or Apple's SHA-1 (macOS)
+- Virtual Machines: add your own .iso, .img or .ipsw to the library; it is used where it is, not copied
+- Virtual machines can be created while their installer image downloads: the VM shows the
+  download's progress, then installs macOS or starts Linux with the image attached (and opens its
+  window). If the download stops, the VM waits with Retry and Delete; it never starts without its
+  image. Several VMs can wait for one download; Cancel Download says how many others use it
+- **New VM wizard**: creating a virtual machine is now a four-step wizard (System, Resources,
+  Sharing, Review) with the steps in a sidebar; Next stays disabled until the step is valid and a
+  plain-words line says why, and finished steps can be clicked to go back
+- The wizard's System step lists installer images for Linux and macOS (including older macOS
+  versions this Mac can run), each marked Downloaded, In library, Download (with the size the
+  server reports) or Not available right now, plus "Add a custom ISO…" / "Add a custom .ipsw…";
+  choosing an image that isn't downloaded yet creates the VM at once, and the review says what will
+  be downloaded first ("Downloads 16.8 GB first, then installs macOS")
+- **VM Library** page (sidebar → Library): every installer image Låda offers or keeps (Ubuntu,
+  Fedora, Debian, macOS restore images and your own ISOs/.ipsw files) with its status and size,
+  Download, Cancel, Retry, Delete, Remove, Locate… for a moved custom file, Add Custom Image…, the
+  space the library uses and Show in Finder. The same list is in **Settings → VM Images**
+- Deleting an image a virtual machine still uses as its installer warns and names the VMs
+- A macOS restore image kept from earlier that a later download duplicates is marked as a duplicate
+  and can be deleted
+- Navigate → VM Library (⌘⇧I); the page is in the ⌘K palette and can be the landing page
+
+### Changed
+
+- The sidebar has a **Library** group (Image Library, Compose Stacks, VM Library) that folds away
+  with a click on its heading; Låda remembers whether it is open. Folded, the heading is
+  highlighted when the open page is inside it
+- The top bar shows Låda's icon and name at the left and the Search everything field at its right
+  end; the grey window title is gone and the sidebar starts straight with its sections
+- Search results open under the search field and line up with its right edge
+- The Machines page is now called **Container Machines** (sidebar, ⌘K, search, menu, Activity
+  filter, New Container Machine sheet); a landing page saved as Machines still opens it
+
+### Removed
+
+- The "Latest from Apple / Local .ipsw file" switch in the create VM sheet (the image list replaces it)
+
+### Fixed
+
+- With the image list offline, a downloaded Linux image no longer shows twice in the New VM wizard
+- README and view snapshots show the sidebar again (it rendered empty after the top bar change)
+
 ## [1.19.0] - 2026-12-08
 
 ### Added

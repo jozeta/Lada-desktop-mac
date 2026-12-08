@@ -198,6 +198,9 @@ public struct MainWindowView: View {
 
     private var sidebarView: some View {
         VStack(spacing: 0) {
+            // Keeps the scroll view off the column's top edge: there AppKit gives it a scroll-edge
+            // effect that offscreen renders (the README and view snapshots) draw as an empty sidebar.
+            Color.clear.frame(height: 1)
             // Nordic navigation (same style as Settings) instead of the system's translucent
             // sidebar list. Badges only count live resources.
             ScrollView {

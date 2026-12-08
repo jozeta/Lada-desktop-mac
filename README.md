@@ -8,20 +8,20 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.19.0** · [Changelog](CHANGELOG.md)
+**Version: 1.20.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.19.0
+## What's new in 1.20.0
 
-- **Node Graph (1.19.0):** stopped containers and machines are greyed out, and **Hide Stopped** in the header hides them with the ports, IP addresses and Mac folders only they used.
-- **1.18.1:** a failed update install or reopen is shown in plain words and Låda asks about running virtual machines at Quit again; Install and Restart runs only once.
-- **Check for updates:** Låda looks for a newer release on GitHub each time it starts and from **Låda → Check for Updates…**. A newer version is downloaded in the background, checked (signed with Låda's Developer ID, notarized by Apple) and offered with **Install and Restart**; nothing changes until you choose it. See [Updates](#updates).
-- Running virtual machines are saved or stopped first, with the same choice as when you quit.
-- Settings → General → Updates: turn the startup check off, **Check Now**, and see when Låda last checked.
-- **Calmer Image Library cards (1.17.0):** name, description and one line with stars, pulls and the port, then **Pull** and **Deploy** at the bottom right. The arrow on each button chooses another tag; badges show only when they tell you something ("Verified", or "amd64 only · slow"), and an image already on your Mac is marked "Pulled". Search, Filter and Sort share one row.
+This section covers 1.17.0 to 1.20.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
-Older versions (1.10.0 to 1.17.2: Virtual Machines, Compose depth, restart policies, DNS domains, Reclaim Space, the command palette and more): see [CHANGELOG.md](CHANGELOG.md).
+- **New VM wizard (1.20.0):** four steps (System, Resources, Sharing, Review) with a list of installer images for Linux and macOS: Ubuntu, Fedora, Debian and Apple's restore images, including older macOS versions this Mac can run. An image that isn't downloaded yet downloads first; the VM appears at once and installs or starts its installer when the download has been checked. See [Virtual Machines](#virtual-machines).
+- **VM Library (1.20.0):** a new page in the sidebar (and **Settings → VM Images**) with every installer image, its status and size, downloads with Cancel and Retry, your own ISO and .ipsw files, and the space the library uses.
+- **Sidebar and top bar (1.20.0):** a **Library** group (Image Library, Compose Stacks, VM Library) that folds away; Låda's name sits at the left of the top bar and Search everything at its right end. The Machines page is now called **Container Machines**.
+- **Node Graph (1.19.0):** stopped containers and container machines are greyed out, and **Hide Stopped** in the header hides them with the ports, IP addresses and Mac folders only they used.
+- **Check for updates (1.18.0, 1.18.1):** Låda looks for a newer release on GitHub each time it starts and from **Låda → Check for Updates…**. A newer version is downloaded in the background, checked (signed with Låda's Developer ID, notarized by Apple) and offered with **Install and Restart**; running virtual machines are saved or stopped first, with the same choice as when you quit. See [Updates](#updates).
+- **Calmer Image Library cards (1.17.0):** name, description and one line with stars, pulls and the port, then **Pull** and **Deploy** at the bottom right; badges show only when they tell you something, and an image already on your Mac is marked "Pulled".
 
 ## Screenshots
 
@@ -37,9 +37,14 @@ Older versions (1.10.0 to 1.17.2: Virtual Machines, Compose depth, restart polic
 <td align="center"><img src="docs/screenshots/dockerfile-editor.png" width="300" alt="Dockerfile editor"><br>Dockerfile editor</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/machines.png" width="300" alt="Machines"><br>Machines</td>
+<td align="center"><img src="docs/screenshots/machines.png" width="300" alt="Container Machines"><br>Container Machines</td>
 <td align="center"><img src="docs/screenshots/node-graph.png" width="300" alt="Node graph"><br>Node graph</td>
 <td align="center"><img src="docs/screenshots/virtual-machines.png" width="300" alt="Virtual machines"><br>Virtual machines</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/vm-wizard.png" width="300" alt="New VM wizard: pick an installer image"><br>New VM wizard: pick an installer image</td>
+<td align="center"><img src="docs/screenshots/vm-library.png" width="300" alt="VM Library: installer images, downloads and custom ISOs"><br>VM Library: installer images, downloads and custom ISOs</td>
+<td></td>
 </tr>
 </table>
 
@@ -50,6 +55,15 @@ Older versions (1.10.0 to 1.17.2: Virtual Machines, Compose depth, restart polic
 ### Virtual Machines
 
 Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's restore image) virtual machines using Apple's Virtualization framework. They run while Låda is open: when you quit, Låda asks whether to save their state or shut them down. Each VM is a bundle in `~/Library/Application Support/Lada/VirtualMachines/`. Networking is NAT. macOS allows at most two macOS VMs at the same time, a limit shared with apps such as UTM and VirtualBuddy. Building from source? Run `Scripts/sign-debug.sh` after `swift build` so the debug binary may use virtualization.
+
+- **Creating a VM:** click **Create Virtual Machine**. The wizard walks through four steps: **System** (Linux or macOS, the installer image and a name), **Resources** (CPUs, memory, disk, display, limited to what this Mac allows), **Sharing** (shared folders; for Linux also Rosetta and the clipboard) and **Review**. Next stays disabled until a step is valid, with a plain-words line that says why, and finished steps can be clicked to go back. Add your own installer with **Add a custom ISO…** or **Add a custom .ipsw…**; Låda uses the file where it is.
+- **Images that aren't downloaded yet** download first: the VM appears in the list right away with the download's progress, and installs (macOS) or starts its installer in a window (Linux) once the download has been verified. If the download fails, is cancelled or Låda quits, the VM shows "Waiting for image" with the reason, Retry and Delete; it never starts without its image. Deleting a waiting VM doesn't stop the download, and Cancel Download says how many other VMs wait for it.
+- **VM Library:** Låda keeps installer images in `~/Library/Application Support/Lada/VMImages/`. Open **VM Library** in the sidebar (or **Settings → VM Images**, the same list) to see every image it offers: Ubuntu 26.04 LTS Desktop and Server, Ubuntu 24.04 LTS Server, Fedora Workstation 43, Debian 13 (netinst), and Apple's macOS restore images (the current one and the last release of each older major version this Mac can run). Each row shows whether the image is downloaded, its size as the server reports it ("size unknown" when it doesn't), and what you can do: Download, Cancel, Retry, Delete. **Add Custom Image…** adds an `.iso`/`.img` (Linux) or `.ipsw` (macOS) file where it is, without copying it; Remove forgets it and keeps the file, and a moved file shows "Missing: <path>" with Locate…. Deleting an image that a VM still uses as its installer tells you which VMs. The header shows the space the library uses and opens the folder in Finder (⌘⇧I opens the page). Interrupted downloads resume when the server allows it, and an image is kept only after it matches the SHA-256 (Linux) or Apple's SHA-1 (macOS) its publisher lists; restore images downloaded by earlier versions are added automatically.
+- **Which servers:** Låda contacts Apple (`mesu.apple.com`, `updates.cdn-apple.com`) and the distributions (`cdimage.ubuntu.com`, `download.fedoraproject.org`, `dl.fedoraproject.org`, `cdimage.debian.org`, plus the HTTPS mirrors Fedora and Debian send downloads to) only while an image list is open (to refresh the list, at most once a day) and when you download an image.
+
+| Setting | Where | What it does |
+|---|---|---|
+| VM Images | Settings → VM Images | The VM image library (the same list as the VM Library page) |
 
 
 ### 1. Overview Dashboard
@@ -102,23 +116,24 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 - **Build & Run**: Edit the container name, ports, environment, storage, CPUs and memory with live name and port conflict checks, then build with live BuildKit output and run, or open the settings in the Create Container wizard.
 - **Drag and Drop**: Drop a `Dockerfile`, `Containerfile`, `docker-compose.yml` or project folder anywhere on the window.
 
-### 8. Machines
+### 8. Container Machines
 
 - **Machine Inspector**: like a container's, with **Overview** (details from `machine inspect`, live CPU, memory, network and disk charts, Run a Command), **Terminal** (the machine's real login shell as your user, via `container machine run -i -t`), **Files** (browse, edit, upload and download through the machine's container), **Logs** (machine or boot log), **Settings** (CPUs, memory, home-folder sharing, nested virtualization; save, or save and restart) and **Inspect** (raw JSON).
 - **Open in Terminal.app** for a full native terminal, and state kept per machine when you switch.
 
 ### 9. Node Graph
 
-- **Every Resource on One Canvas**: stacks, containers, machines, images, networks, IP addresses, subnets, volumes, Mac folders, ports and registries, each with its own icon and colour.
+- **Every Resource on One Canvas**: stacks, containers, container machines, images, networks, IP addresses, subnets, volumes, Mac folders, ports and registries, each with its own icon and colour.
 - **Relationships**: *runs* (image), *attached to* (network), *has address* and *in subnet*, *mounts* (volume or Mac folder), *publishes* (port), *member of* (stack), *pulled from* (registry), and *same repository* for containers built from different tags of one image.
 - **Layouts**: Force-Directed (Fruchterman–Reingold), Hierarchy (Sugiyama-style layers with crossing reduction), Radial (rings by distance from the selected node), Circular and By Type; overlapping nodes are always pushed apart.
 - **Stopped resources**: a stopped container or machine is greyed out, and **Hide Stopped** in the header removes it, along with the ports, IP addresses and Mac folders only it used; the other nodes keep their places.
 - **Interactive**: drag nodes (they keep their place), pan and zoom, hide resource types, hover for a node's configuration, and double-click to open it.
 
 ### 10. Universal Search, Info Tips and Settings
-- **Search Everything** from the toolbar: containers, stacks, images, machines, volumes, networks, registries, Image Library presets and pages, each with its type, where it lives and its state. ↑↓ to move, Return to open.
+- **Sidebar and top bar**: the sidebar groups pages into Workloads, Library (Image Library, Compose Stacks, VM Library; click the heading to fold it, and Låda remembers it), Infrastructure and System. Låda's icon and name sit at the left of the top bar; Refresh, Settings and Search everything at its right end.
+- **Search Everything** from the toolbar (at the right end of the top bar): containers, stacks, images, container machines, volumes, networks, registries, Image Library presets and pages, each with its type, where it lives and its state. ↑↓ to move, Return to open.
 - **ⓘ Info Tips**: hover cards explain sections, settings and form fields across the app.
-- **Create Sheets**: networks, volumes, machines and registry logins share one layout with live validation (duplicate names, overlapping subnets, sizes vs. free space), a command preview and plain-language hints.
+- **Create Sheets**: networks, volumes, container machines and registry logins share one layout with live validation (duplicate names, overlapping subnets, sizes vs. free space), a command preview and plain-language hints.
 - **Appearance**: ten accent themes shown as swatches, light/dark/system, and an Interface Density setting (Compact: smaller controls, tighter panels and rows).
 - **DNS Domains** (Settings → Resources & DNS): list, create and delete local DNS domains, and choose the default domain. Creating or deleting one needs your Mac password: Låda opens Terminal, which runs `sudo container system dns create|delete <name>`, and then watches the domain list for up to 90 seconds. Make Default writes only `[dns] domain` in `~/.config/container/config.toml` (or `$XDG_CONFIG_HOME/container/config.toml` when that is set in Låda's own environment; a value only in your shell profile doesn't reach an app opened from the Dock) and offers to restart the runtime services, which read the file when they start. A symlinked file is edited at its target with its permissions kept. If `dns` is written in a form Låda doesn't edit safely (a dotted key such as `dns.domain = …`, an inline table, a quoted `["dns"]` header, mixed line endings), Låda leaves the file alone and shows the lines to change by hand.
 - **Error fixes**: common failures are explained in plain words with a fix button: create a missing DNS domain, start the container system, start the builder, pull a missing image, or find a free host port.
@@ -220,8 +235,9 @@ Lada/
 │   ├── RuntimeDiscoveryService.swift      # Hardware/OS sysctl checks & CLI binary discovery
 │   ├── RuntimeHealthService.swift         # 10-point prerequisite evaluator + HTTPS/SHA-256/pkgutil verifier
 │   ├── RuntimeCapabilities.swift          # Feature-capability matrix evaluator
-│   └── OutputParsers/
-│       └── ContainerOutputParser.swift    # JSON/text parsers for all `container` subcommands
+│   ├── OutputParsers/
+│   │   └── ContainerOutputParser.swift    # JSON/text parsers for all `container` subcommands
+│   └── VirtualMachines/                   # Virtualization framework VMs; Images/ catalog, library, downloads
 ├── Features/
 │   ├── Setup/SetupWizardView.swift
 │   ├── Dashboard/DashboardView.swift      # Telemetry charts, disk donut, packed panels
@@ -241,9 +257,10 @@ Lada/
 │   ├── Editor/DockerfileEditorView.swift  # Dockerfile Editor: completion, linter, build & run
 │   ├── Networks/NetworksView.swift        # vmnet virtual network manager
 │   ├── Volumes/VolumesView.swift          # Ext4 sparse volume & VirtioFS manager
-│   ├── Machines/MachinesView.swift        # Machine list and Create Machine
+│   ├── Machines/MachinesView.swift        # Container Machines list and New Container Machine
 │   ├── Machines/MachineDetailView.swift   # Machine inspector (overview, terminal, files, logs, settings)
 │   ├── NodeGraph/NodeGraphView.swift      # Relationship graph canvas
+│   ├── VirtualMachines/                   # VM list, New VM wizard, VM Library page
 │   ├── Registry/RegistriesView.swift      # OCI registry authentication manager
 │   ├── MenuBar/MenuBarPopoverView.swift   # macOS menu bar quick-control popover
 │   └── Settings/SettingsView.swift        # Activity log + Settings (incl. About)
