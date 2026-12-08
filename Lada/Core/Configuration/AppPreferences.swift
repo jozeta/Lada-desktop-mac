@@ -101,7 +101,7 @@ public enum NavigationSection: String, Codable, CaseIterable, Identifiable, Send
     case dockerfileEditor = "Dockerfile Editor"
     case networks = "Networks"
     case volumes = "Volumes"
-    case machines = "Machines"
+    case machines = "Container Machines"
     case virtualMachines = "Virtual Machines"
     case nodeGraph = "Node Graph"
     case registries = "Registries"
@@ -109,6 +109,15 @@ public enum NavigationSection: String, Codable, CaseIterable, Identifiable, Send
     case settings = "Settings"
 
     public var id: String { rawValue }
+
+    /// Raw values that earlier versions saved (the Container Machines page was called "Machines").
+    private static let legacyRawValues: [String: NavigationSection] = ["Machines": .machines]
+
+    /// Reads a saved section, including names from earlier versions.
+    public init?(storedValue: String) {
+        guard let section = NavigationSection(rawValue: storedValue) ?? Self.legacyRawValues[storedValue] else { return nil }
+        self = section
+    }
 }
 
 @MainActor
@@ -143,7 +152,12 @@ public final class AppPreferences: ObservableObject {
     /// The sidebar's Library group (Image Library, Compose Stacks, VM Library) is folded away.
     @AppStorage("lada.sidebar.libraryCollapsed") public var sidebarLibraryCollapsed: Bool = false
 
-    public init() {}
+    public init() {
+        // The Settings picker binds to the saved string, so a name from an earlier version is rewritten.
+        if let section = NavigationSection(storedValue: defaultLandingSectionRaw), section.rawValue != defaultLandingSectionRaw {
+            defaultLandingSectionRaw = section.rawValue
+        }
+    }
 
     public var appearanceMode: AppAppearanceMode {
         get { AppAppearanceMode(rawValue: appearanceModeRaw) ?? .system }
@@ -161,7 +175,7 @@ public final class AppPreferences: ObservableObject {
     }
 
     public var defaultLandingSection: NavigationSection {
-        get { NavigationSection(rawValue: defaultLandingSectionRaw) ?? .overview }
+        get { NavigationSection(storedValue: defaultLandingSectionRaw) ?? .overview }
         set { defaultLandingSectionRaw = newValue.rawValue; objectWillChange.send() }
     }
 

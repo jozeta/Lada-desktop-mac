@@ -17,7 +17,7 @@ public struct MainWindowView: View {
         ZStack {
             NavigationSplitView {
                 sidebarView
-                    .navigationSplitViewColumnWidth(min: 205, ideal: 225, max: 260)
+                    .navigationSplitViewColumnWidth(min: 220, ideal: 230, max: 260)
                     .onDrop(of: [.fileURL, .utf8PlainText], isTargeted: $isDockerfileDropTargeted) { providers in
                         handleWindowDrop(providers: providers)
                     }
@@ -44,6 +44,8 @@ public struct MainWindowView: View {
                 }
                 // One backdrop behind every section, so glass panels frost the same tint everywhere.
                 .nordicPageBackground()
+                // On the detail column, so these items sit at the right end of the top bar.
+                .toolbar { trailingToolbarContent }
                 .onDrop(of: [.fileURL, .utf8PlainText], isTargeted: $isDockerfileDropTargeted) { providers in
                     handleWindowDrop(providers: providers)
                 }
@@ -64,7 +66,9 @@ public struct MainWindowView: View {
             }
         }
         .toolbar {
-            globalToolbarContent
+            ToolbarItem(placement: .navigation) {
+                brandHeader
+            }
         }
         .sheet(isPresented: $appState.showSetupWizard) {
             SetupWizardView(appState: appState)
@@ -193,22 +197,6 @@ public struct MainWindowView: View {
 
     private var sidebarView: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                LadaIcon(.appIdentity, size: 22)
-                    .foregroundStyle(NordicTheme.accent(for: appState.preferences.accentThemeChoice))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Låda")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(NordicTheme.primaryText)
-                    Text("Apple Container Studio")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(NordicTheme.secondaryText)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-
             // Nordic navigation (same style as Settings) instead of the system's translucent
             // sidebar list. Badges only count live resources.
             ScrollView {
@@ -432,8 +420,36 @@ public struct MainWindowView: View {
     }
 
     @ToolbarContentBuilder
-    private var globalToolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
+    private var trailingToolbarContent: some ToolbarContent {
+        // Pushes the items after it to the right end of the top bar.
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.flexible)
+        }
+
+        ToolbarItemGroup(placement: .automatic) {
+            Button {
+                Task { await appState.userRefresh() }
+            } label: {
+                if appState.isUserRefreshing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+            }
+            .disabled(appState.isUserRefreshing)
+            .help("Refresh everything, including the open page's logs and files (⌘R)")
+            .accessibilityIdentifier(AccessibilityID.refreshButton)
+
+            Button {
+                appState.selectedSection = .settings
+            } label: {
+                Label("Settings", systemImage: "gearshape")
+            }
+            .help("Open Settings (⌘,)")
+        }
+
+        // Last, so the search field ends the top bar at its right edge.
+        ToolbarItem(placement: .automatic) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(isSearchFocused ? NordicTheme.accent(for: appState.preferences.accentThemeChoice) : NordicTheme.secondaryText)
@@ -446,7 +462,7 @@ public struct MainWindowView: View {
                     .onKeyPress(.upArrow) { search.moveSelection(by: -1); return .handled }
                     .onKeyPress(.escape) { clearSearch(); return .handled }
                     .accessibilityIdentifier(AccessibilityID.globalSearchField)
-                    .help("Search containers, stacks, images, machines, volumes, networks, registries, Image Library presets and pages")
+                    .help("Search containers, stacks, images, container machines, volumes, networks, registries, Image Library presets and pages")
                 if !appState.globalSearchQuery.isEmpty {
                     Button(action: clearSearch) {
                         Image(systemName: "xmark.circle.fill")
@@ -480,28 +496,27 @@ public struct MainWindowView: View {
                 }
             }
         }
+    }
 
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button {
-                Task { await appState.userRefresh() }
-            } label: {
-                if appState.isUserRefreshing {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
+    /// The app's icon and name at the left end of the top bar.
+    private var brandHeader: some View {
+        HStack(spacing: 8) {
+            LadaIcon(.appIdentity, size: 20)
+                .foregroundStyle(NordicTheme.accent(for: appState.preferences.accentThemeChoice))
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Låda")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(NordicTheme.primaryText)
+                Text("Apple Container Studio")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(NordicTheme.secondaryText)
             }
-            .disabled(appState.isUserRefreshing)
-            .help("Refresh everything, including the open page's logs and files (⌘R)")
-            .accessibilityIdentifier(AccessibilityID.refreshButton)
-
-            Button {
-                appState.selectedSection = .settings
-            } label: {
-                Label("Settings", systemImage: "gearshape")
-            }
-            .help("Open Settings (⌘,)")
         }
+        .padding(.horizontal, 4)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Låda, Apple Container Studio")
+        .accessibilityIdentifier(AccessibilityID.brandHeader)
     }
 
     private func updateSearch(_ query: String) {
@@ -603,6 +618,7 @@ private struct SidebarNavRow: View {
                 Text(title)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(NordicTheme.primaryText)
+                    .lineLimit(1)
                 Spacer(minLength: 4)
                 if let badge {
                     Text(verbatim: badge)

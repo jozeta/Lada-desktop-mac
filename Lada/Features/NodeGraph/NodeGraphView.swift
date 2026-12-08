@@ -155,7 +155,7 @@ public struct NodeGraphView: View {
             .overlay {
                 if full.nodes.isEmpty {
                     NordicEmptyState(icon: .nodeGraph, title: "Nothing to Show Yet",
-                                     description: "Containers, images, networks, volumes and machines appear here with the links between them.")
+                                     description: "Containers, images, networks, volumes and container machines appear here with the links between them.")
                 }
             }
         }

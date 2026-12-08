@@ -16,7 +16,7 @@ public struct LadaApp: App {
                 }
         }
         .windowStyle(.titleBar)
-        .windowToolbarStyle(.unified(showsTitle: true))
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Container…") {
@@ -63,7 +63,7 @@ public struct LadaApp: App {
                     .keyboardShortcut("5", modifiers: [.command])
                 Button("Volumes") { appState.selectedSection = .volumes }
                     .keyboardShortcut("6", modifiers: [.command])
-                Button("Machines") { appState.selectedSection = .machines }
+                Button("Container Machines") { appState.selectedSection = .machines }
                     .keyboardShortcut("7", modifiers: [.command])
                 Button("Virtual Machines") { appState.selectedSection = .virtualMachines }
                     .keyboardShortcut("m", modifiers: [.command, .shift])

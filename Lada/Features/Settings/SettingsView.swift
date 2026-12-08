@@ -30,7 +30,7 @@ public struct ActivityView: View {
                     Text("Builds").tag("Builds")
                     Text("Networks").tag("Networks")
                     Text("Volumes").tag("Volumes")
-                    Text("Machines").tag("Machines")
+                    Text("Container Machines").tag("Machines")
                     Text("Virtual Machines").tag("Virtual Machines")
                     Text("Registries").tag("Registries")
                 }
@@ -424,7 +424,7 @@ public struct SettingsView: View {
             DNSDomainsCard(appState: appState)
 
             VStack(alignment: .leading, spacing: 8) {
-                NordicSectionHeader("Runtime System Properties (`container system property list`)", info: "Defaults the runtime applies to new containers and machines, read from `container system property list`. Change them in the runtime's config.toml (~/.config/container/config.toml), then restart the runtime services. Set the default DNS domain in DNS Domains above.")
+                NordicSectionHeader("Runtime System Properties (`container system property list`)", info: "Defaults the runtime applies to new containers and container machines, read from `container system property list`. Change them in the runtime's config.toml (~/.config/container/config.toml), then restart the runtime services. Set the default DNS domain in DNS Domains above.")
                 LabeledContent("container.cpus", value: "\(appState.systemProperties.container.cpus)")
                     .font(NordicTheme.monoFontSmall)
                 LabeledContent("container.memory", value: appState.systemProperties.container.memory)
@@ -702,7 +702,7 @@ struct AboutSection: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .nordicSurface()
 
-            Text("A native Mac app for Apple's `container` runtime: containers, images, stacks, machines, networks and volumes, with live telemetry. Låda (Swedish for \u{201C}box\u{201D}) runs Apple's own CLI and never changes its binaries or data.")
+            Text("A native Mac app for Apple's `container` runtime: containers, images, stacks, container machines, networks and volumes, with live telemetry. Låda (Swedish for \u{201C}box\u{201D}) runs Apple's own CLI and never changes its binaries or data.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(NordicTheme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)

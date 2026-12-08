@@ -81,7 +81,7 @@ public struct MachinesView: View {
             Button("Delete Machine", role: .destructive) {
                 Task {
                     await appState.performOperation(
-                        category: "Machines",
+                        category: "Container Machines",
                         title: "Delete Machine \(target.name)",
                         redactedCommand: "container machine delete \(target.name)"
                     ) {
@@ -194,7 +194,7 @@ public struct MachinesView: View {
                         Button {
                             Task {
                                 await appState.performOperation(
-                                    category: "Machines",
+                                    category: "Container Machines",
                                     title: "Stop Machine \(m.name)",
                                     redactedCommand: "container machine stop \(m.name)"
                                 ) {
@@ -211,7 +211,7 @@ public struct MachinesView: View {
                         Button {
                             Task {
                                 await appState.performOperation(
-                                    category: "Machines",
+                                    category: "Container Machines",
                                     title: "Start Machine \(m.name)",
                                     redactedCommand: "container machine run --name \(m.name)"
                                 ) {
@@ -229,7 +229,7 @@ public struct MachinesView: View {
                     Button {
                         Task {
                             await appState.performOperation(
-                                category: "Machines",
+                                category: "Container Machines",
                                 title: "Set Default Machine \(m.name)",
                                 redactedCommand: "container machine set-default \(m.name)"
                             ) {
@@ -275,7 +275,7 @@ public struct MachinesView: View {
         let nestedSupported: Bool = { if case .unsupported = nested { return false }; return true }()
         return NordicSheet(
             icon: .machines,
-            title: "Create Machine",
+            title: "New Container Machine",
             subtitle: "A persistent Linux virtual machine with your Mac user and home folder: a place for dev tools and long-lived shells.",
             primaryTitle: "Create Machine",
             problem: machineProblem(req),
@@ -372,7 +372,7 @@ public struct MachinesView: View {
         showCreateSheet = false
         Task {
             await appState.performOperation(
-                category: "Machines",
+                category: "Container Machines",
                 title: "Create Machine \(req.name)",
                 redactedCommand: SecretRedactor.formatCommandPreview(executable: "container", arguments: req.buildCLIArguments())
             ) {

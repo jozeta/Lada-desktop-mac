@@ -9,6 +9,7 @@ public enum AccessibilityID {
     public static let runtimeStatusBadge = "lada.toolbar.runtimeStatus"
     public static let globalSearchField = "lada.toolbar.searchField"
     public static let refreshButton = "lada.toolbar.refreshButton"
+    public static let brandHeader = "lada.toolbar.brand"
     public static let newContainerButton = "lada.toolbar.newContainerButton"
     public static let pullImageButton = "lada.toolbar.pullImageButton"
     public static let buildImageButton = "lada.toolbar.buildImageButton"
