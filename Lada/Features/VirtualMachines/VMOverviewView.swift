@@ -18,9 +18,9 @@ struct VMOverviewView: View {
             addresses: appState.vmNetworkAddresses,
             host: appState.hostCapabilities,
             bundleBytes: appState.vmBundleDiskBytes,
-            libraryBytes: images.usedBytes(),
+            libraryBytes: appState.vmImageLibraryStats.usedBytes,
             imageNames: Dictionary(images.catalog.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first }),
-            missingImages: images.library.filter { images.isMissing($0) },
+            missingImages: images.library.filter { appState.vmImageLibraryStats.missingIDs.contains($0.id) },
             activity: appState.activityEvents,
             startBlockedReason: service.startBlockedReason))
     }
@@ -46,6 +46,9 @@ struct VMOverviewView: View {
                     }
                 }
 
+                if !model.attention.isEmpty || locateProblem != nil {
+                    attentionPanel(model.attention)
+                }
                 if model.isEmpty {
                     NordicEmptyState(
                         icon: .virtualMachines,
@@ -57,10 +60,7 @@ struct VMOverviewView: View {
                     .frame(height: 260)
                     .overviewPanel()
                 } else {
-                    if !model.attention.isEmpty || locateProblem != nil {
-                        attentionPanel(model.attention)
-                    }
-                    machinesPanel(model.rows)
+                    machinesPanel(model.rows, running: model.activeCount)
                 }
                 activityPanel(model.activity)
             }
@@ -72,6 +72,7 @@ struct VMOverviewView: View {
             service.refresh()
             appState.refreshHostCapabilities()
             await appState.refreshVMDiskUsage()
+            await appState.refreshVMImageLibraryStats()
         }
     }
 
@@ -140,9 +141,8 @@ struct VMOverviewView: View {
 
     // MARK: Machines
 
-    private func machinesPanel(_ rows: [VMOverviewModel.Row]) -> some View {
-        let running = rows.filter { service.machine($0.id)?.state.isActive == true }.count
-        return VStack(alignment: .leading, spacing: 10) {
+    private func machinesPanel(_ rows: [VMOverviewModel.Row], running: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             NordicSectionHeader(
                 "All Virtual Machines",
                 subtitle: "Settings as stored in each VM; the address is the one macOS's NAT gave a running VM.",
@@ -194,7 +194,7 @@ struct VMOverviewView: View {
     }
 
     private func actionButton(_ action: VMOverviewModel.RowAction, _ row: VMOverviewModel.Row) -> some View {
-        let blocked = action.startsTheVM ? row.startBlockedReason : nil
+        let blocked = row.blockedReason(for: action)
         let (title, symbol): (String, String) = switch action {
         case .start: ("Start", "play.fill")
         case .restoreSaved, .resume: ("Resume", "play.fill")

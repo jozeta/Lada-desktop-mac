@@ -338,6 +338,14 @@ public enum VMErrors {
         suggestedRemediation: "Stop or save another macOS virtual machine, then start this one.",
         isRetryable: true, documentationURL: nil, timestamp: Date(timeIntervalSince1970: 0))
 
+    /// Shutting down a paused VM resumes it first (a paused guest can't hear the request), and no
+    /// VM may resume while starts are blocked (an update installs): refused, with what still works.
+    public static func refuseShutDownOfPaused(_ name: String, isPaused: Bool, blockedReason: String?) throws {
+        guard isPaused, let blockedReason else { return }
+        throw failure("“\(name)” is paused, and shutting it down would resume it. \(blockedReason)",
+                      remedy: "Save its state and stop it, or force-stop it.")
+    }
+
     public static func failure(_ explanation: String, remedy: String = "Check the virtual machine's settings and try again.") -> LadaError {
         LadaError(category: .invalidConfiguration, explanation: explanation, suggestedRemediation: remedy, documentationURL: nil)
     }

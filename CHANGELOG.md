@@ -6,6 +6,27 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.23.1] - 2026-12-08
+
+### Fixed
+
+- Network Map: dragged networks and workloads stay where you put them when containers, networks
+  or Hide Stopped change the automatic layout (positions are now kept on the map, not as offsets
+  from the automatic places; positions saved by 1.22 and 1.23.0 are not used). Re-arrange
+  clears them. Saved positions are tidied only after a refresh that listed every container,
+  network and container machine. A press that moved away and back is a drag and opens nothing.
+- Networks: opening a network from search or the Node Graph while the Map shows switches to the
+  List with that network selected
+- Virtual machines: a VM that starts gets its address on the map and on VM Overview once macOS
+  hands out its lease (read again after 2, 5, 10 and 20 seconds until it shows)
+- Virtual machines: Shut Down of a paused VM is refused while an update installs (it would have
+  resumed the VM); Save and Force Stop still work, and quitting for the update forces it off
+- VM Overview: the image library's size and missing files are read off the main thread when the
+  library changes; Needs Attention also shows without VMs; VM Disk Use shows "—" when the VMs
+  couldn't be measured, and 0 for VMs when there are none; Start of a macOS VM is disabled, with
+  the reason, while two macOS VMs run
+- Node Graph: a cancelled drag can't make the next drag start from a stale place
+
 ## [1.23.0] - 2026-12-08
 
 ### Added

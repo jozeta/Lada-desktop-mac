@@ -121,7 +121,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Asks each guest to shut down, waits up to `grace`, then forces the rest off.
     static func stopAll(_ service: any VirtualMachineService, grace: Duration = .seconds(15)) async {
         for vm in service.activeMachines where vm.state == .running || vm.state == .paused {
-            try? await service.stop(id: vm.id)
+            // A paused VM can't be shut down while starts are blocked (it would resume): force it off.
+            if (try? await service.stop(id: vm.id)) == nil, vm.state == .paused {
+                try? await service.forceStop(id: vm.id)
+            }
         }
         let deadline = ContinuousClock.now + grace
         let stoppable = { service.activeMachines.filter { $0.state != .installing } }

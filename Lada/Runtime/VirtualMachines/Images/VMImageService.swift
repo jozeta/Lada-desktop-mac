@@ -36,6 +36,19 @@ public protocol VMImageService: AnyObject {
     var libraryFolder: URL { get }
     /// Bytes on disk of the library's own files (custom and adopted files elsewhere don't count).
     func usedBytes() -> Int64
+    /// `usedBytes()` and the entries whose file is missing, read off the main actor.
+    func libraryStats() async -> VMImageLibraryStats
+}
+
+/// What the image library takes on disk and which of its files are gone (VM Overview).
+public struct VMImageLibraryStats: Equatable, Sendable {
+    public var usedBytes: Int64
+    public var missingIDs: Set<UUID>
+
+    public init(usedBytes: Int64 = 0, missingIDs: Set<UUID> = []) {
+        self.usedBytes = usedBytes
+        self.missingIDs = missingIDs
+    }
 }
 
 /// What a catalog refresh brought back from the network, before it is merged with the built-in list.

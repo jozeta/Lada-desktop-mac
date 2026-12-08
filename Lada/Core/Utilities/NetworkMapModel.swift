@@ -392,6 +392,58 @@ public struct NetworkMapLayout: Equatable, Sendable {
 
     /// The layout with zones and chips moved by the user (map units). A zone takes its own chips
     /// and the ends of every line on its wire with it.
+    /// Where a dragged chip was put: inside its zone (relative to the zone's top-left corner, so
+    /// it moves with the zone), or on the map for a chip between zones.
+    public struct ChipPin: Codable, Equatable, Sendable {
+        public var zoneID: String?
+        public var x: Double
+        public var y: Double
+
+        public init(zoneID: String?, x: Double, y: Double) {
+            self.zoneID = zoneID
+            self.x = x
+            self.y = y
+        }
+    }
+
+    /// The pin for putting a chip's top-left corner at `origin` (map coordinates) in this layout.
+    public func chipPin(for workloadID: String, at origin: CGPoint) -> ChipPin {
+        let owner = chips.first { $0.workloadID == workloadID }?.ownerZoneID
+        guard let owner, let zone = zones.first(where: { $0.id == owner }) else {
+            return ChipPin(zoneID: nil, x: origin.x, y: origin.y)
+        }
+        return ChipPin(zoneID: owner, x: origin.x - zone.frame.minX, y: origin.y - zone.frame.minY)
+    }
+
+    /// The layout with dragged zones and chips where they were put. Zones are pinned by their
+    /// top-left corner on the map; chips as `ChipPin`s. Pins don't depend on the automatic places,
+    /// so they hold when workloads or networks come and go. A chip pin made in another zone than
+    /// the chip's zone now is ignored.
+    public func pinned(zones zonePins: [String: CGPoint], chips chipPins: [String: ChipPin]) -> NetworkMapLayout {
+        guard !zonePins.isEmpty || !chipPins.isEmpty else { return self }
+        var zoneOffsets: [String: CGSize] = [:]
+        var zoneOrigins: [String: CGPoint] = [:]
+        for z in zones {
+            let origin = zonePins[z.id] ?? z.frame.origin
+            zoneOrigins[z.id] = origin
+            if zonePins[z.id] != nil { zoneOffsets[z.id] = CGSize(width: origin.x - z.frame.minX, height: origin.y - z.frame.minY) }
+        }
+        var chipOffsets: [String: CGSize] = [:]
+        for c in chips {
+            guard let pin = chipPins[c.workloadID], pin.zoneID == c.ownerZoneID else { continue }
+            let target: CGPoint
+            if let owner = c.ownerZoneID {
+                guard let base = zoneOrigins[owner] else { continue }
+                target = CGPoint(x: base.x + pin.x, y: base.y + pin.y)
+            } else {
+                target = CGPoint(x: pin.x, y: pin.y)
+            }
+            let shift = c.ownerZoneID.flatMap { zoneOffsets[$0] } ?? .zero
+            chipOffsets[c.workloadID] = CGSize(width: target.x - c.frame.minX - shift.width, height: target.y - c.frame.minY - shift.height)
+        }
+        return offset(zones: zoneOffsets, chips: chipOffsets)
+    }
+
     public func offset(zones zoneOffsets: [String: CGSize], chips chipOffsets: [String: CGSize]) -> NetworkMapLayout {
         guard !zoneOffsets.isEmpty || !chipOffsets.isEmpty else { return self }
         var copy = self

@@ -64,7 +64,20 @@ struct VMOverviewModel: Equatable {
         let address: String?
         let actions: [RowAction]
         let startBlockedReason: String?
+        /// Set for a stopped macOS VM while macOS already runs as many macOS VMs as it allows.
+        let macOSLimitReason: String?
+
+        /// Why the button for `action` is disabled, or nil when it can be used.
+        func blockedReason(for action: RowAction) -> String? {
+            switch action {
+            case .start, .restoreSaved: return startBlockedReason ?? macOSLimitReason
+            case .resume: return startBlockedReason
+            case .save, .stop: return nil
+            }
+        }
     }
+
+    static let macOSLimitMessage = "macOS allows at most two macOS VMs at the same time."
 
     struct Inputs {
         var machines: [VMSummary]
@@ -87,15 +100,19 @@ struct VMOverviewModel: Equatable {
     let attention: [AttentionItem]
     let rows: [Row]
     let activity: [ActivityEvent]
+    /// Running or paused VMs.
+    let activeCount: Int
 
     var isEmpty: Bool { rows.isEmpty }
 
     static func build(_ inputs: Inputs) -> VMOverviewModel {
-        VMOverviewModel(
+        let macsAtLimit = inputs.machines.filter { $0.kind == .macOS && $0.state.isActive }.count >= VMLimits.runningMacOS
+        return VMOverviewModel(
             tiles: tiles(inputs),
             attention: attention(inputs),
-            rows: inputs.machines.map { row($0, inputs) },
-            activity: Array(inputs.activity.filter { $0.category == activityCategory }.prefix(activityLimit)))
+            rows: inputs.machines.map { row($0, inputs, macsAtLimit: macsAtLimit) },
+            activity: Array(inputs.activity.filter { $0.category == activityCategory }.prefix(activityLimit)),
+            activeCount: inputs.machines.filter { $0.state.isActive }.count)
     }
 
     // MARK: Tiles
@@ -124,10 +141,19 @@ struct VMOverviewModel: Equatable {
                  detail: inputs.host.map { "of \($0.cpuText) · \($0.memoryText) on this Mac" } ?? "This Mac not read yet",
                  icon: .runtimeHealth,
                  tone: overcommitted ? .warning : (active.isEmpty ? .neutral : .accent)),
-            Tile(title: "VM Disk Use", value: format((inputs.bundleBytes ?? 0) + inputs.libraryBytes),
-                 detail: "\(inputs.bundleBytes.map { "VMs \(format($0))" } ?? "VMs not measured") · images \(library)",
-                 icon: .volumes, tone: .accent)
+            diskTile(inputs, library: library, format: format)
         ]
+    }
+
+    /// With no VMs there is nothing to measure (0); VMs that couldn't be measured show "—", not
+    /// the library's size passed off as the total.
+    private static func diskTile(_ inputs: Inputs, library: String, format: (Int64) -> String) -> Tile {
+        let bundles = inputs.machines.isEmpty ? 0 : inputs.bundleBytes
+        guard let bundles else {
+            return Tile(title: "VM Disk Use", value: "—", detail: "VMs not measured · images \(library)", icon: .volumes, tone: .neutral)
+        }
+        return Tile(title: "VM Disk Use", value: format(bundles + inputs.libraryBytes),
+                    detail: "VMs \(format(bundles)) · images \(library)", icon: .volumes, tone: .accent)
     }
 
     // MARK: Needs attention
@@ -166,7 +192,7 @@ struct VMOverviewModel: Equatable {
 
     // MARK: Rows
 
-    private static func row(_ vm: VMSummary, _ inputs: Inputs) -> Row {
+    private static func row(_ vm: VMSummary, _ inputs: Inputs, macsAtLimit: Bool) -> Row {
         let stateText: String
         let tone: OperationalBadgeTone
         if vm.isDamaged {
@@ -187,7 +213,8 @@ struct VMOverviewModel: Equatable {
             cpus: vm.config?.cpus,
             memory: vm.config.map { HostCapabilities.gigabytes(UInt64($0.memoryMB) * 1_048_576) },
             address: vm.state.isActive ? inputs.addresses[vm.id] : nil,
-            actions: actions(vm), startBlockedReason: inputs.startBlockedReason)
+            actions: actions(vm), startBlockedReason: inputs.startBlockedReason,
+            macOSLimitReason: vm.kind == .macOS && !vm.state.isActive && macsAtLimit ? macOSLimitMessage : nil)
     }
 
     private static func actions(_ vm: VMSummary) -> [RowAction] {

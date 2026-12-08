@@ -95,8 +95,11 @@ final class VMOverviewModelTests: XCTestCase {
         XCTAssertEqual(disk.value, NordicFormat.bytes(fromByteCount: bundles + library, countStyle: .file))
         XCTAssertEqual(disk.detail, "VMs \(NordicFormat.bytes(fromByteCount: bundles, countStyle: .file)) · images \(NordicFormat.bytes(fromByteCount: library, countStyle: .file))")
         let unmeasured = try tile(build([linux], libraryBytes: library), "VM Disk Use")
-        XCTAssertEqual(unmeasured.value, NordicFormat.bytes(fromByteCount: library, countStyle: .file))
+        XCTAssertEqual(unmeasured.value, "—", "the library alone isn't shown as the total")
         XCTAssertEqual(unmeasured.detail, "VMs not measured · images \(NordicFormat.bytes(fromByteCount: library, countStyle: .file))")
+        let noVMs = try tile(build([], libraryBytes: library), "VM Disk Use")
+        XCTAssertEqual(noVMs.value, NordicFormat.bytes(fromByteCount: library, countStyle: .file))
+        XCTAssertEqual(noVMs.detail, "VMs \(NordicFormat.bytes(fromByteCount: 0, countStyle: .file)) · images \(NordicFormat.bytes(fromByteCount: library, countStyle: .file))")
     }
 
     // MARK: Needs attention
@@ -183,6 +186,21 @@ final class VMOverviewModelTests: XCTestCase {
         XCTAssertFalse(VMOverviewModel.RowAction.stop.startsTheVM)
     }
 
+    func testStartIsBlockedAtTheMacOSLimitButResumeIsNot() {
+        let a = vm(config(4, "mac-a", .macOS), .running)
+        let b = vm(config(5, "mac-b", .macOS), .paused)
+        let rows = build([a, b, mac, linux]).rows
+        let saved = rows[2]
+        XCTAssertEqual(saved.blockedReason(for: .restoreSaved), "macOS allows at most two macOS VMs at the same time.")
+        XCTAssertNil(rows[1].blockedReason(for: .resume), "a paused VM already counts toward the limit")
+        XCTAssertNil(rows[3].blockedReason(for: .start), "Linux VMs aren't limited")
+        XCTAssertNil(build([a, mac]).rows[1].blockedReason(for: .restoreSaved), "below the limit")
+        let blocked = build([a, b, mac], blocked: "Updating").rows
+        XCTAssertEqual(blocked[2].blockedReason(for: .restoreSaved), "Updating", "the update block wins")
+        XCTAssertNil(blocked[0].blockedReason(for: .save))
+        XCTAssertEqual(build([a, b, mac, linux]).activeCount, 3)
+    }
+
     func testDamagedRowHasNoActions() {
         var broken = vm(config(9, "broken", .linux))
         broken.damageReason = "x"
@@ -201,6 +219,30 @@ final class VMOverviewModelTests: XCTestCase {
         } + [ActivityEvent(category: "Virtual machines", title: "Wrong case", detail: "")]
         let activity = build([linux], activity: events).activity
         XCTAssertEqual(activity.map(\.title), ["Event 0", "Event 2", "Event 3", "Event 4", "Event 5", "Event 6"])
+    }
+
+    func testMissingImagesNeedAttentionEvenWithoutVMs() {
+        let entry = VMImageLibraryEntry(id: UUID(), catalogID: nil, kind: .linux, displayName: "alpine.iso", version: nil,
+                                        fileName: nil, customPath: "/x/alpine.iso", checksum: nil, sizeBytes: nil,
+                                        addedAt: Date(), isCustom: true)
+        let model = build([], missing: [entry])
+        XCTAssertTrue(model.isEmpty)
+        XCTAssertEqual(model.attention.map(\.action), [.locate(entry.id)])
+    }
+
+    func testLibraryStatsAreCachedInAppState() async throws {
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        let images = try XCTUnwrap(state.vmImages as? MockVMImageService)
+        _ = try await images.download(catalogID: "ubuntu-24.04-server")
+        let custom = try await images.addCustom(url: URL(fileURLWithPath: "/Users/demo/ISOs/alpine.iso"))
+        images.missingEntryIDs = [custom.id]
+        await state.refreshVMImageLibraryStats()
+        XCTAssertEqual(state.vmImageLibraryStats.usedBytes, images.usedBytes())
+        XCTAssertEqual(state.vmImageLibraryStats.missingIDs, [custom.id])
+        // A library change is picked up without a refresh call.
+        try images.delete(libraryID: custom.id)
+        for _ in 0..<100 where !state.vmImageLibraryStats.missingIDs.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(state.vmImageLibraryStats.missingIDs.isEmpty)
     }
 
     func testEmptyWhenNoVMs() {
@@ -225,5 +267,81 @@ final class VMOverviewModelTests: XCTestCase {
         state.presentNewVMWizard()
         XCTAssertEqual(state.selectedSection, .virtualMachines)
         XCTAssertEqual(state.pendingNewVM, PendingNewVM(kind: .linux, image: nil))
+    }
+
+    /// A VM's lease shows up a few seconds after it starts: Låda reads the leases again with
+    /// growing waits until the address is there, for the map and VM Overview alike.
+    func testAddressIsReadAgainAfterAVMStartsUntilItShows() async throws {
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        let vms = state.virtualMachines
+        let linux = try XCTUnwrap(vms.machines.first { $0.kind == .linux })
+        for _ in 0..<50 where !state.vmAddressWatchers.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await vms.stop(id: linux.id)
+        for _ in 0..<50 where state.vmNetworkAddresses[linux.id] != nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNil(state.vmNetworkAddresses[linux.id], "a stopped VM loses its address at once")
+
+        var reads = 0
+        var waits: [Duration] = []
+        state.vmAddressReader = {
+            reads += 1
+            return reads >= 3 ? [linux.id: "192.168.64.23"] : [:]
+        }
+        state.vmAddressSleep = { delay in waits.append(delay) }
+        try await vms.start(id: linux.id)
+        for _ in 0..<200 where state.vmNetworkAddresses[linux.id] == nil || state.vmAddressWatchers[linux.id] != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(state.vmNetworkAddresses[linux.id], "192.168.64.23")
+        XCTAssertEqual(reads, 3, "read at start, then after 2 s and 5 s; found, so no more")
+        XCTAssertEqual(waits, [.seconds(2), .seconds(5)])
+        XCTAssertNil(state.vmAddressWatchers[linux.id])
+    }
+
+    func testAddressWatchStopsWhenTheVMStops() async throws {
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        let vms = state.virtualMachines
+        let linux = try XCTUnwrap(vms.machines.first { $0.kind == .linux })
+        try await vms.stop(id: linux.id)
+        for _ in 0..<50 where !state.vmAddressWatchers.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        var reads = 0
+        state.vmAddressReader = { reads += 1; return [:] }
+        state.vmAddressSleep = { _ in try? await vms.forceStop(id: linux.id) }
+        try await vms.start(id: linux.id)
+        for _ in 0..<200 where reads == 0 || state.vmAddressWatchers[linux.id] != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNil(state.vmAddressWatchers[linux.id])
+        XCTAssertGreaterThan(reads, 0, "the start was noticed")
+        XCTAssertLessThanOrEqual(reads, 3, "no further reads once the VM is stopped")
+    }
+
+    /// Shutting down a paused VM resumes it first, so it is refused while an update blocks
+    /// resuming; Save and Force Stop still work.
+    func testPausedVMIsNotResumedByShutDownWhileStartsAreBlocked() async throws {
+        let vms = MockVirtualMachineService.withSampleMachines()
+        let linux = try XCTUnwrap(vms.machines.first { $0.kind == .linux })
+        try await vms.pause(id: linux.id)
+        vms.startBlockedReason = "Låda is installing an update."
+        do {
+            try await vms.stop(id: linux.id)
+            XCTFail("a paused VM must not resume while starts are blocked")
+        } catch {
+            XCTAssertTrue(VMImageErrors.message(for: error).contains("paused"), "\(error)")
+        }
+        XCTAssertEqual(vms.machine(linux.id)?.state, .paused)
+        try await vms.forceStop(id: linux.id)
+        XCTAssertEqual(vms.machine(linux.id)?.state, .stopped)
+
+        XCTAssertNoThrow(try VMErrors.refuseShutDownOfPaused("x", isPaused: false, blockedReason: "blocked"))
+        XCTAssertNoThrow(try VMErrors.refuseShutDownOfPaused("x", isPaused: true, blockedReason: nil))
+    }
+
+    func testStopAllForcesOffAPausedVMWhileStartsAreBlocked() async throws {
+        let vms = MockVirtualMachineService.withSampleMachines()
+        let linux = try XCTUnwrap(vms.machines.first { $0.kind == .linux })
+        try await vms.pause(id: linux.id)
+        vms.startBlockedReason = "Låda is installing an update."
+        await AppDelegate.stopAll(vms, grace: .seconds(5))
+        XCTAssertEqual(vms.machine(linux.id)?.state, .stopped)
     }
 }

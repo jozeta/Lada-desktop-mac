@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.23.0** · [Changelog](CHANGELOG.md)
+**Version: 1.23.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.23.0
+## What's new in 1.23.1
 
-This section covers 1.17.0 to 1.23.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.23.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Fixes (1.23.1):** dragged items on the Network Map stay put when the map changes around them, opening a network from search shows it in the list, a VM that starts gets its address as soon as macOS hands it out, and a paused VM can't be resumed by Shut Down while an update installs.
 - **VM Overview and a Virtual Machines sidebar group (1.23.0):** the sidebar's Workloads group is now called **Containers**, and a new **Virtual Machines** group holds **VM Overview** (⌘4) and Virtual Machines. VM Overview shows how many VMs run, running macOS VMs of the two macOS allows, the CPUs and memory running VMs hold of this Mac, the disk space VMs and their images take, what needs attention (a VM downloading or waiting for its image, a damaged VM, an image whose file is gone) and the latest VM activity, with Start, Resume, Save, Stop and Open for each VM. See [VM Overview](#vm-overview).
 - **Network Map fixes (1.22.1):** List and Map switch at once, dragged chips follow the pointer at any zoom and never open by accident, stopped VMs show no address and expired DHCP leases are ignored, and a line passing a network it isn't on hops over that wire.
 - **Network Map (1.22.0):** the Networks page has a **List | Map** switch. The map shows every network as a coloured zone with its subnet and a wire through it, and the containers, container machines and virtual machines on it hanging off the wire with their address on that network. A workload on two networks sits between the two zones with a line into each; Låda's VMs are in their own VM NAT zone. Hover, click to open, drag to rearrange. See [Networks and the Network Map](#10-networks-and-the-network-map).
@@ -81,7 +82,7 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 
 - **Tiles:** **Running** (running or paused VMs of all VMs, and how many have a saved state), **macOS VMs** (running macOS VMs of the two macOS allows at once), **Allocated** (the vCPUs and memory of running VMs, next to this Mac's cores and memory; amber when they add up to more than the Mac has) and **VM Disk Use** (the space the VM bundles really take on disk, measured on each refresh, plus the image library's files).
 - **Needs Attention:** a VM downloading its installer image (with the progress) or waiting for it (with the reason), a damaged VM bundle, and a library image whose file was moved or deleted. **Show** opens the VM on the Virtual Machines page; **Locate…** chooses the image's file again.
-- **All Virtual Machines:** each VM's state, OS, vCPUs, memory and, while it runs, the address macOS's NAT gave it. **Start**, **Resume** (a paused VM, or one with a saved state), **Save** (save the state and stop) and **Stop** (ask the guest to shut down) work as on the Virtual Machines page and are logged in Activity; they are disabled while an update installs. **Open** shows the VM on the Virtual Machines page and **New VM** opens the New VM wizard.
+- **All Virtual Machines:** each VM's state, OS, vCPUs, memory and, while it runs, the address macOS's NAT gave it. **Start**, **Resume** (a paused VM, or one with a saved state), **Save** (save the state and stop) and **Stop** (ask the guest to shut down) work as on the Virtual Machines page and are logged in Activity; they are disabled while an update installs, and Start of a macOS VM is disabled while two macOS VMs run. **Open** shows the VM on the Virtual Machines page and **New VM** opens the New VM wizard.
 - **Recent VM Activity:** the latest six Activity entries for virtual machines.
 
 

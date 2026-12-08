@@ -4,8 +4,10 @@ import SwiftUI
 /// Mac), zoom, pan and Hide Stopped.
 @MainActor
 public final class NetworkMapState: ObservableObject {
-    @Published var zoneOffsets: [String: CGSize] = [:]
-    @Published var chipOffsets: [String: CGSize] = [:]
+    /// Dragged zones: their top-left corner on the map.
+    @Published var zonePins: [String: CGPoint] = [:]
+    /// Dragged workloads (`NetworkMapLayout.pinned`).
+    @Published var chipPins: [String: NetworkMapLayout.ChipPin] = [:]
     @Published var hideInactive = false
     @Published var zoom: CGFloat = 1
     @Published var pan: CGSize = .zero
@@ -13,46 +15,58 @@ public final class NetworkMapState: ObservableObject {
     /// Bumped by the header's Fit button; the map fits itself when it changes.
     @Published var fitRequest = 0
 
-    static let positionsKey = "lada.networks.mapPositions"
+    /// Map positions (1.23.1 on). Earlier versions saved offsets from the automatic layout under
+    /// "lada.networks.mapPositions"; those can't be placed reliably and are not read.
+    static let positionsKey = "lada.networks.mapPins"
     /// Nil for tests and snapshots: drags then aren't saved, and saved ones aren't read.
     private let defaults: UserDefaults?
 
     public init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
+        defaults?.removeObject(forKey: "lada.networks.mapPositions")
         if let data = defaults?.data(forKey: Self.positionsKey),
            let saved = try? JSONDecoder().decode(SavedPositions.self, from: data) {
-            zoneOffsets = saved.zones.compactMapValues(Self.size)
-            chipOffsets = saved.chips.compactMapValues(Self.size)
+            zonePins = saved.zones.compactMapValues(Self.point)
+            chipPins = saved.chips.filter { Self.isSane($0.value.x) && Self.isSane($0.value.y) }
         }
     }
 
     private struct SavedPositions: Codable {
         var zones: [String: [Double]]
-        var chips: [String: [Double]]
+        var chips: [String: NetworkMapLayout.ChipPin]
     }
 
-    private static func size(_ pair: [Double]) -> CGSize? {
-        guard pair.count == 2, pair.allSatisfy({ $0.isFinite && abs($0) < 100_000 }) else { return nil }
-        return CGSize(width: pair[0], height: pair[1])
+    private static func isSane(_ value: Double) -> Bool { value.isFinite && abs(value) < 100_000 }
+
+    private static func point(_ pair: [Double]) -> CGPoint? {
+        guard pair.count == 2, pair.allSatisfy(isSane) else { return nil }
+        return CGPoint(x: pair[0], y: pair[1])
     }
 
     /// Saves the drags, forgetting zones and workloads that are no longer on the map (`keeping`
-    /// is every ID the map knows, stopped ones included).
+    /// is every ID the map knows, stopped ones included; nil keeps everything).
     func savePositions(keeping ids: Set<String>? = nil) {
         if let ids {
-            zoneOffsets = zoneOffsets.filter { ids.contains($0.key) }
-            chipOffsets = chipOffsets.filter { ids.contains($0.key) }
+            zonePins = zonePins.filter { ids.contains($0.key) }
+            chipPins = chipPins.filter { ids.contains($0.key) }
         }
         guard let defaults else { return }
-        let saved = SavedPositions(zones: zoneOffsets.mapValues { [Double($0.width), Double($0.height)] },
-                                   chips: chipOffsets.mapValues { [Double($0.width), Double($0.height)] })
+        let saved = SavedPositions(zones: zonePins.mapValues { [Double($0.x), Double($0.y)] }, chips: chipPins)
         if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: Self.positionsKey) }
+    }
+
+    /// Every ID on the map, to keep saved positions of only those; nil (keep everything) unless
+    /// the runtime runs and the last refresh listed every inventory, with at least one network
+    /// (an empty or failed list must not wipe the drags).
+    static func prunableIDs(_ model: NetworkMapModel, running: Bool, inventoryComplete: Bool) -> Set<String>? {
+        guard running, inventoryComplete, model.zones.contains(where: { $0.kind == .containerNetwork }) else { return nil }
+        return Set(model.zones.map(\.id) + model.workloads.map(\.id))
     }
 
     /// Back to the automatic layout.
     func rearrange() {
-        zoneOffsets = [:]
-        chipOffsets = [:]
+        zonePins = [:]
+        chipPins = [:]
         savePositions()
         pan = .zero
         zoom = 1
@@ -79,6 +93,16 @@ enum NetworkMapGesture {
     static func offset(from origin: CGSize, translation: CGSize, zoom: CGFloat) -> CGSize {
         CGSize(width: origin.width + translation.width / zoom, height: origin.height + translation.height / zoom)
     }
+
+    /// Where a dragged item's corner goes (map coordinates).
+    static func position(from origin: CGPoint, translation: CGSize, zoom: CGFloat) -> CGPoint {
+        CGPoint(x: origin.x + translation.width / zoom, y: origin.y + translation.height / zoom)
+    }
+
+    /// A press is a click only if it never left the slop: dragging away and back is still a drag.
+    static func endsAsClick(_ translation: CGSize, everMoved: Bool) -> Bool {
+        !everMoved && isClick(translation)
+    }
 }
 
 /// Networks as coloured zones with a wire through each; containers, container machines and VMs
@@ -92,12 +116,15 @@ struct NetworkMapView: View {
     @State private var hoveredZone: String?
     /// Where the zone or chip being dragged started; reset by SwiftUI when a drag ends or is cancelled.
     @GestureState private var dragStart: DragStart?
+    /// The chip whose current press has left the click slop at some point.
+    @State private var movedChip: String?
     @GestureState private var panStart: CGSize?
     @GestureState private var zoomStart: CGFloat?
 
     private struct DragStart: Equatable {
         let id: String
-        let origin: CGSize
+        /// The item's top-left corner on the map when the drag began.
+        let origin: CGPoint
     }
 
     /// Chip and zone drags are measured here (the unscaled canvas), so the translation is in
@@ -117,12 +144,12 @@ struct NetworkMapView: View {
     var body: some View {
         let full = fullModel
         // Every zone and workload the map knows (stopped ones too); saved drags of others are dropped.
-        let knownIDs: Set<String>? = appState.systemStatus.state == .running
-            ? Set(full.zones.map(\.id) + full.workloads.map(\.id)) : nil
+        let knownIDs = NetworkMapState.prunableIDs(full, running: appState.systemStatus.state == .running,
+                                                   inventoryComplete: appState.lastInventoryComplete)
         let model = state.hideInactive ? full.withoutInactive() : full
         GeometryReader { geo in
             let layout = NetworkMapLayout.layout(model, width: max(geo.size.width, 640))
-                .offset(zones: state.zoneOffsets, chips: state.chipOffsets)
+                .pinned(zones: state.zonePins, chips: state.chipPins)
             ZStack(alignment: .topLeading) {
                 background
                     .contentShape(Rectangle())
@@ -134,7 +161,7 @@ struct NetworkMapView: View {
                 }
                 ForEach(layout.chips, id: \.workloadID) { chip in
                     if let workload = model.workloads.first(where: { $0.id == chip.workloadID }) {
-                        chipView(workload, chip: chip, model: model, knownIDs: knownIDs)
+                        chipView(workload, chip: chip, model: model, layout: layout, knownIDs: knownIDs)
                     }
                 }
                 if let id = hoveredZone, let zone = model.zones.first(where: { $0.id == id }) {
@@ -162,10 +189,6 @@ struct NetworkMapView: View {
             .onHover { inside in if !inside { hoveredWorkload = nil; hoveredZone = nil } }
             .onAppear { state.viewport = geo.size }
             .onChange(of: geo.size) { _, size in state.viewport = size }
-            // A VM that starts or stops gets (or loses) its address now, not at the next refresh.
-            .onChange(of: appState.virtualMachines.machines.map(\.state)) { _, _ in
-                Task { await appState.refreshVMNetworkAddresses() }
-            }
             .onChange(of: state.fitRequest) { _, _ in
                 withAnimation(NordicTheme.Motion.standard) { state.fit(Self.bounds(layout)) }
             }
@@ -410,9 +433,9 @@ struct NetworkMapView: View {
             .gesture(
                 DragGesture(minimumDistance: NetworkMapGesture.clickSlop, coordinateSpace: .named(Self.space))
                     .updating($dragStart) { value, start, _ in
-                        let origin = start?.origin ?? state.zoneOffsets[zone.id] ?? .zero
+                        let origin = start?.origin ?? zone.frame.origin
                         if start == nil { start = DragStart(id: zone.id, origin: origin) }
-                        state.zoneOffsets[zone.id] = NetworkMapGesture.offset(from: origin, translation: value.translation, zoom: state.zoom)
+                        state.zonePins[zone.id] = NetworkMapGesture.position(from: origin, translation: value.translation, zoom: state.zoom)
                     }
                     .onEnded { _ in state.savePositions(keeping: knownIDs) }
             )
@@ -430,7 +453,7 @@ struct NetworkMapView: View {
     }
 
     private func chipView(_ workload: NetworkMapModel.Workload, chip: NetworkMapLayout.ChipBox, model: NetworkMapModel,
-                          knownIDs: Set<String>?) -> some View {
+                          layout: NetworkMapLayout, knownIDs: Set<String>?) -> some View {
         let links = model.attachments(of: workload.id)
         let dimmed = hoveredWorkload != nil && hoveredWorkload != workload.id
         let frame = screen(chip.frame)
@@ -442,13 +465,20 @@ struct NetworkMapView: View {
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
                     .updating($dragStart) { value, start, _ in
-                        let origin = start?.origin ?? state.chipOffsets[workload.id] ?? .zero
-                        if start == nil { start = DragStart(id: workload.id, origin: origin) }
-                        guard !NetworkMapGesture.isClick(value.translation) else { return }
-                        state.chipOffsets[workload.id] = NetworkMapGesture.offset(from: origin, translation: value.translation, zoom: state.zoom)
+                        let origin = start?.origin ?? chip.frame.origin
+                        if start == nil {
+                            start = DragStart(id: workload.id, origin: origin)
+                            movedChip = nil
+                        }
+                        guard movedChip == workload.id || !NetworkMapGesture.isClick(value.translation) else { return }
+                        movedChip = workload.id
+                        let corner = NetworkMapGesture.position(from: origin, translation: value.translation, zoom: state.zoom)
+                        state.chipPins[workload.id] = layout.chipPin(for: workload.id, at: corner)
                     }
                     .onEnded { value in
-                        if NetworkMapGesture.isClick(value.translation) {
+                        let moved = movedChip == workload.id
+                        movedChip = nil
+                        if NetworkMapGesture.endsAsClick(value.translation, everMoved: moved) {
                             open(workload)
                         } else {
                             state.savePositions(keeping: knownIDs)

@@ -291,6 +291,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func stop(id: UUID) async throws {
         let (vm, machine) = try running(id, action: "shut down")
+        try VMErrors.refuseShutDownOfPaused(vm.name, isPaused: machine.state == .paused, blockedReason: startBlockedReason)
         if machine.state == .paused { try await machine.resume() }
         guard machine.canRequestStop else {
             throw VMErrors.failure("“\(vm.name)” can't be asked to shut down right now.", remedy: "Use Force Stop.")

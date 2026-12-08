@@ -344,13 +344,84 @@ final class NetworkMapModelTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let state = NetworkMapState(defaults: defaults)
-        state.zoneOffsets = ["net:default": CGSize(width: 5, height: 5), "net:gone": CGSize(width: 1, height: 1)]
-        state.chipOffsets = ["container:web": CGSize(width: 2, height: 2), "container:deleted": CGSize(width: 3, height: 3)]
+        state.zonePins = ["net:default": CGPoint(x: 5, y: 5), "net:gone": CGPoint(x: 1, y: 1)]
+        state.chipPins = ["container:web": .init(zoneID: "net:default", x: 2, y: 2), "container:deleted": .init(zoneID: nil, x: 3, y: 3)]
         state.savePositions(keeping: ["net:default", "container:web"])
         let reloaded = NetworkMapState(defaults: defaults)
-        XCTAssertEqual(reloaded.zoneOffsets, ["net:default": CGSize(width: 5, height: 5)])
-        XCTAssertEqual(reloaded.chipOffsets, ["container:web": CGSize(width: 2, height: 2)])
-        XCTAssertEqual(state.zoneOffsets.count, 1)
+        XCTAssertEqual(reloaded.zonePins, ["net:default": CGPoint(x: 5, y: 5)])
+        XCTAssertEqual(reloaded.chipPins, ["container:web": .init(zoneID: "net:default", x: 2, y: 2)])
+        XCTAssertEqual(state.zonePins.count, 1)
+        reloaded.rearrange()
+        XCTAssertTrue(reloaded.zonePins.isEmpty && reloaded.chipPins.isEmpty)
+        XCTAssertTrue(NetworkMapState(defaults: defaults).chipPins.isEmpty, "Re-arrange clears the saved pins")
+    }
+
+    @MainActor
+    func testOpeningANetworkFromTheMapShowsItInTheList() {
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        let saved = state.preferences.networksShowMap
+        defer { state.preferences.networksShowMap = saved }
+        state.preferences.networksShowMap = true
+        state.open(.network("backend-net"))
+        XCTAssertEqual(state.selectedSection, .networks)
+        XCTAssertEqual(state.selectedNetworkID, "backend-net")
+        XCTAssertFalse(state.preferences.networksShowMap, "List mode, where the selection shows")
+    }
+
+    @MainActor
+    func testPositionsArePrunedOnlyAfterACompleteInventory() {
+        let model = sample()
+        XCTAssertEqual(NetworkMapState.prunableIDs(model, running: true, inventoryComplete: true)?.contains("container:api"), true)
+        XCTAssertNil(NetworkMapState.prunableIDs(model, running: true, inventoryComplete: false), "a list call failed")
+        XCTAssertNil(NetworkMapState.prunableIDs(model, running: false, inventoryComplete: true))
+        let noNetworks = NetworkMapModel.build(networks: [], containers: [], machines: [], virtualMachines: [], vmAddresses: [:])
+        XCTAssertNil(NetworkMapState.prunableIDs(noNetworks, running: true, inventoryComplete: true), "an empty network list")
+    }
+
+    /// Dragged zones and chips keep their place on the map when the automatic layout moves around
+    /// them: a workload that sorts first, a new network, Hide Stopped.
+    func testPinnedPositionsStayPutWhenTheAutoLayoutChanges() throws {
+        let before = NetworkMapLayout.layout(sample(), width: 900)
+        let api = try XCTUnwrap(chip(before, "container:api"))
+        let backend = try XCTUnwrap(zone(before, "net:backend-net"))
+        let hub = try XCTUnwrap(chip(before, "container:nginx-ingress"))
+        let zonePin = CGPoint(x: backend.frame.minX + 40, y: backend.frame.minY + 300)
+        let apiPin = before.chipPin(for: "container:api", at: CGPoint(x: api.minX + 30, y: api.minY + 20))
+        XCTAssertEqual(apiPin.zoneID, "net:backend-net", "a chip inside a zone is pinned inside it")
+        let hubPin = before.chipPin(for: "container:nginx-ingress", at: CGPoint(x: hub.minX + 15, y: hub.minY - 25))
+        XCTAssertNil(hubPin.zoneID, "a chip between zones is pinned on the map")
+        let zones = ["net:backend-net": zonePin], chips = ["container:api": apiPin, "container:nginx-ingress": hubPin]
+
+        let pinned = before.pinned(zones: zones, chips: chips)
+        XCTAssertEqual(zone(pinned, "net:backend-net")?.frame.origin, zonePin)
+        let apiPlace = CGPoint(x: zonePin.x + api.minX - backend.frame.minX + 30, y: zonePin.y + api.minY - backend.frame.minY + 20)
+        XCTAssertEqual(chip(pinned, "container:api")?.origin.x ?? 0, apiPlace.x, accuracy: 0.001)
+        XCTAssertEqual(chip(pinned, "container:api")?.origin.y ?? 0, apiPlace.y, accuracy: 0.001)
+        XCTAssertEqual(chip(pinned, "container:nginx-ingress")?.origin, CGPoint(x: hub.minX + 15, y: hub.minY - 25))
+
+        // The inputs change: a network that sorts first and workloads that sort before api.
+        let alpha = NetworkModel(id: "aaa-net", ipv4Subnet: "192.168.70.0/24", ipv4Gateway: "192.168.70.1")
+        let changed = NetworkMapModel.build(
+            networks: [alpha, backendNet, defaultNet],
+            containers: [
+                container("nginx-ingress", .running, [attach("default", "192.168.64.2/24"), attach("backend-net", "192.168.65.3/24")]),
+                container("aardvark", .running, [attach("backend-net", "192.168.65.8/24")]),
+                container("abacus", .running, [attach("backend-net", "192.168.65.9/24")]),
+                container("api", .running, [attach("backend-net", "192.168.65.4/24")]),
+                container("solo", .running, [attach("aaa-net", "192.168.70.2/24")])
+            ],
+            machines: [], virtualMachines: [], vmAddresses: [:])
+        for model in [changed, changed.withoutInactive()] {
+            let after = NetworkMapLayout.layout(model, width: 1300).pinned(zones: zones, chips: chips)
+            XCTAssertEqual(zone(after, "net:backend-net")?.frame.origin, zonePin)
+            XCTAssertEqual(chip(after, "container:api")?.origin.x ?? 0, apiPlace.x, accuracy: 0.001)
+            XCTAssertEqual(chip(after, "container:api")?.origin.y ?? 0, apiPlace.y, accuracy: 0.001)
+            XCTAssertEqual(chip(after, "container:nginx-ingress")?.origin, CGPoint(x: hub.minX + 15, y: hub.minY - 25))
+        }
+
+        // A pin made inside another zone than the chip's zone now is ignored.
+        let stale = before.pinned(zones: [:], chips: ["container:api": .init(zoneID: "net:default", x: 1, y: 1)])
+        XCTAssertEqual(chip(stale, "container:api"), api)
     }
 
     @MainActor
@@ -372,5 +443,10 @@ final class NetworkMapModelTests: XCTestCase {
         // One drag in screen points moves the chip by translation / zoom map units, once.
         XCTAssertEqual(NetworkMapGesture.offset(from: CGSize(width: 10, height: 0), translation: CGSize(width: 40, height: 20), zoom: 2),
                        CGSize(width: 30, height: 10))
+        XCTAssertEqual(NetworkMapGesture.position(from: CGPoint(x: 10, y: 0), translation: CGSize(width: 40, height: 20), zoom: 2),
+                       CGPoint(x: 30, y: 10))
+        // Dragged away and back to within the slop: still a drag, nothing opens.
+        XCTAssertTrue(NetworkMapGesture.endsAsClick(CGSize(width: 1, height: 1), everMoved: false))
+        XCTAssertFalse(NetworkMapGesture.endsAsClick(CGSize(width: 1, height: 1), everMoved: true))
     }
 }

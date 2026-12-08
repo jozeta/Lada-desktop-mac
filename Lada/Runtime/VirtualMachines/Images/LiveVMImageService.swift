@@ -105,6 +105,20 @@ final class LiveVMImageService: VMImageService {
 
     func usedBytes() -> Int64 { store.usedBytes() }
 
+    func libraryStats() async -> VMImageLibraryStats {
+        let items = library.map { (entry: $0, url: fileURL(for: $0)) }
+        return await Task.detached(priority: .utility) {
+            var stats = VMImageLibraryStats()
+            for item in items {
+                if !FileManager.default.fileExists(atPath: item.url.path) { stats.missingIDs.insert(item.entry.id) }
+                if item.entry.customPath == nil, item.entry.fileName != nil {
+                    stats.usedBytes += VMImageLibraryStore.fileSize(item.url) ?? 0
+                }
+            }
+            return stats
+        }.value
+    }
+
     func delete(libraryID: UUID) throws {
         guard let entry = library.first(where: { $0.id == libraryID }) else { return }
         try store.remove(id: libraryID, deleteFile: !entry.isCustom)

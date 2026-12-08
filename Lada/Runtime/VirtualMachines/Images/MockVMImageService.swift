@@ -169,6 +169,10 @@ final class MockVMImageService: VMImageService {
 
     var libraryFolder: URL { Self.folder }
 
+    func libraryStats() async -> VMImageLibraryStats {
+        VMImageLibraryStats(usedBytes: usedBytes(), missingIDs: Set(library.filter(isMissing).map(\.id)))
+    }
+
     func usedBytes() -> Int64 {
         library.filter { $0.customPath == nil }.reduce(0) { $0 + ($1.sizeBytes ?? 0) }
     }

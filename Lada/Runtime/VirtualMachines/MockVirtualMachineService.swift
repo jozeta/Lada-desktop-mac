@@ -114,6 +114,9 @@ public final class MockVirtualMachineService: VirtualMachineService {
     }
 
     public func stop(id: UUID) async throws {
+        if let vm = machine(id) {
+            try VMErrors.refuseShutDownOfPaused(vm.name, isPaused: vm.state == .paused, blockedReason: startBlockedReason)
+        }
         try transition(id, from: [.running, .paused], to: .stopped, action: "shut down")
     }
 

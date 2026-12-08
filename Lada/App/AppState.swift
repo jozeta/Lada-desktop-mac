@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Observation
 import SwiftUI
 import AppKit
 @preconcurrency import UserNotifications
@@ -202,6 +203,12 @@ public final class AppState: ObservableObject {
     /// Allocated bytes of the VM bundles on disk, measured on each full refresh (nil until a
     /// bundle exists to measure).
     @Published public internal(set) var vmBundleDiskBytes: Int64?
+    /// The VM image library's size and missing files, read off the main actor whenever the
+    /// library changes and on each full refresh (VM Overview).
+    @Published public internal(set) var vmImageLibraryStats = VMImageLibraryStats()
+    /// The last full refresh listed containers, networks and container machines without an error
+    /// (the Network Map forgets saved positions of items that are gone only then).
+    public internal(set) var lastInventoryComplete = false
     /// How `refreshVMDiskUsage()` measures the bundles (snapshots swap in a fixed sample, as the
     /// mock's bundles don't exist on disk).
     var vmBundleDiskProbe: @Sendable ([URL]) async -> Int64? = { bundles in
@@ -344,6 +351,9 @@ public final class AppState: ObservableObject {
             installation: initialInstall,
             systemStatus: self.systemStatus
         )
+        observeVirtualMachineStates()
+        observeVMImageLibrary()
+        Task { await refreshVMImageLibraryStats() }
     }
 
     // MARK: - Virtual machines
@@ -588,6 +598,8 @@ public final class AppState: ObservableObject {
             selectedSection = .volumes
             selectedVolumeID = id
         case .network(let id):
+            // The map has no selection: show the network in the list, with its details.
+            if preferences.networksShowMap { preferences.networksShowMap = false }
             selectedSection = .networks
             selectedNetworkID = id
         case .registry:
@@ -661,7 +673,66 @@ public final class AppState: ObservableObject {
 
     /// Re-reads the running VMs' NAT addresses (a small file read; never fails).
     public func refreshVMNetworkAddresses() async {
-        assignIfChanged(\.vmNetworkAddresses, await virtualMachines.networkAddresses())
+        assignIfChanged(\.vmNetworkAddresses, await vmAddressReader())
+    }
+
+    /// How the VM addresses are read (tests count and script the answers).
+    lazy var vmAddressReader: @MainActor () async -> [UUID: String] = { [unowned self] in
+        await self.virtualMachines.networkAddresses()
+    }
+    /// macOS writes a VM's DHCP lease a few seconds after it boots: after a VM becomes active its
+    /// address is read again after these waits, until it is found or the VM stops.
+    static let vmAddressRetryDelays: [Duration] = [.seconds(2), .seconds(5), .seconds(10), .seconds(20)]
+    /// The wait between those reads (tests skip it).
+    var vmAddressSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// One address watch per VM that became active.
+    private(set) var vmAddressWatchers: [UUID: Task<Void, Never>] = [:]
+    private var activeVirtualMachineIDs: Set<UUID> = []
+
+    /// Follows the VMs' states: a VM that becomes active is watched until its address shows; one
+    /// that stops loses its address at once.
+    private func observeVirtualMachineStates() {
+        let active = withObservationTracking {
+            Set(virtualMachines.machines.filter { $0.state.isActive }.map(\.id))
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeVirtualMachineStates() }
+        }
+        let started = active.subtracting(activeVirtualMachineIDs)
+        let stopped = !activeVirtualMachineIDs.subtracting(active).isEmpty
+        activeVirtualMachineIDs = active
+        for id in started { watchVMAddress(id) }
+        if stopped { Task { await refreshVMNetworkAddresses() } }
+    }
+
+    private func watchVMAddress(_ id: UUID) {
+        guard vmAddressWatchers[id] == nil else { return }
+        vmAddressWatchers[id] = Task { [weak self] in
+            await self?.refreshVMNetworkAddresses()
+            for delay in Self.vmAddressRetryDelays {
+                guard let self, self.vmNetworkAddresses[id] == nil,
+                      self.virtualMachines.machine(id)?.state.isActive == true else { break }
+                await self.vmAddressSleep(delay)
+                await self.refreshVMNetworkAddresses()
+            }
+            self?.vmAddressWatchers[id] = nil
+        }
+    }
+
+    public func refreshVMImageLibraryStats() async {
+        assignIfChanged(\.vmImageLibraryStats, await vmImages.libraryStats())
+    }
+
+    /// Re-reads the library stats when the library's entries change.
+    private func observeVMImageLibrary() {
+        _ = withObservationTracking {
+            vmImages.library
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.observeVMImageLibrary()
+                await self.refreshVMImageLibraryStats()
+            }
+        }
     }
 
     /// Re-measures what the VM bundles take on disk (off the main actor; file metadata only).
@@ -712,6 +783,7 @@ public final class AppState: ObservableObject {
 
         await refreshVMNetworkAddresses()
         await refreshVMDiskUsage()
+        await refreshVMImageLibraryStats()
 
         guard self.installation.isInstalled else {
             if isUserInitiated {
@@ -739,7 +811,11 @@ public final class AppState: ObservableObject {
             async let statsTask = try? active.getContainerStats(ids: [])
             async let dnsTask = try? active.listDNSDomains()
 
-            if let c = await containersTask {
+            let listedContainers = await containersTask
+            let listedNetworks = await networksTask
+            let listedMachines = await machinesTask
+            lastInventoryComplete = listedContainers != nil && listedNetworks != nil && listedMachines != nil
+            if let c = listedContainers {
                 if runtimeCameUp || supervisionSuspended {
                     // An outage Låda didn't cause: the runtime went down on its own.
                     let unplanned = runtimeCameUp && !supervisionSuspended
@@ -753,9 +829,9 @@ public final class AppState: ObservableObject {
                 }
             }
             if let i = await imagesTask { assignIfChanged(\.images, i) }
-            if let n = await networksTask { assignIfChanged(\.networks, n) }
+            if let n = listedNetworks { assignIfChanged(\.networks, n) }
             if let v = await volumesTask { assignIfChanged(\.volumes, v) }
-            if let m = await machinesTask { assignIfChanged(\.machines, m) }
+            if let m = listedMachines { assignIfChanged(\.machines, m) }
             if let r = await registriesTask { assignIfChanged(\.registries, r) }
             if let df = await dfTask { assignIfChanged(\.diskUsage, df) }
             let dataRoot = installation.appRootPath ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/com.apple.container")
@@ -772,6 +848,7 @@ public final class AppState: ObservableObject {
                 await autoStartContainersAtLaunch()
             }
         } else {
+            lastInventoryComplete = false
             // Even when API server is stopped, registry list and system properties work offline
             if let r = try? await active.listRegistries() { assignIfChanged(\.registries, r) }
             if let p = try? await active.getSystemProperties() { assignIfChanged(\.systemProperties, p) }

@@ -89,7 +89,6 @@ public struct NodeGraphView: View {
     @ObservedObject var appState: AppState
     @ObservedObject private var state: NodeGraphState
     @State private var hoveredID: String?
-    @State private var dragOrigin: CGPoint?
     @State private var panOrigin: CGSize?
     @State private var zoomOrigin: CGFloat?
     @State private var viewport: CGSize = .zero
@@ -290,14 +289,11 @@ public struct NodeGraphView: View {
             isHovered: hoveredID == node.id,
             isDimmed: !related,
             onHover: { inside in hoveredID = inside ? node.id : (hoveredID == node.id ? nil : hoveredID) },
-            onDragBegan: { dragOrigin = state.positions[node.id] },
-            onDrag: { translation in
-                guard let origin = dragOrigin else { return }
-                state.positions[node.id] = CGPoint(x: origin.x + translation.width / state.zoom,
-                                                   y: origin.y + translation.height / state.zoom)
+            mapPosition: state.positions[node.id] ?? .zero,
+            onDrag: { origin, translation in
+                state.positions[node.id] = NetworkMapGesture.position(from: origin, translation: translation, zoom: state.zoom)
                 state.pinned.insert(node.id)
             },
-            onDragEnded: { dragOrigin = nil },
             onTap: { state.selectedID = state.selectedID == node.id ? nil : node.id },
             onOpen: { if let destination = node.destination { appState.open(destination) } }
         )
@@ -538,14 +534,16 @@ private struct NodeChipView: View, Equatable {
     let isHovered: Bool
     let isDimmed: Bool
     let onHover: (Bool) -> Void
-    /// A new drag started (also after a cancelled one, which never reached `onDragEnded`).
-    let onDragBegan: () -> Void
-    let onDrag: (CGSize) -> Void
-    let onDragEnded: () -> Void
+    /// The node's place on the graph (unscaled), where a drag starts from.
+    let mapPosition: CGPoint
+    /// A drag moved: where the node was when it began, and the translation in screen points.
+    let onDrag: (CGPoint, CGSize) -> Void
     let onTap: () -> Void
     let onOpen: () -> Void
 
-    @GestureState private var isDragging = false
+    /// Where the node was when the current drag began; SwiftUI resets it when a drag ends or is
+    /// cancelled, so the next drag never starts from a stale origin.
+    @GestureState private var dragOrigin: CGPoint?
 
     nonisolated static func == (a: NodeChipView, b: NodeChipView) -> Bool {
         a.node == b.node && a.position == b.position && a.scale == b.scale && a.isSelected == b.isSelected
@@ -597,11 +595,11 @@ private struct NodeChipView: View, Equatable {
         .onHover(perform: onHover)
         .gesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .named(NodeGraphView.space))
-                .updating($isDragging) { _, dragging, _ in
-                    if !dragging { dragging = true; onDragBegan() }
+                .updating($dragOrigin) { value, origin, _ in
+                    let start = origin ?? mapPosition
+                    origin = start
+                    onDrag(start, value.translation)
                 }
-                .onChanged { onDrag($0.translation) }
-                .onEnded { _ in onDragEnded() }
         )
         // Single and double click without the double-click delay on single clicks.
         .simultaneousGesture(TapGesture(count: 2).onEnded(onOpen))
