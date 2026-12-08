@@ -34,6 +34,7 @@
 				Tests/UnitTests/DiskSpaceTests.swift,
 				Tests/UnitTests/StackTemplateTests.swift,
 				Tests/UnitTests/AppVersionTests.swift,
+				Tests/UnitTests/VMImageCatalogTests.swift,
 				Tests/UnitTests/BugCheckRegressionTests.swift,
 				Tests/UnitTests/BulkSelectionTests.swift,
 				Tests/UnitTests/SheetsAndThemeTests.swift,
