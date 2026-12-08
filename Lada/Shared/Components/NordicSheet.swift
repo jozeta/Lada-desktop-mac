@@ -3,7 +3,8 @@ import AppKit
 
 /// The shared layout of Låda's "create" sheets (network, volume, machine): an icon header, a
 /// scrolling form of labelled fields, and a footer that says in plain words what still blocks
-/// creating (the primary button stays disabled until it's resolved).
+/// creating (the primary button stays disabled until it's resolved). A wizard adds a step list on
+/// the left (`sidebar`) and a Back button (`onBack`); Cancel then moves to the footer's left edge.
 struct NordicSheet<Content: View>: View {
     let icon: LadaIconKind
     let title: String
@@ -14,6 +15,12 @@ struct NordicSheet<Content: View>: View {
     let width: CGFloat
     let onCancel: () -> Void
     let onPrimary: () -> Void
+    var sidebar: AnyView?
+    /// Back to the previous step; nil hides the button (no wizard, or the first step).
+    var onBack: (() -> Void)?
+    var isWizard = false
+    var primaryID: String?
+    var backID: String?
     @ViewBuilder let content: () -> Content
 
     init(icon: LadaIconKind, title: String, subtitle: String, primaryTitle: String, problem: String?,
@@ -53,16 +60,26 @@ struct NordicSheet<Content: View>: View {
             .padding(NordicTheme.Spacing.l)
             Divider().overlay(NordicTheme.borderSubtle)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: NordicTheme.Spacing.l) {
-                    content()
+            HStack(spacing: 0) {
+                if let sidebar {
+                    sidebar
+                    Divider().overlay(NordicTheme.borderSubtle)
                 }
-                .padding(NordicTheme.Spacing.l)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: NordicTheme.Spacing.l) {
+                        content()
+                    }
+                    .padding(NordicTheme.Spacing.l)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
 
             Divider().overlay(NordicTheme.borderSubtle)
             HStack(spacing: NordicTheme.Spacing.s) {
+                if isWizard {
+                    Button("Cancel", role: .cancel, action: onCancel)
+                        .keyboardShortcut(.cancelAction)
+                }
                 if let problem {
                     Image(systemName: "exclamationmark.circle")
                         .foregroundStyle(NordicTheme.statusAmber)
@@ -72,13 +89,21 @@ struct NordicSheet<Content: View>: View {
                         .lineLimit(2)
                 }
                 Spacer()
-                Button("Cancel", role: .cancel, action: onCancel)
-                    .keyboardShortcut(.cancelAction)
+                if isWizard {
+                    if let onBack {
+                        Button("Back", action: onBack)
+                            .modifier(OptionalAccessibilityID(id: backID))
+                    }
+                } else {
+                    Button("Cancel", role: .cancel, action: onCancel)
+                        .keyboardShortcut(.cancelAction)
+                }
                 Button(primaryTitle, action: onPrimary)
                     .buttonStyle(.borderedProminent)
                     .tint(accent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(problem != nil)
+                    .modifier(OptionalAccessibilityID(id: primaryID))
             }
             .padding(NordicTheme.Spacing.l)
             .nordicBar()
@@ -86,6 +111,26 @@ struct NordicSheet<Content: View>: View {
         .frame(width: width)
         .frame(minHeight: 420, idealHeight: 620, maxHeight: 760)
         .nordicPageBackground()
+    }
+
+    /// The same sheet as a wizard: `sidebar` lists the steps, Back appears when `onBack` is set.
+    func wizard(sidebar: some View, onBack: (() -> Void)?, primaryID: String, backID: String) -> NordicSheet {
+        var copy = self
+        copy.isWizard = true
+        copy.sidebar = AnyView(sidebar)
+        copy.onBack = onBack
+        copy.primaryID = primaryID
+        copy.backID = backID
+        return copy
+    }
+}
+
+/// Sets an accessibility identifier only when there is one.
+private struct OptionalAccessibilityID: ViewModifier {
+    let id: String?
+
+    func body(content: Content) -> some View {
+        if let id { content.accessibilityIdentifier(id) } else { content }
     }
 }
 

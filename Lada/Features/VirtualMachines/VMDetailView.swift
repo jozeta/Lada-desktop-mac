@@ -169,15 +169,15 @@ struct VMDetailView: View {
         Button(role: .destructive) { showDeleteConfirm = true } label: {
             Label("Delete", systemImage: "trash")
         }
-        .accessibilityIdentifier(AccessibilityID.vmDelete)
+        .accessibilityIdentifier(AccessibilityID.vmPendingDelete)
     }
 
     private var installMenu: some View {
         Menu {
-            Button("Download the Latest macOS from Apple") { install(.latestFromApple) }
+            Button("Download the Latest macOS from Apple") { install(nil) }
             Button("Choose a Restore Image (.ipsw)…") {
                 if let url = Self.pickFile(types: [UTType(filenameExtension: "ipsw") ?? .data], title: "Choose a macOS Restore Image") {
-                    install(.file(url))
+                    install(url)
                 }
             }
         } label: {
@@ -187,8 +187,8 @@ struct VMDetailView: View {
         .accessibilityIdentifier(AccessibilityID.vmInstallMacOS)
     }
 
-    private func install(_ source: MacOSRestoreSource) {
-        Task { await VMActions.installMacOS(appState: appState, vm: vm.id, name: vm.name, source: source) }
+    private func install(_ ipsw: URL?) {
+        Task { await VMActions.installMacOS(appState: appState, vm: vm.id, name: vm.name, ipsw: ipsw) }
     }
 
     private func duplicate() {

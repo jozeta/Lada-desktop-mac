@@ -123,7 +123,27 @@ final class ViewSnapshotTests: XCTestCase {
         state.selectedSection = .virtualMachines
         state.selectedVirtualMachineID = state.virtualMachines.machines.first { $0.kind == .linux }?.id
         try snapshot(MainWindowView(appState: state), name: "main-vm-linux-detail", size: CGSize(width: 1400, height: 900))
-        try snapshot(CreateVMSheet(appState: state, onCancel: {}, onCreate: { _, _ in }), name: "sheet-create-vm", size: CGSize(width: 620, height: 760))
+        try createVMSheetSnapshots(state)
+    }
+
+    /// The New Virtual Machine wizard, one PNG per step (a Linux VM from the mock's Ubuntu image),
+    /// plus the System step for macOS with Apple's restore images.
+    private func createVMSheetSnapshots(_ state: AppState) throws {
+        var model = VMWizardModel()
+        model.name = "ubuntu-desktop"
+        model.image = .catalog("ubuntu-26.04-desktop")
+        let size = CGSize(width: 780, height: 640)
+        for step in VMWizardModel.Step.allCases {
+            model.goTo(step)
+            try snapshot(CreateVMSheet(appState: state, model: model, onCancel: {}, onCreate: { _, _ in }),
+                         name: "sheet-create-vm-\(step.title.lowercased())", size: size)
+        }
+        var mac = VMWizardModel()
+        mac.kind = .macOS
+        mac.name = "sequoia-test"
+        mac.image = .catalog("macos-15.6.1-24G90")
+        try snapshot(CreateVMSheet(appState: state, model: mac, onCancel: {}, onCreate: { _, _ in }),
+                     name: "sheet-create-vm-system-macos", size: size)
     }
 
     /// The README screenshots (Mock Sandbox data), written as `readme-<name>-<appearance>.png`.

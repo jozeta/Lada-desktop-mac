@@ -59,9 +59,9 @@ public struct VirtualMachinesView: View {
         }
         .onChange(of: machines.map(\.id)) { _, _ in selectFirstIfNeeded() }
         .sheet(isPresented: $showCreateSheet) {
-            CreateVMSheet(appState: appState, onCancel: { showCreateSheet = false }) { config, source in
+            CreateVMSheet(appState: appState, onCancel: { showCreateSheet = false }) { config, image in
                 showCreateSheet = false
-                create(config, source: source)
+                create(config, image: image)
             }
         }
     }
@@ -155,25 +155,24 @@ public struct VirtualMachinesView: View {
         }
     }
 
-    private func create(_ config: VMConfig, source: MacOSRestoreSource?) {
+    /// The sheet is already closed: creating waits for the whole download and the install or first
+    /// start, so it runs here and reports to Activity like the other VM actions.
+    private func create(_ config: VMConfig, image: VMImageChoice) {
+        appState.selectedVirtualMachineID = config.id
         Task {
             await appState.performOperation(category: "Virtual Machines", title: "Create VM \(config.name)", refreshAfter: false) {
-                try await service.create(config)
-                return "Created \(config.kind.displayName) virtual machine “\(config.name)”."
+                try await appState.vmCreation.create(config, image: image)
+                // A cancelled download isn't an error: the VM waits for its image, with Retry.
+                if service.machine(config.id)?.pendingImageID != nil {
+                    return "Created “\(config.name)”; it waits for its installer image."
+                }
+                return config.kind == .macOS
+                    ? "Created “\(config.name)” and installed macOS."
+                    : "Created “\(config.name)” and started its installer."
             }
-            guard service.machine(config.id) != nil else { return }
-            appState.selectedVirtualMachineID = config.id
-            if config.kind == .macOS, let source {
-                await VMActions.installMacOS(appState: appState, vm: config.id, name: config.name, source: source)
-            }
+            if service.machine(config.id) == nil { selectFirstIfNeeded() }
         }
     }
-}
-
-/// Where a macOS installation comes from.
-enum MacOSRestoreSource: Equatable {
-    case latestFromApple
-    case file(URL)
 }
 
 /// VM operations shared by the list, the detail view and the display window, all logged in Activity.
@@ -183,14 +182,14 @@ enum VMActions {
         await appState.performOperation(category: "Virtual Machines", title: title, refreshAfter: false, operation: body)
     }
 
-    static func installMacOS(appState: AppState, vm id: UUID, name: String, source: MacOSRestoreSource) async {
+    /// Installs macOS from a restore image file, or (`ipsw` nil) from the newest one Apple offers this Mac.
+    static func installMacOS(appState: AppState, vm id: UUID, name: String, ipsw file: URL?) async {
         let service = appState.virtualMachines
         await run(appState, "Install macOS in \(name)") {
             let ipsw: URL
-            switch source {
-            case .file(let url):
-                ipsw = url
-            case .latestFromApple:
+            if let file {
+                ipsw = file
+            } else {
                 ipsw = try await service.downloadLatestRestoreImage(for: id)
             }
             try await service.installMacOS(id: id, ipsw: ipsw) { _ in }

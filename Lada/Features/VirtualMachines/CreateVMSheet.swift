@@ -1,200 +1,293 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// Create a Linux VM (from an installer ISO) or a macOS VM (from Apple's latest restore image or a
-/// local .ipsw). There's no CLI command to preview, so the sheet ends with a summary of what it
-/// will create instead.
+/// The New Virtual Machine wizard: System (kind, installer image, name) → Resources → Sharing →
+/// Review, with the steps in a list on the left. There's no CLI command to preview, so it ends with
+/// a summary of what it will create instead. The rules live in `VMWizardModel`.
 struct CreateVMSheet: View {
     @ObservedObject var appState: AppState
     let onCancel: () -> Void
-    let onCreate: (VMConfig, MacOSRestoreSource?) -> Void
+    let onCreate: (VMConfig, VMImageChoice) -> Void
 
-    @State private var kind: VMKind = .linux
-    @State private var name = ""
-    @State private var cpus = 4
-    @State private var memoryGB = 4
-    @State private var diskGB = 64
-    @State private var display = "1920 × 1200"
-    @State private var installerPath: String?
-    @State private var restoreFile: URL?
-    @State private var useLatestRestoreImage = true
-    @State private var shares: [VMShare] = []
-    @State private var rosetta = false
-    @State private var clipboard = true
-
-    private static let displays: [String: (Int, Int)] = ["1280 × 800": (1280, 800), "1920 × 1200": (1920, 1200), "2560 × 1600": (2560, 1600)]
-    private static let displayOrder = ["1280 × 800", "1920 × 1200", "2560 × 1600"]
-
-    private var caps: HostCapabilities? { appState.hostCapabilities }
-    /// The framework allows more vCPUs than the Mac has cores; more than the cores only slows things.
-    private var maxCPUs: Int { max(1, min(caps?.maxVMCPUs ?? .max, caps?.processorCount ?? ProcessInfo.processInfo.processorCount)) }
-    private var maxMemoryGB: Int {
-        max(2, Int((caps?.maxVMMemoryBytes ?? ProcessInfo.processInfo.physicalMemory) / 1_073_741_824))
-    }
-
-    private var config: VMConfig {
-        let size = Self.displays[display] ?? (1920, 1200)
-        return VMConfig(id: draftID, name: name.trimmingCharacters(in: .whitespacesAndNewlines), kind: kind,
-                        cpus: cpus, memoryMB: memoryGB * 1024, diskGB: diskGB, shares: shares,
-                        rosetta: kind == .linux && rosetta, clipboard: kind == .linux && clipboard,
-                        installerPath: kind == .linux ? installerPath : nil,
-                        displayWidth: size.0, displayHeight: size.1)
-    }
-
+    @State private var model: VMWizardModel
     @State private var draftID = UUID()
 
-    private var problem: String? {
-        if let blocker = caps?.vmBlocker { return blocker }
-        if kind == .macOS && caps?.feature("macOSGuests")?.isAvailable == false { return "macOS virtual machines need a Mac with Apple silicon." }
-        if let problem = VMConfigurationBuilder.problem(for: config, existingNames: appState.virtualMachines.machines.map(\.name)) { return problem }
-        if kind == .macOS && !useLatestRestoreImage && restoreFile == nil { return "Choose the macOS restore image (.ipsw)." }
-        if kind == .linux && rosetta && caps?.rosetta != .installed { return "Install Rosetta in the This Mac panel first, or turn Rosetta off." }
-        return nil
+    init(appState: AppState, model: VMWizardModel = VMWizardModel(), onCancel: @escaping () -> Void,
+         onCreate: @escaping (VMConfig, VMImageChoice) -> Void) {
+        self.appState = appState
+        self.onCancel = onCancel
+        self.onCreate = onCreate
+        _model = State(initialValue: model)
     }
+
+    private var caps: HostCapabilities? { appState.hostCapabilities }
+    private var existingNames: Set<String> { Set(appState.virtualMachines.machines.map(\.name)) }
+    private var accent: Color { NordicTheme.accent(for: appState.preferences.accentThemeChoice) }
+    private var isLastStep: Bool { model.step == .review }
 
     var body: some View {
+        sheet
+            .onAppear {
+                appState.refreshHostCapabilities()
+                model.clamp(to: caps)
+            }
+            .onChange(of: model.kind) { _, _ in model.clamp(to: caps) }
+    }
+
+    private var backAction: (() -> Void)? {
+        model.step == .system ? nil : { back() }
+    }
+
+    private var sheet: NordicSheet<StepContent> {
         NordicSheet(
             icon: .virtualMachines,
-            title: "Create Virtual Machine",
-            subtitle: "A full Linux or macOS system in a window, on Apple's Virtualization framework. It runs while Låda is open.",
-            primaryTitle: kind == .macOS ? "Create and Install" : "Create",
-            problem: problem,
-            width: 620,
+            title: "New Virtual Machine",
+            subtitle: "Step \(model.step.rawValue + 1) of \(VMWizardModel.Step.allCases.count) · \(model.step.title)",
+            primaryTitle: isLastStep ? (model.kind == .macOS ? "Create and Install" : "Create") : "Next",
+            problem: model.problem(for: model.step, caps: caps, existingNames: existingNames),
+            width: 780,
             onCancel: onCancel,
-            onPrimary: {
-                let source: MacOSRestoreSource? = kind == .macOS ? (useLatestRestoreImage ? .latestFromApple : restoreFile.map { .file($0) }) : nil
-                onCreate(config, source)
-            }
+            onPrimary: primary
         ) {
-            NordicFormSection(title: "System") {
-                NordicFormField(title: "Kind", hint: kind == .macOS
-                                ? "macOS guests need Apple silicon. At most two can run at the same time."
-                                : "ARM64 Linux, installed from the distribution's ISO.") {
-                    Picker("Kind", selection: $kind) {
-                        ForEach(VMKind.allCases, id: \.self) { Text($0.displayName).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityIdentifier(AccessibilityID.vmCreateKind)
-                }
-                NordicFormField(title: "Name", hint: "Shown in Låda only; the guest picks its own host name.") {
-                    TextField(kind == .macOS ? "macos-test" : "ubuntu-dev", text: $name)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier(AccessibilityID.vmCreateName)
-                }
-                if kind == .linux {
-                    NordicFormField(title: "Installer ISO", hint: "Attached read-only as a USB drive. Detach it after installing.",
-                                    info: "Use an ARM64 (aarch64) ISO, such as Ubuntu Server or Desktop for ARM, Fedora or Debian arm64.") {
-                        fileRow(installerPath ?? "No ISO chosen") {
-                            if let url = VMDetailView.pickFile(types: [UTType(filenameExtension: "iso") ?? .diskImage, .diskImage], title: "Choose a Linux Installer ISO") {
-                                installerPath = url.path
-                            }
-                        }
-                        .accessibilityIdentifier(AccessibilityID.vmCreateInstaller)
-                    }
-                } else {
-                    NordicFormField(title: "Restore image", hint: useLatestRestoreImage
-                                    ? "Låda asks Apple for the newest macOS this Mac supports and downloads it (about 15 GB) to Application Support/Lada/RestoreImages."
-                                    : "A .ipsw file you already have.") {
-                        Picker("Restore image", selection: $useLatestRestoreImage) {
-                            Text("Latest from Apple").tag(true)
-                            Text("Local .ipsw file").tag(false)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
-                        .accessibilityIdentifier(AccessibilityID.vmCreateRestoreSource)
-                        if !useLatestRestoreImage {
-                            fileRow(restoreFile?.path ?? "No restore image chosen") {
-                                restoreFile = VMDetailView.pickFile(types: [UTType(filenameExtension: "ipsw") ?? .data], title: "Choose a macOS Restore Image")
-                            }
-                            .accessibilityIdentifier(AccessibilityID.vmCreateInstaller)
-                        }
-                    }
-                }
-            }
-
-            NordicFormSection(title: "Resources") {
-                HStack(alignment: .top, spacing: NordicTheme.Spacing.xl) {
-                    NordicFormField(title: "CPUs", hint: "Up to \(maxCPUs), the cores this Mac has.") {
-                        Stepper(value: $cpus, in: 1...maxCPUs) { Text(verbatim: "\(cpus) vCPU").monospacedDigit() }
-                            .accessibilityIdentifier(AccessibilityID.vmCreateCPUs)
-                    }
-                    NordicFormField(title: "Memory", hint: "Up to \(maxMemoryGB) GB.") {
-                        Stepper(value: $memoryGB, in: (kind == .macOS ? 2 : 1)...maxMemoryGB) { Text(verbatim: "\(memoryGB) GB").monospacedDigit() }
-                            .accessibilityIdentifier(AccessibilityID.vmCreateMemory)
-                    }
-                    NordicFormField(title: "Disk", hint: "Sparse: uses space as the guest writes.") {
-                        Stepper(value: $diskGB, in: (kind == .macOS ? VMConfigurationBuilder.macOSMinimumDiskGB : VMConfigurationBuilder.linuxMinimumDiskGB)...2048, step: 8) {
-                            Text(verbatim: "\(diskGB) GB").monospacedDigit()
-                        }
-                        .accessibilityIdentifier(AccessibilityID.vmCreateDisk)
-                    }
-                }
-                NordicFormField(title: "Display", hint: "The window resizes the guest display when the guest supports it.") {
-                    NordicChoiceChips(options: Self.displayOrder, selected: display) { display = $0 }
-                }
-            }
-
-            NordicFormSection(title: "Sharing") {
-                NordicFormField(title: "Shared folders", hint: kind == .macOS
-                                ? "They appear in the guest under /Volumes/My Shared Files."
-                                : "Mount them in the guest with the commands Låda shows after creating (tag “lada”).") {
-                    ForEach(Array(shares.enumerated()), id: \.offset) { index, share in
-                        HStack {
-                            Text(share.path).font(NordicTheme.monoFontSmall).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            Toggle("Read-only", isOn: Binding(get: { shares[index].readOnly }, set: { shares[index].readOnly = $0 }))
-                                .toggleStyle(.checkbox)
-                                .accessibilityIdentifier(AccessibilityID.vmCreateShareReadOnly)
-                            Button { shares.remove(at: index) } label: { Image(systemName: "minus.circle") }
-                                .buttonStyle(.borderless)
-                                .help("Stop sharing this folder")
-                        }
-                    }
-                    Button {
-                        if let url = VMDetailView.pickFile(types: [], title: "Choose a Folder to Share", directories: true),
-                           !shares.contains(where: { $0.path == url.path }) {
-                            shares.append(VMShare(path: url.path, readOnly: false))
-                        }
-                    } label: {
-                        Label("Add Folder…", systemImage: "plus")
-                    }
-                    .accessibilityIdentifier(AccessibilityID.vmCreateAddShare)
-                }
-                if kind == .linux {
-                    toggle("Rosetta", detail: caps?.feature("rosetta")?.detail ?? "Run x86-64 programs in the guest.", isOn: $rosetta)
-                        .accessibilityIdentifier(AccessibilityID.vmCreateRosetta)
-                    toggle("Share the clipboard", detail: "Copy and paste between the Mac and the guest. The guest needs spice-vdagent (most desktop distributions include it).", isOn: $clipboard)
-                        .accessibilityIdentifier(AccessibilityID.vmCreateClipboard)
-                }
-                Text("Network: NAT. The guest reaches the internet through this Mac.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(NordicTheme.secondaryText)
-            }
-
-            summary
+            StepContent(content: stepContent)
         }
-        .onAppear {
-            appState.refreshHostCapabilities()
-            cpus = min(cpus, maxCPUs)
-            memoryGB = min(memoryGB, maxMemoryGB)
-        }
-        .onChange(of: kind) { _, newKind in
-            if newKind == .macOS {
-                memoryGB = min(max(memoryGB, 8), maxMemoryGB)
-                diskGB = max(diskGB, 80)
+        .wizard(sidebar: stepList, onBack: backAction,
+                primaryID: AccessibilityID.vmCreateNext, backID: AccessibilityID.vmCreateBack)
+    }
+
+    /// Wraps the current step so the sheet's content type stays nameable.
+    struct StepContent: View {
+        let content: AnyView
+        var body: some View { content }
+    }
+
+    private var stepContent: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: NordicTheme.Spacing.l) {
+            switch model.step {
+            case .system: systemStep
+            case .resources: resourcesStep
+            case .sharing: sharingStep
+            case .review: reviewStep
             }
+        })
+    }
+
+    private func primary() {
+        guard isLastStep else {
+            if let next = VMWizardModel.Step(rawValue: model.step.rawValue + 1) { model.goTo(next) }
+            return
+        }
+        guard let image = model.image else { return }
+        onCreate(model.config(id: draftID, installerPath: installerPath(for: image)), image)
+    }
+
+    private func back() {
+        if let previous = VMWizardModel.Step(rawValue: model.step.rawValue - 1) { model.goTo(previous) }
+    }
+
+    /// A Linux image already in the library is attached by path; a catalog image gets its path
+    /// once it has downloaded.
+    private func installerPath(for image: VMImageChoice) -> String? {
+        let images = appState.vmImages
+        switch image {
+        case .library(let id):
+            return images.library.first { $0.id == id }.map { images.fileURL(for: $0).path }
+        case .catalog(let id):
+            return images.libraryEntry(forCatalogID: id).map { images.fileURL(for: $0).path }
         }
     }
 
-    private var summary: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    // MARK: Step list
+
+    private var stepList: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(VMWizardModel.Step.allCases, id: \.self) { step in
+                stepButton(step)
+            }
+            Spacer()
+        }
+        .padding(.vertical, NordicTheme.Spacing.m)
+        .padding(.horizontal, NordicTheme.Spacing.s)
+        .frame(width: 168)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(NordicTheme.sidebarBackground.opacity(0.5))
+    }
+
+    private func stepButton(_ step: VMWizardModel.Step) -> some View {
+        let current = model.step == step
+        let done = model.isCompleted(step) && !current
+        let enabled = model.canGoTo(step, caps: caps, existingNames: existingNames)
+        return Button {
+            model.goTo(step)
+        } label: {
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle().fill(current ? accent : (done ? NordicTheme.statusGreen.opacity(0.18) : Color.primary.opacity(0.08)))
+                    if done {
+                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(NordicTheme.statusGreen)
+                    } else {
+                        Text(verbatim: "\(step.rawValue + 1)").font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(current ? Color.white : NordicTheme.secondaryText)
+                    }
+                }
+                .frame(width: 20, height: 20)
+                Text(step.title)
+                    .font(.system(size: 12.5, weight: current ? .semibold : .regular))
+                    .foregroundStyle(current ? NordicTheme.primaryText : (done ? NordicTheme.primaryText : NordicTheme.secondaryText))
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(current ? accent.opacity(0.14) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityAddTraits(current ? .isSelected : [])
+        .accessibilityIdentifier("\(AccessibilityID.vmCreateStep).\(step.rawValue)")
+    }
+
+    // MARK: System
+
+    @ViewBuilder
+    private var systemStep: some View {
+        NordicFormField(title: "Kind", hint: model.kind == .macOS
+                        ? "macOS guests need Apple silicon. At most two can run at the same time."
+                        : "ARM64 Linux, installed from the distribution's ISO.") {
+            Picker("Kind", selection: $model.kind) {
+                ForEach(VMKind.allCases, id: \.self) { Text($0.displayName).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityIdentifier(AccessibilityID.vmCreateKind)
+        }
+        NordicFormField(title: model.kind == .macOS ? "Restore image" : "Installer image",
+                        hint: model.kind == .macOS
+                        ? "Only versions this Mac can run. Images download from Apple and stay in the image library."
+                        : "Attached read-only as a USB drive; detach it after installing. Images stay in the image library.") {
+            VMWizardImageList(appState: appState, kind: model.kind, selection: $model.image)
+        }
+        NordicFormField(title: "Name", hint: "Shown in Låda only; the guest picks its own host name.") {
+            TextField(model.kind == .macOS ? "macos-test" : "ubuntu-dev", text: $model.name)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 320)
+                .accessibilityIdentifier(AccessibilityID.vmCreateName)
+        }
+    }
+
+    // MARK: Resources
+
+    @ViewBuilder
+    private var resourcesStep: some View {
+        let maxCPUs = VMWizardModel.maxCPUs(caps)
+        let maxMemory = VMWizardModel.maxMemoryGB(caps)
+        HStack(alignment: .top, spacing: NordicTheme.Spacing.xl) {
+            NordicFormField(title: "CPUs", hint: "Up to \(maxCPUs), the cores this Mac has.") {
+                Stepper(value: $model.cpus, in: 1...maxCPUs) { Text(verbatim: "\(model.cpus) vCPU").monospacedDigit() }
+                    .accessibilityIdentifier(AccessibilityID.vmCreateCPUs)
+            }
+            NordicFormField(title: "Memory", hint: "Up to \(maxMemory) GB.") {
+                Stepper(value: $model.memoryGB, in: model.minimumMemoryGB...max(model.minimumMemoryGB, maxMemory)) {
+                    Text(verbatim: "\(model.memoryGB) GB").monospacedDigit()
+                }
+                .accessibilityIdentifier(AccessibilityID.vmCreateMemory)
+            }
+            NordicFormField(title: "Disk", hint: "Sparse: uses space as the guest writes.") {
+                Stepper(value: $model.diskGB, in: model.minimumDiskGB...2048, step: 8) {
+                    Text(verbatim: "\(model.diskGB) GB").monospacedDigit()
+                }
+                .accessibilityIdentifier(AccessibilityID.vmCreateDisk)
+            }
+        }
+        NordicFormField(title: "Display", hint: "The window resizes the guest display when the guest supports it.") {
+            NordicChoiceChips(options: VMWizardModel.displayOrder, selected: model.display) { model.display = $0 }
+        }
+    }
+
+    // MARK: Sharing
+
+    @ViewBuilder
+    private var sharingStep: some View {
+        NordicFormField(title: "Shared folders", hint: model.kind == .macOS
+                        ? "They appear in the guest under /Volumes/My Shared Files."
+                        : "Mount them in the guest with the commands Låda shows after creating (tag “lada”).") {
+            ForEach(Array(model.shares.enumerated()), id: \.offset) { index, share in
+                HStack {
+                    Text(share.path).font(NordicTheme.monoFontSmall).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Toggle("Read-only", isOn: Binding(get: { model.shares[index].readOnly }, set: { model.shares[index].readOnly = $0 }))
+                        .toggleStyle(.checkbox)
+                        .accessibilityIdentifier(AccessibilityID.vmCreateShareReadOnly)
+                    Button { model.shares.remove(at: index) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .help("Stop sharing this folder")
+                }
+            }
+            if model.shares.isEmpty {
+                Text("No folders shared.").font(.system(size: 12)).foregroundStyle(NordicTheme.secondaryText)
+            }
+            Button {
+                if let url = VMDetailView.pickFile(types: [], title: "Choose a Folder to Share", directories: true),
+                   !model.shares.contains(where: { $0.path == url.path }) {
+                    model.shares.append(VMShare(path: url.path, readOnly: false))
+                }
+            } label: {
+                Label("Add Folder…", systemImage: "plus")
+            }
+            .accessibilityIdentifier(AccessibilityID.vmCreateAddShare)
+        }
+        if model.kind == .linux {
+            toggle("Rosetta", detail: caps?.feature("rosetta")?.detail ?? "Run x86-64 programs in the guest.", isOn: $model.rosetta)
+                .accessibilityIdentifier(AccessibilityID.vmCreateRosetta)
+            toggle("Share the clipboard", detail: "Copy and paste between the Mac and the guest. The guest needs spice-vdagent (most desktop distributions include it).", isOn: $model.clipboard)
+                .accessibilityIdentifier(AccessibilityID.vmCreateClipboard)
+        }
+        Text("Network: NAT. The guest reaches the internet through this Mac.")
+            .font(.system(size: 11))
+            .foregroundStyle(NordicTheme.secondaryText)
+    }
+
+    // MARK: Review
+
+    @ViewBuilder
+    private var reviewStep: some View {
+        let config = model.config(id: draftID, installerPath: nil)
+        VStack(alignment: .leading, spacing: NordicTheme.Spacing.s) {
             Text("WILL CREATE")
                 .font(NordicTheme.sectionHeaderFont)
                 .tracking(0.6)
                 .foregroundStyle(NordicTheme.secondaryText)
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                summaryRow("Name", config.name)
+                summaryRow("Kind", config.kind.displayName)
+                summaryRow(config.kind == .macOS ? "Restore image" : "Installer", imageName)
+                summaryRow("CPUs", "\(config.cpus) vCPU")
+                summaryRow("Memory", "\(model.memoryGB) GB")
+                summaryRow("Disk", "\(config.diskGB) GB (grows as the guest writes)")
+                summaryRow("Display", "\(config.displayWidth) × \(config.displayHeight)")
+                summaryRow("Shared folders", config.shares.isEmpty ? "None" : config.shares.map(\.path).joined(separator: "\n"))
+                if config.kind == .linux {
+                    summaryRow("Rosetta", config.rosetta ? "On" : "Off")
+                    summaryRow("Clipboard", config.clipboard ? "Shared" : "Not shared")
+                }
+                summaryRow("Network", "NAT (shared with this Mac)")
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .nordicSurface()
+            if let note = model.downloadNote(catalog: appState.vmImages.catalog, library: appState.vmImages.library) {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle").foregroundStyle(accent)
+                    Text("\(note). The virtual machine appears in the list at once and continues by itself when the download finishes.")
+                        .font(.system(size: 12))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .nordicChip()
+                .accessibilityIdentifier(AccessibilityID.vmCreateDownloadNote)
+            }
+            Text("Bundle").font(.system(size: 12.5, weight: .semibold)).padding(.top, 4)
             Text(verbatim: VMBundle.url(for: draftID, in: VMBundle.defaultRoot()).path)
                 .font(NordicTheme.monoFontSmall)
                 .textSelection(.enabled)
@@ -202,17 +295,28 @@ struct CreateVMSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .nordicChip()
         }
+        .accessibilityIdentifier(AccessibilityID.vmCreateSummary)
     }
 
-    private func fileRow(_ text: String, choose: @escaping () -> Void) -> some View {
-        HStack {
-            Text(text)
-                .font(NordicTheme.monoFontSmall)
-                .foregroundStyle(NordicTheme.secondaryText)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer()
-            Button("Choose…", action: choose)
+    private var imageName: String {
+        let images = appState.vmImages
+        switch model.image {
+        case .catalog(let id)?:
+            guard let entry = images.catalog.first(where: { $0.id == id }) else { return id }
+            return entry.build.map { "\(entry.displayName) (\($0))" } ?? entry.displayName
+        case .library(let id)?:
+            return images.library.first { $0.id == id }?.displayName ?? "Not in the library any more"
+        case nil:
+            return "None chosen"
+        }
+    }
+
+    private func summaryRow(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).font(.system(size: 12)).foregroundStyle(NordicTheme.secondaryText)
+            Text(value).font(.system(size: 12)).foregroundStyle(NordicTheme.primaryText)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
