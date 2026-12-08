@@ -8,6 +8,8 @@ public final class NodeGraphState: ObservableObject {
     /// Nodes the user dragged keep their place when the graph changes.
     @Published var pinned: Set<String> = []
     @Published var hiddenKinds: Set<ResourceGraph.Kind> = []
+    /// Hides stopped containers and machines (and what only they use).
+    @Published var hideInactive: Bool = false
     @Published var selectedID: String?
     @Published var zoom: CGFloat = 1
     @Published var pan: CGSize = .zero
@@ -18,6 +20,7 @@ public final class NodeGraphState: ObservableObject {
     private var cachedSignature: Int?
     private var cachedFull = ResourceGraph()
     private var cachedFilterKey: Set<ResourceGraph.Kind>?
+    private var cachedHideInactive = false
     private var cachedShown = ResourceGraph()
     private(set) var adjacency: [String: Set<String>] = [:]
 
@@ -43,9 +46,11 @@ public final class NodeGraphState: ObservableObject {
                                              volumes: appState.volumes, machines: appState.machines, registries: appState.registries)
             cachedFilterKey = nil
         }
-        if cachedFilterKey != hiddenKinds {
+        if cachedFilterKey != hiddenKinds || cachedHideInactive != hideInactive {
             cachedFilterKey = hiddenKinds
-            cachedShown = cachedFull.filtered(to: Set(ResourceGraph.Kind.allCases).subtracting(hiddenKinds))
+            cachedHideInactive = hideInactive
+            let byKind = cachedFull.filtered(to: Set(ResourceGraph.Kind.allCases).subtracting(hiddenKinds))
+            cachedShown = hideInactive ? byKind.withoutInactive() : byKind
             var adj: [String: Set<String>] = [:]
             for e in cachedShown.edges {
                 adj[e.from, default: []].insert(e.to)
@@ -198,6 +203,13 @@ public struct NodeGraphView: View {
                 .controlSize(.small)
                 .help("Run the layout again; nodes you moved are placed too")
                 .accessibilityIdentifier("lada.nodeGraph.rearrange")
+                Toggle(isOn: $state.hideInactive) {
+                    Label("Hide Stopped", systemImage: state.hideInactive ? "eye.slash" : "eye")
+                }
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .help(state.hideInactive ? "Show stopped containers and machines again" : "Hide stopped containers and machines")
+                .accessibilityIdentifier("lada.nodeGraph.hideStopped")
             }
         }
         .padding(.horizontal, NordicTheme.Spacing.l)
@@ -451,6 +463,8 @@ public struct NodeGraphView: View {
     /// Lays out when the set of nodes changed (new or removed resources); dragged nodes stay put.
     private func relayoutIfNeeded(_ graph: ResourceGraph, force: Bool) {
         let ids = Set(graph.nodes.map(\.id))
+        // Nodes that only went away (a filter) leave the rest where it is; they return to their place.
+        if !force, ids.isSubset(of: state.laidOutIDs), ids.allSatisfy({ state.positions[$0] != nil }) { return }
         guard force || ids != state.laidOutIDs,
               viewport.width >= Self.minimumViewport, viewport.height >= Self.minimumViewport else { return }
         arrange(graph, keepPinned: !force)
@@ -529,13 +543,23 @@ private struct NodeChipView: View, Equatable {
             && a.isHovered == b.isHovered && a.isDimmed == b.isDimmed
     }
 
+    /// "Kind · subtitle"; the state is already the subtitle for containers and machines, so
+    /// "Stopped" is added only when it isn't there yet.
+    private var kindLine: String {
+        var line = node.subtitle.isEmpty ? node.kind.rawValue : "\(node.kind.rawValue) · \(node.subtitle)"
+        if !node.isActive, node.kind == .container || node.kind == .machine, !line.localizedCaseInsensitiveContains("stopped") {
+            line += " · Stopped"
+        }
+        return line
+    }
+
     var body: some View {
-        let color = NodeGraphView.color(for: node.kind)
+        let color = node.isActive ? NodeGraphView.color(for: node.kind) : NordicTheme.secondaryText
         let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
         HStack(spacing: 8) {
             ZStack {
                 Circle().fill(color.opacity(0.18))
-                LadaIcon(NodeGraphView.icon(for: node.kind), size: 14).foregroundStyle(color)
+                LadaIcon(NodeGraphView.icon(for: node.kind), size: 14).foregroundStyle(color).saturation(node.isActive ? 1 : 0)
             }
             .frame(width: 26, height: 26)
             VStack(alignment: .leading, spacing: 1) {
@@ -543,7 +567,7 @@ private struct NodeChipView: View, Equatable {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(NordicTheme.primaryText)
                     .lineLimit(1)
-                Text(node.subtitle.isEmpty ? node.kind.rawValue : "\(node.kind.rawValue) · \(node.subtitle)")
+                Text(kindLine)
                     .font(.system(size: 10))
                     .foregroundStyle(NordicTheme.secondaryText)
                     .lineLimit(1)

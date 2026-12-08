@@ -82,6 +82,24 @@ public struct ResourceGraph: Equatable, Sendable {
         let ids = Set(kept.map(\.id))
         return ResourceGraph(nodes: kept, edges: edges.filter { ids.contains($0.from) && ids.contains($0.to) })
     }
+
+    /// Without stopped containers and machines (`isActive == false`). Ports, IP addresses and
+    /// Mac folders that no remaining container or machine uses go with them; images, networks,
+    /// volumes, subnets, registries and stacks stay, since other things share them.
+    public func withoutInactive() -> ResourceGraph {
+        let removed = Set(nodes.filter { !$0.isActive && ($0.kind == .container || $0.kind == .machine) }.map(\.id))
+        guard !removed.isEmpty else { return self }
+        let owners = Set(nodes.filter { ($0.kind == .container || $0.kind == .machine) && !removed.contains($0.id) }.map(\.id))
+        let dependents: Set<Kind> = [.port, .ipAddress, .hostFolder]
+        let adj = adjacencyMap()
+        let kept = nodes.filter { node in
+            if removed.contains(node.id) { return false }
+            if dependents.contains(node.kind) { return !(adj[node.id] ?? []).isDisjoint(with: owners) }
+            return true
+        }
+        let ids = Set(kept.map(\.id))
+        return ResourceGraph(nodes: kept, edges: edges.filter { ids.contains($0.from) && ids.contains($0.to) })
+    }
 }
 
 // MARK: - Building

@@ -8,12 +8,13 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.18.1** · [Changelog](CHANGELOG.md)
+**Version: 1.19.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.18.1
+## What's new in 1.19.0
 
+- **Node Graph (1.19.0):** stopped containers and machines are greyed out, and **Hide Stopped** in the header hides them with the ports, IP addresses and Mac folders only they used.
 - **1.18.1:** a failed update install or reopen is shown in plain words and Låda asks about running virtual machines at Quit again; Install and Restart runs only once.
 - **Check for updates:** Låda looks for a newer release on GitHub each time it starts and from **Låda → Check for Updates…**. A newer version is downloaded in the background, checked (signed with Låda's Developer ID, notarized by Apple) and offered with **Install and Restart**; nothing changes until you choose it. See [Updates](#updates).
 - Running virtual machines are saved or stopped first, with the same choice as when you quit.
@@ -111,6 +112,7 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 - **Every Resource on One Canvas**: stacks, containers, machines, images, networks, IP addresses, subnets, volumes, Mac folders, ports and registries, each with its own icon and colour.
 - **Relationships**: *runs* (image), *attached to* (network), *has address* and *in subnet*, *mounts* (volume or Mac folder), *publishes* (port), *member of* (stack), *pulled from* (registry), and *same repository* for containers built from different tags of one image.
 - **Layouts**: Force-Directed (Fruchterman–Reingold), Hierarchy (Sugiyama-style layers with crossing reduction), Radial (rings by distance from the selected node), Circular and By Type; overlapping nodes are always pushed apart.
+- **Stopped resources**: a stopped container or machine is greyed out, and **Hide Stopped** in the header removes it, along with the ports, IP addresses and Mac folders only it used; the other nodes keep their places.
 - **Interactive**: drag nodes (they keep their place), pan and zoom, hide resource types, hover for a node's configuration, and double-click to open it.
 
 ### 10. Universal Search, Info Tips and Settings

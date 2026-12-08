@@ -6,6 +6,19 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-08
+
+### Added
+
+- Node Graph: **Hide Stopped** in the header hides stopped containers and machines, together with the
+  ports, IP addresses and Mac folders only they used; images, networks, volumes, subnets, registries
+  and stacks stay, and the nodes that remain keep their places
+
+### Changed
+
+- Node Graph: a stopped container or machine is greyed out (grey icon and circle, grey outline,
+  "Stopped" in its caption) instead of keeping its type colour
+
 ## [1.18.1] - 2026-12-08
 
 ### Fixed

@@ -28,6 +28,81 @@ final class ResourceGraphTests: XCTestCase {
         g.edges.contains { $0.from == from && $0.to == to && $0.relation == r }
     }
 
+    // MARK: - Hiding stopped resources
+
+    private func ids(_ g: ResourceGraph) -> Set<String> { Set(g.nodes.map(\.id)) }
+
+    private func mixedGraph() -> ResourceGraph {
+        let running = ContainerModel(
+            id: "up", imageReference: "docker.io/library/nginx:1.27", state: .running,
+            configuration: ContainerConfigurationModel(
+                mounts: [MountAttachment(kind: .bind, source: "/Users/me/shared", destination: "/shared", readOnly: false),
+                         MountAttachment(kind: .volume, source: "data", destination: "/data", readOnly: false, volumeName: "data")],
+                publishedPorts: [PortMapping(hostAddress: "127.0.0.1", hostPort: 8080, containerPort: 80, proto: "tcp")]),
+            networks: [ContainerNetworkAttachment(network: "default", hostname: "up", ipv4Address: "192.168.64.5/24", ipv4Gateway: "192.168.64.1")])
+        let stopped = ContainerModel(
+            id: "down", imageReference: "docker.io/library/redis:7", state: .stopped,
+            configuration: ContainerConfigurationModel(
+                labels: ["com.lada.compose.project": "shop"],
+                mounts: [MountAttachment(kind: .bind, source: "/Users/me/only-down", destination: "/x", readOnly: false),
+                         MountAttachment(kind: .bind, source: "/Users/me/shared", destination: "/shared", readOnly: false),
+                         MountAttachment(kind: .volume, source: "cache", destination: "/c", readOnly: false, volumeName: "cache")],
+                publishedPorts: [PortMapping(hostAddress: "127.0.0.1", hostPort: 6379, containerPort: 6379, proto: "tcp")]),
+            networks: [ContainerNetworkAttachment(network: "default", hostname: "down", ipv4Address: "192.168.64.6/24", ipv4Gateway: "192.168.64.1")])
+        return ResourceGraph.build(
+            containers: [running, stopped],
+            images: [ImageModel(fullReference: "docker.io/library/redis:7", repository: "redis", tag: "7", registryOrigin: "docker.io", digest: "sha256:abc")],
+            networks: [NetworkModel(id: "default", ipv4Subnet: "192.168.64.0/24", ipv4Gateway: "192.168.64.1")],
+            volumes: [VolumeModel(id: "cache", sourcePath: "/x/volumes/cache")],
+            machines: [MachineModel(id: "vm-off", status: .stopped, ipAddress: "192.168.64.9", imageReference: "docker.io/library/alpine:3.22"),
+                       MachineModel(id: "vm-on", status: .running, ipAddress: "192.168.64.10", imageReference: "docker.io/library/alpine:3.22")],
+            registries: [RegistryModel(hostname: "docker.io", username: "me", isAuthenticated: true)])
+    }
+
+    func testWithoutInactiveDropsStoppedContainersAndMachines() {
+        let g = mixedGraph().withoutInactive()
+        let all = ids(g)
+        XCTAssertFalse(all.contains("Container:down"))
+        XCTAssertFalse(all.contains("Machine:vm-off"))
+        XCTAssertTrue(all.contains("Container:up"))
+        XCTAssertTrue(all.contains("Machine:vm-on"))
+        XCTAssertFalse(g.edges.contains { $0.from == "Container:down" || $0.to == "Container:down" || $0.from == "Machine:vm-off" || $0.to == "Machine:vm-off" })
+        XCTAssertTrue(g.edges.allSatisfy { all.contains($0.from) && all.contains($0.to) })
+    }
+
+    func testWithoutInactiveDropsOrphanedDependents() {
+        let g = mixedGraph().withoutInactive()
+        let all = ids(g)
+        XCTAssertFalse(all.contains("Port:127.0.0.1:6379/tcp"))
+        XCTAssertFalse(all.contains("IP Address:192.168.64.6"))
+        XCTAssertFalse(all.contains("IP Address:192.168.64.9"))
+        XCTAssertFalse(all.contains("Mac Folder:/Users/me/only-down"))
+        // Still linked to a running container or machine.
+        XCTAssertTrue(all.contains("Port:127.0.0.1:8080/tcp"))
+        XCTAssertTrue(all.contains("IP Address:192.168.64.5"))
+        XCTAssertTrue(all.contains("IP Address:192.168.64.10"))
+        XCTAssertTrue(all.contains("Mac Folder:/Users/me/shared"))
+    }
+
+    func testWithoutInactiveKeepsSharedResources() {
+        let g = mixedGraph().withoutInactive()
+        let all = ids(g)
+        XCTAssertTrue(all.contains("Stack:shop"))
+        XCTAssertTrue(all.contains("Volume:cache"))
+        XCTAssertTrue(all.contains("Network:default"))
+        XCTAssertTrue(all.contains("Subnet:192.168.64.0/24"))
+        XCTAssertTrue(all.contains("Registry:docker.io"))
+        XCTAssertTrue(all.contains("Image:docker.io/library/redis:7"))
+    }
+
+    func testWithoutInactiveIsIdentityWhenAllActive() {
+        let allActive = ResourceGraph(nodes: mixedGraph().nodes.filter { $0.isActive }, edges: [])
+        XCTAssertEqual(allActive.withoutInactive(), allActive)
+        let running = ContainerModel(id: "a", imageReference: "docker.io/library/nginx:1", state: .running)
+        let g = ResourceGraph.build(containers: [running], images: [], networks: [], volumes: [], machines: [], registries: [])
+        XCTAssertEqual(g.withoutInactive().nodes.filter { $0.kind == .container }.count, 1)
+    }
+
     func testRelationships() {
         let g = sampleGraph()
         XCTAssertTrue(has(g, "Container:web", "Image:docker.io/library/nginx:1.27-alpine", .runs))
