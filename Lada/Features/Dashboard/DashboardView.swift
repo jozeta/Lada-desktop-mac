@@ -304,30 +304,7 @@ public struct DashboardView: View {
         icon: LadaIconKind,
         tone: OperationalBadgeTone
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title.uppercased())
-                    .font(NordicTheme.sectionHeaderFont)
-                    .foregroundStyle(NordicTheme.secondaryText)
-                Spacer()
-                LadaIcon(icon, size: 16)
-                    .foregroundStyle(tone.color)
-            }
-
-            Text(primaryValue)
-                .font(.system(size: 22, weight: .semibold, design: .rounded))
-                .foregroundStyle(NordicTheme.primaryText)
-                .lineLimit(1)
-
-            Text(secondaryValue)
-                .font(NordicTheme.monoFontSmall)
-                .foregroundStyle(NordicTheme.secondaryText)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .nordicSurface()
+        NordicMetricTile(title: title, primaryValue: primaryValue, secondaryValue: secondaryValue, icon: icon, tone: tone)
     }
 
     @ViewBuilder
@@ -537,28 +514,7 @@ public struct DashboardView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 ForEach(appState.activityEvents.prefix(6)) { event in
-                    HStack(alignment: .top, spacing: 8) {
-                        Circle()
-                            .fill(event.outcome == .failure ? NordicTheme.statusRed : (event.outcome == .warning ? NordicTheme.statusAmber : NordicTheme.statusGreen))
-                            .frame(width: 7, height: 7)
-                            .padding(.top, 5)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(event.title)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(NordicTheme.primaryText)
-                                Spacer()
-                                Text(event.timestamp.formatted(date: .omitted, time: .standard))
-                                    .font(NordicTheme.monoFontSmall)
-                                    .foregroundStyle(NordicTheme.secondaryText)
-                            }
-                            Text(event.detail)
-                                .font(.system(size: 11))
-                                .foregroundStyle(NordicTheme.secondaryText)
-                                .lineLimit(2)
-                        }
-                    }
-                    .padding(.vertical, 4)
+                    OverviewActivityRow(event: event)
                     Divider().overlay(NordicTheme.borderSubtle)
                 }
             }

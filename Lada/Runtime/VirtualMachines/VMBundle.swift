@@ -317,6 +317,12 @@ public enum VMBundleScanner {
 
 // MARK: - Errors
 
+/// What macOS allows virtual machines on one Mac.
+public enum VMLimits {
+    /// macOS runs at most two macOS guests at once (shared with other apps such as UTM).
+    public static let runningMacOS = 2
+}
+
 public enum VMErrors {
     public static let missingEntitlement = LadaError(
         id: UUID(uuidString: "6C0E1D6A-0000-4000-8000-000000000001")!,

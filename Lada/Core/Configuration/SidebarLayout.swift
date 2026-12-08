@@ -14,10 +14,11 @@ public enum SidebarLayout {
     public static let library = SidebarGroup(title: "Library", sections: [.imageLibrary, .stacks, .vmLibrary], collapsible: true)
 
     public static let groups: [SidebarGroup] = [
-        SidebarGroup(title: "Workloads", sections: [.overview, .containers, .images, .dockerfileEditor], collapsible: false),
+        SidebarGroup(title: "Containers", sections: [.overview, .containers, .images, .dockerfileEditor], collapsible: false),
+        SidebarGroup(title: "Virtual Machines", sections: [.vmOverview, .virtualMachines], collapsible: false),
         library,
         SidebarGroup(title: "Infrastructure",
-                     sections: [.networks, .volumes, .machines, .virtualMachines, .nodeGraph, .registries], collapsible: false),
+                     sections: [.networks, .volumes, .machines, .nodeGraph, .registries], collapsible: false),
         SidebarGroup(title: "System", sections: [.activity, .settings], collapsible: false)
     ]
 

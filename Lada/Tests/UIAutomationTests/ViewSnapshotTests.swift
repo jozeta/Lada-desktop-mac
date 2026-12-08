@@ -71,6 +71,8 @@ final class ViewSnapshotTests: XCTestCase {
                 runtimeVersion: runtime)
         }
         state.refreshHostCapabilities()
+        // The mock's VM bundles aren't on disk: a fixed sample stands in for their measured size.
+        state.vmBundleDiskProbe = { bundles in bundles.isEmpty ? nil : 23_600_000_000 }
         if state.hostCapabilities?.processorCount != host.processorCount || state.hostCapabilities?.physicalMemoryBytes != host.physicalMemoryBytes {
             XCTFail("snapshots must use the mock's Mac, not probe the real one")
         }
@@ -214,6 +216,60 @@ final class ViewSnapshotTests: XCTestCase {
         try networkMapSnapshot(state, name: "main-networks-map-crossing")
     }
 
+    /// VM Overview with a VM downloading its image (42 %) and some VM activity, then with no VMs.
+    func testVMOverviewSnapshots() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        await seedVMImageLibrary(state)
+        await addDownloadingVM(state)
+        state.selectedSection = .vmOverview
+        try snapshot(MainWindowView(appState: state), name: "main-vm-overview-attention", size: CGSize(width: 1400, height: 900))
+        finishDownloadingVM(state)
+        for vm in state.virtualMachines.machines {
+            if vm.state.isActive { try? await state.virtualMachines.forceStop(id: vm.id) }
+            try? await state.virtualMachines.delete(id: vm.id)
+        }
+        await state.refreshVMDiskUsage()
+        state.activityEvents.removeAll()
+        try snapshot(MainWindowView(appState: state), name: "main-vm-overview-empty", size: CGSize(width: 1400, height: 900))
+    }
+
+    /// A third VM created from the mock's Fedora image, its download at 42 % (the download keeps
+    /// running until `finishDownloadingVM`), and a pause and resume of the Linux VM so Activity has
+    /// VM entries (snapshot data only).
+    private func addDownloadingVM(_ state: AppState) async {
+        let vms = state.virtualMachines
+        guard let images = state.vmImages as? MockVMImageService else { return XCTFail("snapshots use the mock image service") }
+        images.downloadDuration = .seconds(600)
+        let config = VMConfig(id: UUID(uuidString: "7A1F0C55-2B1E-4B7A-9C11-000000000003")!, name: "fedora-ws", kind: .linux,
+                              cpus: 2, memoryMB: 4096, diskGB: 48, shares: [], rosetta: true, clipboard: true,
+                              installerPath: nil, displayWidth: 1920, displayHeight: 1200)
+        Task { try? await state.vmCreation.create(config, image: .catalog(Self.downloadingImage)) }
+        for _ in 0..<100 where vms.machine(config.id)?.state != .downloading {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        images.reportProgress(catalogID: Self.downloadingImage, 0.42)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(vms.machine(config.id)?.progress, 0.42)
+        if let linux = vms.machines.first(where: { $0.kind == .linux && $0.state == .running }) {
+            await VMActions.run(state, "Pause VM \(linux.name)") {
+                try await vms.pause(id: linux.id)
+                return "Paused “\(linux.name)”."
+            }
+            await VMActions.run(state, "Resume VM \(linux.name)") {
+                try await vms.resume(id: linux.id)
+                return "Resumed “\(linux.name)”."
+            }
+        }
+        await state.refreshVMDiskUsage()
+    }
+
+    private static let downloadingImage = "fedora-workstation-43"
+
+    private func finishDownloadingVM(_ state: AppState) {
+        state.vmImages.cancelDownload(catalogID: Self.downloadingImage)
+    }
+
     /// The New Virtual Machine wizard, one PNG per step (a Linux VM from the mock's Ubuntu image),
     /// plus the System step for macOS with Apple's restore images.
     private func createVMSheetSnapshots(_ state: AppState) throws {
@@ -293,6 +349,10 @@ final class ViewSnapshotTests: XCTestCase {
                      name: "readme-vm-wizard", size: CGSize(width: 780, height: 640))
         state.selectedSection = .vmLibrary
         try snapshot(MainWindowView(appState: state), name: "readme-vm-library", size: size)
+        await addDownloadingVM(state)
+        state.selectedSection = .vmOverview
+        try snapshot(MainWindowView(appState: state), name: "readme-vm-overview", size: size)
+        finishDownloadingVM(state)
         XCTAssertEqual(state.hostCapabilities?.processorCount, state.hostEnvironment.processorCount, "snapshots must not probe the real Mac")
         XCTAssertEqual(state.hostCapabilities?.physicalMemoryBytes, state.hostEnvironment.physicalMemoryBytes, "snapshots must not probe the real Mac")
     }

@@ -72,6 +72,8 @@ public struct LadaApp: App {
                     .keyboardShortcut("6", modifiers: [.command])
                 Button("Container Machines") { appState.selectedSection = .machines }
                     .keyboardShortcut("7", modifiers: [.command])
+                Button("VM Overview") { appState.selectedSection = .vmOverview }
+                    .keyboardShortcut("4", modifiers: [.command])
                 Button("Virtual Machines") { appState.selectedSection = .virtualMachines }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
                 Button("Registries") { appState.selectedSection = .registries }

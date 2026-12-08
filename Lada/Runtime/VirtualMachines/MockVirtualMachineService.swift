@@ -89,7 +89,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
         if vm.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.kind == .macOS {
             guard !vm.needsInstall else { throw VMErrors.failure("macOS isn't installed in this virtual machine yet.") }
-            if machines.filter({ $0.kind == .macOS && $0.state.isActive }).count >= 2 { throw VMErrors.limitExceeded }
+            if machines.filter({ $0.kind == .macOS && $0.state.isActive }).count >= VMLimits.runningMacOS { throw VMErrors.limitExceeded }
         }
         let restored = vm.hasSavedState
         update(id) {

@@ -11,9 +11,12 @@ final class SidebarLayoutTests: XCTestCase {
     }
 
     func testGroupsAndOrder() {
-        XCTAssertEqual(SidebarLayout.groups.map(\.title), ["Workloads", "Library", "Infrastructure", "System"])
+        XCTAssertEqual(SidebarLayout.groups.map(\.title), ["Containers", "Virtual Machines", "Library", "Infrastructure", "System"])
         XCTAssertEqual(SidebarLayout.groups[0].sections, [.overview, .containers, .images, .dockerfileEditor])
-        XCTAssertEqual(SidebarLayout.groups[1].sections, [.imageLibrary, .stacks, .vmLibrary])
+        XCTAssertEqual(SidebarLayout.groups[1].sections, [.vmOverview, .virtualMachines])
+        XCTAssertEqual(SidebarLayout.groups[2].sections, [.imageLibrary, .stacks, .vmLibrary])
+        XCTAssertEqual(SidebarLayout.groups[3].sections, [.networks, .volumes, .machines, .nodeGraph, .registries])
+        XCTAssertEqual(SidebarLayout.groups[4].sections, [.activity, .settings])
         XCTAssertEqual(SidebarLayout.groups.filter(\.collapsible).map(\.title), ["Library"])
     }
 
@@ -56,5 +59,18 @@ final class SidebarLayoutTests: XCTestCase {
         XCTAssertEqual(preferences.defaultLandingSection, .vmLibrary)
         XCTAssertEqual(AccessibilityID.sidebarRow(.vmLibrary), "lada.sidebar.vmLibrary")
         XCTAssertEqual(AccessibilityID.sidebarLibraryGroup, "lada.sidebar.group.library")
+    }
+
+    func testVMOverviewIsAPageEverywhere() {
+        XCTAssertEqual(NavigationSection.vmOverview.rawValue, "VM Overview")
+        XCTAssertEqual(NavigationSection(storedValue: "VM Overview"), .vmOverview)
+        let titles = CommandPalette.items(query: "VM Over", inputs: UniversalSearch.Inputs(), context: PaletteContext()).map(\.title)
+        XCTAssertTrue(titles.contains("VM Overview"), "\(titles)")
+        let preferences = AppPreferences()
+        let saved = preferences.defaultLandingSectionRaw
+        defer { preferences.defaultLandingSectionRaw = saved }
+        preferences.defaultLandingSection = .vmOverview
+        XCTAssertEqual(preferences.defaultLandingSection, .vmOverview)
+        XCTAssertEqual(AccessibilityID.sidebarRow(.vmOverview), "lada.sidebar.vmOverview")
     }
 }

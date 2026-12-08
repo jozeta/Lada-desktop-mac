@@ -6,6 +6,25 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.23.0] - 2026-12-08
+
+### Added
+
+- VM Overview: a new page for the virtual machines (⌘4), laid out like the container Overview.
+  Tiles show how many VMs run (and how many are saved), running macOS VMs of the two macOS
+  allows, the CPUs and memory running VMs hold against this Mac's cores and memory, and the disk
+  space VMs take (measured size of the VM bundles plus the image library). Needs Attention lists
+  VMs downloading or waiting for their image (with the download's progress and Show), damaged VM
+  bundles, and library images whose file is gone (with Locate…). The list of all VMs shows each
+  one's state, OS, CPUs, memory and, while it runs, its address, with Start, Resume, Save, Stop
+  and Open; New VM opens the wizard. Recent VM Activity shows the latest virtual machine
+  operations. With no VMs the page offers New Virtual Machine…
+
+### Changed
+
+- Sidebar: the Workloads group is now called Containers, and a new Virtual Machines group holds
+  VM Overview and Virtual Machines (which moved out of Infrastructure)
+
 ## [1.22.1] - 2026-12-08
 
 ### Fixed

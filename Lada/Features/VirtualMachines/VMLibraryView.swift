@@ -287,19 +287,8 @@ struct VMLibraryView: View {
 
     /// Choose the missing file again: the new place replaces the old entry.
     private func locate(_ id: UUID) {
-        guard let old = images.library.first(where: { $0.id == id }), let url = pickImage(kind: old.kind) else { return }
-        Task {
-            do {
-                let entry = try await images.addCustom(url: url)
-                guard entry.kind == old.kind else {
-                    problem = "That file installs \(entry.kind.displayName), not \(old.kind.displayName)."
-                    return
-                }
-                if entry.id != old.id { try images.delete(libraryID: old.id) }
-            } catch {
-                problem = VMImageErrors.message(for: error)
-            }
-        }
+        guard let url = VMImageLocator.pickReplacement(for: id, in: images) else { return }
+        Task { problem = await VMImageLocator.replace(id, with: url, in: images) }
     }
 
     private func addCustom() {
@@ -314,15 +303,7 @@ struct VMLibraryView: View {
         }
     }
 
-    private func pickImage(kind: VMKind?) -> URL? {
-        let linux = [UTType(filenameExtension: "iso") ?? .diskImage, UTType(filenameExtension: "img") ?? .diskImage]
-        let mac = [UTType(filenameExtension: "ipsw") ?? .data]
-        switch kind {
-        case .linux?: return VMDetailView.pickFile(types: linux, title: "Locate the Linux Installer ISO")
-        case .macOS?: return VMDetailView.pickFile(types: mac, title: "Locate the macOS Restore Image")
-        case nil: return VMDetailView.pickFile(types: linux + mac, title: "Add a Custom Installer Image")
-        }
-    }
+    private func pickImage(kind: VMKind?) -> URL? { VMImageLocator.pickImage(kind: kind) }
 
     private func showFolderInFinder() {
         let folder = images.libraryFolder
@@ -406,5 +387,40 @@ struct VMLibraryPage: View {
 
     var body: some View {
         VMLibraryView(appState: appState, title: "VM Library", layout: .cards)
+    }
+}
+
+/// Finds a library image's file again after it was moved or deleted (VM Library and VM Overview).
+@MainActor
+enum VMImageLocator {
+    /// Asks for the file of the entry `id`; nil when cancelled or the entry is gone.
+    static func pickReplacement(for id: UUID, in images: any VMImageService) -> URL? {
+        guard let old = images.library.first(where: { $0.id == id }) else { return nil }
+        return pickImage(kind: old.kind)
+    }
+
+    /// The new place replaces the old entry. Returns a plain-words problem, or nil when it worked.
+    static func replace(_ id: UUID, with url: URL, in images: any VMImageService) async -> String? {
+        guard let old = images.library.first(where: { $0.id == id }) else { return nil }
+        do {
+            let entry = try await images.addCustom(url: url)
+            guard entry.kind == old.kind else {
+                return "That file installs \(entry.kind.displayName), not \(old.kind.displayName)."
+            }
+            if entry.id != old.id { try images.delete(libraryID: old.id) }
+            return nil
+        } catch {
+            return VMImageErrors.message(for: error)
+        }
+    }
+
+    static func pickImage(kind: VMKind?) -> URL? {
+        let linux = [UTType(filenameExtension: "iso") ?? .diskImage, UTType(filenameExtension: "img") ?? .diskImage]
+        let mac = [UTType(filenameExtension: "ipsw") ?? .data]
+        switch kind {
+        case .linux?: return VMDetailView.pickFile(types: linux, title: "Locate the Linux Installer ISO")
+        case .macOS?: return VMDetailView.pickFile(types: mac, title: "Locate the macOS Restore Image")
+        case nil: return VMDetailView.pickFile(types: linux + mac, title: "Add a Custom Installer Image")
+        }
     }
 }

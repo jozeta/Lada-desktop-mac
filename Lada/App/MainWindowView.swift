@@ -310,6 +310,7 @@ public struct MainWindowView: View {
         case .networks: return .networks
         case .volumes: return .volumes
         case .machines: return .machines
+        case .vmOverview: return .overview
         case .virtualMachines: return .virtualMachines
         case .nodeGraph: return .nodeGraph
         case .registries: return .registries
@@ -410,6 +411,8 @@ public struct MainWindowView: View {
             VolumesView(appState: appState)
         case .machines:
             MachinesView(appState: appState)
+        case .vmOverview:
+            VMOverviewView(appState: appState)
         case .virtualMachines:
             VirtualMachinesView(appState: appState)
         case .nodeGraph:

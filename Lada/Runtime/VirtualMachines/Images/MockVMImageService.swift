@@ -123,6 +123,12 @@ final class MockVMImageService: VMImageService {
             addedAt: Date(), isCustom: false)
     }
 
+    /// Test hook: a running fake download reports this progress (0...1).
+    func reportProgress(catalogID: String, _ progress: Double) {
+        guard case .running(_, _, let total)? = downloads[catalogID] else { return }
+        downloads[catalogID] = .running(progress: progress, bytes: Int64(Double(total ?? 0) * progress), total: total)
+    }
+
     func cancelDownload(catalogID: String) {
         guard let task = inFlight[catalogID] else { return }
         task.cancel()

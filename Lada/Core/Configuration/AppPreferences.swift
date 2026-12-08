@@ -102,6 +102,7 @@ public enum NavigationSection: String, Codable, CaseIterable, Identifiable, Send
     case networks = "Networks"
     case volumes = "Volumes"
     case machines = "Container Machines"
+    case vmOverview = "VM Overview"
     case virtualMachines = "Virtual Machines"
     case nodeGraph = "Node Graph"
     case registries = "Registries"

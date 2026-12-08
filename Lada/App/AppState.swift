@@ -199,6 +199,14 @@ public final class AppState: ObservableObject {
     @Published public var selectedVirtualMachineID: UUID?
     /// Running VMs' addresses on macOS's NAT, from its DHCP leases (Network Map).
     @Published public internal(set) var vmNetworkAddresses: [UUID: String] = [:]
+    /// Allocated bytes of the VM bundles on disk, measured on each full refresh (nil until a
+    /// bundle exists to measure).
+    @Published public internal(set) var vmBundleDiskBytes: Int64?
+    /// How `refreshVMDiskUsage()` measures the bundles (snapshots swap in a fixed sample, as the
+    /// mock's bundles don't exist on disk).
+    var vmBundleDiskProbe: @Sendable ([URL]) async -> Int64? = { bundles in
+        await Task.detached(priority: .utility) { VMDiskUsage.allocatedBytes(ofBundles: bundles) }.value
+    }
     /// The Network Map's drags, zoom and pan.
     public let networkMap: NetworkMapState
 
@@ -656,6 +664,12 @@ public final class AppState: ObservableObject {
         assignIfChanged(\.vmNetworkAddresses, await virtualMachines.networkAddresses())
     }
 
+    /// Re-measures what the VM bundles take on disk (off the main actor; file metadata only).
+    public func refreshVMDiskUsage() async {
+        let bundles = virtualMachines.machines.map(\.bundleURL)
+        assignIfChanged(\.vmBundleDiskBytes, await vmBundleDiskProbe(bundles))
+    }
+
     public func refreshAll(isUserInitiated: Bool = true) async {
         guard !isRefreshing else { return }
         isRefreshing = true
@@ -697,6 +711,7 @@ public final class AppState: ObservableObject {
         ))
 
         await refreshVMNetworkAddresses()
+        await refreshVMDiskUsage()
 
         guard self.installation.isInstalled else {
             if isUserInitiated {
@@ -1301,6 +1316,12 @@ public final class AppState: ObservableObject {
         selectedSection = .virtualMachines
     }
 
+    /// Opens the New VM wizard on Virtual Machines with nothing chosen yet (VM Overview).
+    func presentNewVMWizard() {
+        pendingNewVM = PendingNewVM(kind: .linux, image: nil)
+        selectedSection = .virtualMachines
+    }
+
     public func presentCreateContainer(with request: ContainerCreateRequest? = nil) {
         self.createContainerInitialRequest = request
         self.showCreateContainerSheet = true
@@ -1820,5 +1841,6 @@ public final class AppState: ObservableObject {
 /// A New VM wizard waiting to open with this kind and image (see `AppState.presentNewVM`).
 struct PendingNewVM: Equatable {
     let kind: VMKind
-    let image: VMImageChoice
+    /// Nil opens the wizard with no image chosen.
+    let image: VMImageChoice?
 }
