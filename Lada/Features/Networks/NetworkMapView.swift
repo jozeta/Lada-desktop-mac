@@ -36,7 +36,13 @@ public final class NetworkMapState: ObservableObject {
         return CGSize(width: pair[0], height: pair[1])
     }
 
-    func savePositions() {
+    /// Saves the drags, forgetting zones and workloads that are no longer on the map (`keeping`
+    /// is every ID the map knows, stopped ones included).
+    func savePositions(keeping ids: Set<String>? = nil) {
+        if let ids {
+            zoneOffsets = zoneOffsets.filter { ids.contains($0.key) }
+            chipOffsets = chipOffsets.filter { ids.contains($0.key) }
+        }
         guard let defaults else { return }
         let saved = SavedPositions(zones: zoneOffsets.mapValues { [Double($0.width), Double($0.height)] },
                                    chips: chipOffsets.mapValues { [Double($0.width), Double($0.height)] })
@@ -61,6 +67,20 @@ public final class NetworkMapState: ObservableObject {
     }
 }
 
+/// How a press on a chip or zone is read: barely moved is a click, otherwise a drag that moves it
+/// by the translation (screen points, in the map's coordinate space) divided by the zoom, once.
+enum NetworkMapGesture {
+    static let clickSlop: CGFloat = 3
+
+    static func isClick(_ translation: CGSize) -> Bool {
+        hypot(translation.width, translation.height) < clickSlop
+    }
+
+    static func offset(from origin: CGSize, translation: CGSize, zoom: CGFloat) -> CGSize {
+        CGSize(width: origin.width + translation.width / zoom, height: origin.height + translation.height / zoom)
+    }
+}
+
 /// Networks as coloured zones with a wire through each; containers, container machines and VMs
 /// hang off the wires with the address they have on that network. Hover a workload to see what
 /// it touches, hover a wire for the network's details, click a workload to open it, drag zones
@@ -70,9 +90,19 @@ struct NetworkMapView: View {
     @ObservedObject private var state: NetworkMapState
     @State private var hoveredWorkload: String?
     @State private var hoveredZone: String?
-    @State private var dragOrigin: CGSize?
-    @State private var panOrigin: CGSize?
-    @State private var zoomOrigin: CGFloat?
+    /// Where the zone or chip being dragged started; reset by SwiftUI when a drag ends or is cancelled.
+    @GestureState private var dragStart: DragStart?
+    @GestureState private var panStart: CGSize?
+    @GestureState private var zoomStart: CGFloat?
+
+    private struct DragStart: Equatable {
+        let id: String
+        let origin: CGSize
+    }
+
+    /// Chip and zone drags are measured here (the unscaled canvas), so the translation is in
+    /// screen points whatever the zoom, and is divided by the zoom once.
+    static let space = "lada.networkMap"
 
     init(appState: AppState) {
         self.appState = appState
@@ -86,6 +116,9 @@ struct NetworkMapView: View {
 
     var body: some View {
         let full = fullModel
+        // Every zone and workload the map knows (stopped ones too); saved drags of others are dropped.
+        let knownIDs: Set<String>? = appState.systemStatus.state == .running
+            ? Set(full.zones.map(\.id) + full.workloads.map(\.id)) : nil
         let model = state.hideInactive ? full.withoutInactive() : full
         GeometryReader { geo in
             let layout = NetworkMapLayout.layout(model, width: max(geo.size.width, 640))
@@ -97,11 +130,11 @@ struct NetworkMapView: View {
                 drawing(model: model, layout: layout)
                     .allowsHitTesting(false)
                 ForEach(layout.zones, id: \.id) { zone in
-                    zoneHandles(zone, model: model)
+                    zoneHandles(zone, model: model, knownIDs: knownIDs)
                 }
                 ForEach(layout.chips, id: \.workloadID) { chip in
                     if let workload = model.workloads.first(where: { $0.id == chip.workloadID }) {
-                        chipView(workload, chip: chip, model: model)
+                        chipView(workload, chip: chip, model: model, knownIDs: knownIDs)
                     }
                 }
                 if let id = hoveredZone, let zone = model.zones.first(where: { $0.id == id }) {
@@ -122,12 +155,17 @@ struct NetworkMapView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(NordicTheme.Spacing.m)
             }
+            .coordinateSpace(name: Self.space)
             .clipped()
             .contentShape(Rectangle())
             .gesture(zoomGesture)
             .onHover { inside in if !inside { hoveredWorkload = nil; hoveredZone = nil } }
             .onAppear { state.viewport = geo.size }
             .onChange(of: geo.size) { _, size in state.viewport = size }
+            // A VM that starts or stops gets (or loses) its address now, not at the next refresh.
+            .onChange(of: appState.virtualMachines.machines.map(\.state)) { _, _ in
+                Task { await appState.refreshVMNetworkAddresses() }
+            }
             .onChange(of: state.fitRequest) { _, _ in
                 withAnimation(NordicTheme.Motion.standard) { state.fit(Self.bounds(layout)) }
             }
@@ -228,8 +266,7 @@ struct NetworkMapView: View {
                 let isActive = active.contains(drop.workloadID)
                 let lit = focus == nil || focus == drop.workloadID
                 let color = isActive ? (colors[drop.zoneID] ?? NordicTheme.secondaryText) : NordicTheme.secondaryText
-                var path = Path()
-                path.addLines(drop.points)
+                let path = Self.dropPath(drop)
                 context.stroke(path, with: .color(color.opacity(lit ? (isActive ? 0.95 : 0.6) : 0.15)),
                                style: StrokeStyle(lineWidth: focus == drop.workloadID ? 2.5 : 2, lineCap: .round, dash: isActive ? [] : [3, 3]))
                 context.fill(Path(ellipseIn: CGRect(x: drop.wirePoint.x - 3.5, y: drop.wirePoint.y - 3.5, width: 7, height: 7)),
@@ -241,6 +278,24 @@ struct NetworkMapView: View {
                 }
             }
         }
+    }
+
+    /// The drop line, with a small hop over every wire it crosses without joining it.
+    static func dropPath(_ drop: NetworkMapLayout.Drop) -> Path {
+        var path = Path()
+        let points = drop.points
+        guard let first = points.first, points.count > 1 else { return path }
+        let hop: CGFloat = 8
+        path.move(to: first)
+        // Crossings lie on the first (vertical) run, in order away from the wire.
+        let down = points[1].y > first.y
+        for c in drop.crossings.sorted(by: { down ? $0.y < $1.y : $0.y > $1.y }) {
+            let before = CGPoint(x: c.x, y: c.y + (down ? -hop : hop)), after = CGPoint(x: c.x, y: c.y + (down ? hop : -hop))
+            path.addLine(to: before)
+            path.addQuadCurve(to: after, control: CGPoint(x: c.x + hop * 2.2, y: c.y))
+        }
+        for p in points.dropFirst() { path.addLine(to: p) }
+        return path
     }
 
     /// Next to the line, close to the wire it joins; for chips in later rows, in the gap above the chip.
@@ -346,23 +401,23 @@ struct NetworkMapView: View {
 
     /// Drag a zone by its title strip; hover its wire or pill for its details.
     @ViewBuilder
-    private func zoneHandles(_ zone: NetworkMapLayout.ZoneBox, model: NetworkMapModel) -> some View {
+    private func zoneHandles(_ zone: NetworkMapLayout.ZoneBox, model: NetworkMapModel, knownIDs: Set<String>?) -> some View {
         let strip = screen(CGRect(x: zone.frame.minX, y: zone.frame.minY, width: zone.frame.width, height: zone.pill.minY - zone.frame.minY))
         Color.clear
             .contentShape(Rectangle())
             .frame(width: strip.width, height: strip.height)
             .onHover { inside in hoveredZone = inside ? zone.id : (hoveredZone == zone.id ? nil : hoveredZone) }
             .gesture(
-                DragGesture(minimumDistance: 3)
-                    .onChanged { value in
-                        if dragOrigin == nil { dragOrigin = state.zoneOffsets[zone.id] ?? .zero }
-                        guard let origin = dragOrigin else { return }
-                        state.zoneOffsets[zone.id] = CGSize(width: origin.width + value.translation.width / state.zoom,
-                                                            height: origin.height + value.translation.height / state.zoom)
+                DragGesture(minimumDistance: NetworkMapGesture.clickSlop, coordinateSpace: .named(Self.space))
+                    .updating($dragStart) { value, start, _ in
+                        let origin = start?.origin ?? state.zoneOffsets[zone.id] ?? .zero
+                        if start == nil { start = DragStart(id: zone.id, origin: origin) }
+                        state.zoneOffsets[zone.id] = NetworkMapGesture.offset(from: origin, translation: value.translation, zoom: state.zoom)
                     }
-                    .onEnded { _ in dragOrigin = nil; state.savePositions() }
+                    .onEnded { _ in state.savePositions(keeping: knownIDs) }
             )
             .help("Drag to move this network")
+            .accessibilityIdentifier("\(AccessibilityID.networkMapZonePrefix)\(zone.id)")
             .position(x: strip.midX, y: strip.midY)
         let wire = screen(CGRect(x: zone.pill.minX, y: zone.wireY - 8, width: zone.wireEndX - zone.pill.minX, height: 16))
         Color.clear
@@ -374,31 +429,52 @@ struct NetworkMapView: View {
             .position(x: wire.midX, y: wire.midY)
     }
 
-    private func chipView(_ workload: NetworkMapModel.Workload, chip: NetworkMapLayout.ChipBox, model: NetworkMapModel) -> some View {
+    private func chipView(_ workload: NetworkMapModel.Workload, chip: NetworkMapLayout.ChipBox, model: NetworkMapModel,
+                          knownIDs: Set<String>?) -> some View {
         let links = model.attachments(of: workload.id)
         let dimmed = hoveredWorkload != nil && hoveredWorkload != workload.id
         let frame = screen(chip.frame)
         return MapChip(workload: workload, networkCount: links.count, isHovered: hoveredWorkload == workload.id, isDimmed: dimmed)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .onHover { inside in hoveredWorkload = inside ? workload.id : (hoveredWorkload == workload.id ? nil : hoveredWorkload) }
+            // One gesture for click and drag: released within the slop it opens the workload,
+            // otherwise it was a drag and nothing opens (no separate tap gesture to fire as well).
             .gesture(
-                DragGesture(minimumDistance: 3)
-                    .onChanged { value in
-                        if dragOrigin == nil { dragOrigin = state.chipOffsets[workload.id] ?? .zero }
-                        guard let origin = dragOrigin else { return }
-                        state.chipOffsets[workload.id] = CGSize(width: origin.width + value.translation.width / state.zoom,
-                                                                height: origin.height + value.translation.height / state.zoom)
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
+                    .updating($dragStart) { value, start, _ in
+                        let origin = start?.origin ?? state.chipOffsets[workload.id] ?? .zero
+                        if start == nil { start = DragStart(id: workload.id, origin: origin) }
+                        guard !NetworkMapGesture.isClick(value.translation) else { return }
+                        state.chipOffsets[workload.id] = NetworkMapGesture.offset(from: origin, translation: value.translation, zoom: state.zoom)
                     }
-                    .onEnded { _ in dragOrigin = nil; state.savePositions() }
+                    .onEnded { value in
+                        if NetworkMapGesture.isClick(value.translation) {
+                            open(workload)
+                        } else {
+                            state.savePositions(keeping: knownIDs)
+                        }
+                    }
             )
-            .simultaneousGesture(TapGesture().onEnded { if let destination = workload.destination { appState.open(destination) } })
             .help(chipHelp(workload, links: links))
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(workload.kind.rawValue) \(workload.name), \(workload.state)")
+            .accessibilityLabel(chipAccessibilityLabel(workload, links: links, model: model))
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open(workload) }
             .accessibilityIdentifier("\(AccessibilityID.networkMapChipPrefix)\(workload.id)")
             .scaleEffect(state.zoom)
             .position(x: frame.midX, y: frame.midY)
+    }
+
+    private func open(_ workload: NetworkMapModel.Workload) {
+        if let destination = workload.destination { appState.open(destination) }
+    }
+
+    private func chipAccessibilityLabel(_ workload: NetworkMapModel.Workload, links: [NetworkMapModel.Attachment], model: NetworkMapModel) -> String {
+        let networks = links.map { link in
+            let name = model.zones.first { $0.id == link.zoneID }?.name ?? link.zoneID
+            return link.address.map { "\(name) \($0)" } ?? name
+        }
+        return "\(workload.kind.rawValue) \(workload.name), \(workload.state), on \(networks.joined(separator: ", "))"
     }
 
     private func chipHelp(_ workload: NetworkMapModel.Workload, links: [NetworkMapModel.Attachment]) -> String {
@@ -471,17 +547,22 @@ struct NetworkMapView: View {
 
     private func zoomControls(_ layout: NetworkMapLayout) -> some View {
         HStack(spacing: 2) {
-            Button { zoom(by: 1 / 1.2) } label: { Image(systemName: "minus") }.help("Zoom out")
+            Button { zoom(by: 1 / 1.2) } label: { Image(systemName: "minus") }
+                .help("Zoom out")
+                .accessibilityIdentifier(AccessibilityID.networkMapZoomOut)
             Text("\(Int((state.zoom * 100).rounded()))%")
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(NordicTheme.secondaryText)
                 .frame(width: 42)
-            Button { zoom(by: 1.2) } label: { Image(systemName: "plus") }.help("Zoom in")
+            Button { zoom(by: 1.2) } label: { Image(systemName: "plus") }
+                .help("Zoom in")
+                .accessibilityIdentifier(AccessibilityID.networkMapZoomIn)
             Divider().frame(height: 14).padding(.horizontal, 4)
             Button { withAnimation(NordicTheme.Motion.standard) { state.fit(Self.bounds(layout)) } } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
             }
             .help("Fit the whole map in view")
+            .accessibilityIdentifier(AccessibilityID.networkMapZoomFit)
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
@@ -494,20 +575,20 @@ struct NetworkMapView: View {
 
     private var panGesture: some Gesture {
         DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if panOrigin == nil { panOrigin = state.pan }
-                state.pan = CGSize(width: panOrigin!.width + value.translation.width, height: panOrigin!.height + value.translation.height)
+            .updating($panStart) { value, start, _ in
+                let origin = start ?? state.pan
+                if start == nil { start = origin }
+                state.pan = CGSize(width: origin.width + value.translation.width, height: origin.height + value.translation.height)
             }
-            .onEnded { _ in panOrigin = nil }
     }
 
     private var zoomGesture: some Gesture {
         MagnifyGesture()
-            .onChanged { value in
-                if zoomOrigin == nil { zoomOrigin = state.zoom }
-                setZoom(zoomOrigin! * value.magnification, around: value.startLocation)
+            .updating($zoomStart) { value, start, _ in
+                let origin = start ?? state.zoom
+                if start == nil { start = origin }
+                setZoom(origin * value.magnification, around: value.startLocation)
             }
-            .onEnded { _ in zoomOrigin = nil }
     }
 
     private func zoom(by factor: CGFloat) {

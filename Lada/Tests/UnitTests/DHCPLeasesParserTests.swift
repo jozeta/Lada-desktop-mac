@@ -2,6 +2,9 @@ import XCTest
 @testable import Lada
 
 final class DHCPLeasesParserTests: XCTestCase {
+    /// Before every lease in the samples, so none has expired.
+    private let past = Date(timeIntervalSince1970: 0)
+
     /// The format macOS writes to `/var/db/dhcpd_leases` (bootpd): unpadded hex octets after a
     /// `1,` hardware type, newest lease first.
     private let sample = """
@@ -22,7 +25,7 @@ final class DHCPLeasesParserTests: XCTestCase {
     """
 
     func testParsesMacOSLeaseFormat() {
-        let map = DHCPLeasesParser.addresses(from: sample)
+        let map = DHCPLeasesParser.addresses(from: sample, now: past)
         XCTAssertEqual(map["a2:0b:3c:d4:05:e6"], "192.168.64.7")
         XCTAssertEqual(map["de:ad:be:ef:00:01"], "192.168.64.8")
         XCTAssertEqual(map.count, 2)
@@ -50,7 +53,7 @@ final class DHCPLeasesParserTests: XCTestCase {
         \tlease=0x70000000
         }
         """
-        XCTAssertEqual(DHCPLeasesParser.addresses(from: text)["a2:0b:3c:d4:05:e6"], "192.168.64.21")
+        XCTAssertEqual(DHCPLeasesParser.addresses(from: text, now: past)["a2:0b:3c:d4:05:e6"], "192.168.64.21")
     }
 
     func testMalformedBlocksAreIgnored() {
@@ -79,18 +82,18 @@ final class DHCPLeasesParserTests: XCTestCase {
         }
         }}}
         """
-        let map = DHCPLeasesParser.addresses(from: text)
+        let map = DHCPLeasesParser.addresses(from: text, now: past)
         // Only the last block is whole: an unclosed block is dropped when the next one opens.
         XCTAssertEqual(map, ["a2:0b:3c:d4:05:ea": "192.168.64.11"])
-        XCTAssertEqual(DHCPLeasesParser.addresses(from: ""), [:])
-        XCTAssertEqual(DHCPLeasesParser.addresses(from: "{"), [:])
+        XCTAssertEqual(DHCPLeasesParser.addresses(from: "", now: past), [:])
+        XCTAssertEqual(DHCPLeasesParser.addresses(from: "{", now: past), [:])
     }
 
     func testOversizeInputIsCapped() {
         let block = "{\n\tip_address=192.168.64.7\n\thw_address=1,a2:b:3c:d4:5:e6\n}\n"
         let late = "{\n\tip_address=192.168.64.99\n\thw_address=1,a2:b:3c:d4:5:ff\n}\n"
         let filler = String(repeating: "x", count: DHCPLeasesParser.maximumBytes)
-        let map = DHCPLeasesParser.addresses(from: block + filler + late)
+        let map = DHCPLeasesParser.addresses(from: block + filler + late, now: past)
         XCTAssertEqual(map["a2:0b:3c:d4:05:e6"], "192.168.64.7")
         XCTAssertNil(map["a2:0b:3c:d4:05:ff"], "text past the cap is not read")
     }
@@ -103,7 +106,7 @@ final class DHCPLeasesParserTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("lada-leases-\(UUID().uuidString)")
         try sample.write(to: url, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: url) }
-        XCTAssertEqual(DHCPLeasesParser.read(from: url)["a2:0b:3c:d4:05:e6"], "192.168.64.7")
+        XCTAssertEqual(DHCPLeasesParser.read(from: url, now: past)["a2:0b:3c:d4:05:e6"], "192.168.64.7")
     }
 
     func testMatchesVMMACFilesToLeases() throws {
@@ -117,7 +120,7 @@ final class DHCPLeasesParserTests: XCTestCase {
         let map = DHCPLeasesParser.addresses(
             forMACFiles: [(known, dir.appendingPathComponent("a")), (unknown, dir.appendingPathComponent("b")),
                           (junk, dir.appendingPathComponent("c")), (missing, dir.appendingPathComponent("none"))],
-            leases: DHCPLeasesParser.addresses(from: sample))
+            leases: DHCPLeasesParser.addresses(from: sample, now: past))
         XCTAssertEqual(map, [known: "192.168.64.7"])
     }
 
@@ -130,5 +133,33 @@ final class DHCPLeasesParserTests: XCTestCase {
         try await service.forceStop(id: linux.id)
         addresses = await service.networkAddresses()
         XCTAssertEqual(addresses, [:])
+    }
+
+    func testExpiredLeasesAreSkipped() {
+        let text = """
+        {
+        \tip_address=192.168.64.30
+        \thw_address=1,a2:b:3c:d4:5:e6
+        \tlease=0x60000000
+        }
+        {
+        \tip_address=192.168.64.31
+        \thw_address=1,a2:b:3c:d4:5:e7
+        \tlease=0x70000000
+        }
+        """
+        let now = Date(timeIntervalSince1970: Double(0x68000000))
+        XCTAssertEqual(DHCPLeasesParser.addresses(from: text, now: now), ["a2:0b:3c:d4:05:e7": "192.168.64.31"])
+    }
+
+    func testReadRefusesAFileThatIsNotARegularFile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lada-fifo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fifo = dir.appendingPathComponent("leases")
+        XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
+        // Would block forever if opened for reading.
+        XCTAssertEqual(DHCPLeasesParser.read(from: fifo), [:])
+        XCTAssertEqual(DHCPLeasesParser.read(from: dir), [:])
     }
 }

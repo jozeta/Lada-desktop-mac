@@ -6,6 +6,23 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.22.1] - 2026-12-08
+
+### Fixed
+
+- Networks: clicking List or Map switches the page right away
+- Network Map and Node Graph: a dragged chip follows the pointer at every zoom level (it moved
+  twice as far at 200 %), and a drag that was cancelled no longer makes the next one jump
+- Network Map: dragging a workload never also opens it (a click opens, a drag moves); a stopped
+  VM shows no address, and a VM's address appears or goes as soon as it starts or stops; leases
+  that have expired in macOS's DHCP leases file are ignored, and only regular files are read
+  (a FIFO or folder in their place can't stall the refresh)
+- Network Map: a line that passes the wire of a network its workload isn't on hops over it, so
+  it doesn't look attached
+- Network Map: saved positions of networks and workloads that no longer exist are dropped when
+  the map saves; the zoom buttons and zone drag handles have accessibility identifiers, and a
+  workload's VoiceOver label includes its networks and addresses
+
 ## [1.22.0] - 2026-12-08
 
 ### Added

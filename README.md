@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.22.0** · [Changelog](CHANGELOG.md)
+**Version: 1.22.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.22.0
+## What's new in 1.22.1
 
-This section covers 1.17.0 to 1.22.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.22.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Network Map fixes (1.22.1):** List and Map switch at once, dragged chips follow the pointer at any zoom and never open by accident, stopped VMs show no address and expired DHCP leases are ignored, and a line passing a network it isn't on hops over that wire.
 - **Network Map (1.22.0):** the Networks page has a **List | Map** switch. The map shows every network as a coloured zone with its subnet and a wire through it, and the containers, container machines and virtual machines on it hanging off the wire with their address on that network. A workload on two networks sits between the two zones with a line into each; Låda's VMs are in their own VM NAT zone. Hover, click to open, drag to rearrange. See [Networks and the Network Map](#10-networks-and-the-network-map).
 - **Updates and running VMs (1.21.3):** while an update installs, virtual machines can't be started, and a VM running right before Låda restarts gets the Save / Stop question again.
 - **Fixes (1.21.2):** installing an update no longer freezes the window while it is checked again, and a staged update with a symlink leading out of it is refused. Deleting a VM image removes only a file inside the library folder. Retry on a waiting macOS VM also falls back when the old image's file is gone, a rebuilt image library shows images on disk as downloaded, and the Activity filter keeps Container Machines and Virtual Machines apart.
@@ -142,7 +143,7 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 - **What hangs off a wire**: containers, container machines and virtual machines, each with a drop line labelled with its IPv4 address on that network. The address is the one the runtime reports (`container inspect`, `machine inspect`); a stopped container shows its configured network without an address. A workload on two networks sits between the two zones with a drop line into each (zones that share workloads are placed next to each other); on three or more, it gets one drop line per wire.
 - **Låda's virtual machines** are in the purple, dashed **VM NAT (Låda)** zone. A running VM's address is shown when macOS has handed it one: Låda reads it from `/var/db/dhcpd_leases` by the VM's MAC address. Otherwise no address is shown.
 - **Networks the runtime doesn't list** (a container still names a deleted network) get a grey, dashed zone with "network not found"; workloads with no network at all go into "No network reported".
-- **How to use it**: hover a workload to light up its lines and the wires it touches (the rest dims); hover a wire for the network's subnet, gateway, mode and how many workloads are on it; click a workload to open its page. Drag a zone by its title, or drag a workload, to move it; positions are remembered on this Mac. **Hide Stopped** hides stopped containers, machines and VMs, **Fit** fits the map in the window, **Re-arrange** puts everything back in its automatic place, and zoom with a pinch or the − / + buttons (bottom right); drag the background to pan.
+- **How to use it**: hover a workload to light up its lines and the wires it touches (the rest dims); hover a wire for the network's subnet, gateway, mode and how many workloads are on it; click a workload to open its page. Drag a zone by its title, or drag a workload, to move it (a drag never opens it); positions are remembered on this Mac. A line that passes the wire of a network its workload isn't on hops over it. **Hide Stopped** hides stopped containers, machines and VMs, **Fit** fits the map in the window, **Re-arrange** puts everything back in its automatic place, and zoom with a pinch or the − / + buttons (bottom right); drag the background to pan.
 
 ### 11. Universal Search, Info Tips and Settings
 - **Sidebar and top bar**: the sidebar groups pages into Workloads, Library (Image Library, Compose Stacks, VM Library; click the heading to fold it, and Låda remembers it), Infrastructure and System. Låda's icon and name sit at the left of the top bar; Refresh, Settings and Search everything at its right end.

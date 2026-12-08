@@ -188,6 +188,32 @@ final class ViewSnapshotTests: XCTestCase {
         try snapshot(MainWindowView(appState: state), name: name, size: CGSize(width: 1400, height: 900), settle: 1.0)
     }
 
+    /// The map with three networks where no order puts every shared pair side by side: one line
+    /// crosses a wire it isn't on and hops over it (snapshot data only).
+    func testNetworkMapCrossingSnapshot() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        func attach(_ net: String, _ ip: String) -> ContainerNetworkAttachment {
+            ContainerNetworkAttachment(network: net, hostname: "h", ipv4Address: ip, ipv4Gateway: "")
+        }
+        func box(_ id: String, _ nets: [ContainerNetworkAttachment]) -> ContainerModel {
+            ContainerModel(id: id, imageReference: "alpine:3.22", state: .running,
+                           configuration: ContainerConfigurationModel(configuredNetworks: nets.map(\.network)), networks: nets)
+        }
+        state.networks = [
+            NetworkModel(id: "default", ipv4Subnet: "192.168.64.0/24", ipv4Gateway: "192.168.64.1", isBuiltin: true),
+            NetworkModel(id: "backend-net", ipv4Subnet: "192.168.65.0/24", ipv4Gateway: "192.168.65.1"),
+            NetworkModel(id: "data-net", mode: "hostOnly", ipv4Subnet: "192.168.66.0/24", ipv4Gateway: "192.168.66.1")
+        ]
+        state.containers = [
+            box("web", [attach("default", "192.168.64.2/24"), attach("data-net", "192.168.66.2/24")]),
+            box("api", [attach("default", "192.168.64.3/24"), attach("backend-net", "192.168.65.3/24")]),
+            box("db", [attach("backend-net", "192.168.65.4/24"), attach("data-net", "192.168.66.4/24")]),
+            box("worker", [attach("backend-net", "192.168.65.5/24")])
+        ]
+        try networkMapSnapshot(state, name: "main-networks-map-crossing")
+    }
+
     /// The New Virtual Machine wizard, one PNG per step (a Linux VM from the mock's Ubuntu image),
     /// plus the System step for macOS with Apple's restore images.
     private func createVMSheetSnapshots(_ state: AppState) throws {

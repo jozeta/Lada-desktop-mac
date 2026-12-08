@@ -601,11 +601,6 @@ public final class AppState: ObservableObject {
 
     /// Assigns only when the value changed, so an unchanged poll result doesn't publish (each
     /// publish re-renders every view observing `AppState`).
-    /// Re-reads the running VMs' NAT addresses (a small file read; never fails).
-    public func refreshVMNetworkAddresses() async {
-        assignIfChanged(\.vmNetworkAddresses, await virtualMachines.networkAddresses())
-    }
-
     func assignIfChanged<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<AppState, T>, _ value: T) {
         if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
@@ -654,6 +649,11 @@ public final class AppState: ObservableObject {
             }
         }
         assignIfChanged(\.portHealthMap, updated)
+    }
+
+    /// Re-reads the running VMs' NAT addresses (a small file read; never fails).
+    public func refreshVMNetworkAddresses() async {
+        assignIfChanged(\.vmNetworkAddresses, await virtualMachines.networkAddresses())
     }
 
     public func refreshAll(isUserInitiated: Bool = true) async {

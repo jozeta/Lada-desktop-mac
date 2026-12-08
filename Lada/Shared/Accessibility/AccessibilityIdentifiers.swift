@@ -15,6 +15,11 @@ public enum AccessibilityID {
     public static let networkMapFit = "lada.networks.map.fit"
     public static let networkMapRearrange = "lada.networks.map.rearrange"
     public static let networkMapZoneCard = "lada.networks.map.zoneCard"
+    public static let networkMapZoomIn = "lada.networks.map.zoomIn"
+    public static let networkMapZoomOut = "lada.networks.map.zoomOut"
+    public static let networkMapZoomFit = "lada.networks.map.zoomFit"
+    /// Followed by the zone's map ID (`net:default`, `vm-nat`…): its drag handle.
+    public static let networkMapZonePrefix = "lada.networks.map.zone."
     /// Followed by the workload's map ID (`container:web`, `machine:dev`, `vm:<UUID>`).
     public static let networkMapChipPrefix = "lada.networks.map.chip."
     public static let nodeGraphSelection = "lada.nodeGraph.selection"

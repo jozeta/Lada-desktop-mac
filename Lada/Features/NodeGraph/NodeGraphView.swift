@@ -134,6 +134,7 @@ public struct NodeGraphView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                         .padding(NordicTheme.Spacing.m)
                 }
+                .coordinateSpace(name: Self.space)
                 .clipped()
                 .contentShape(Rectangle())
                 .gesture(zoomGesture)
@@ -289,8 +290,8 @@ public struct NodeGraphView: View {
             isHovered: hoveredID == node.id,
             isDimmed: !related,
             onHover: { inside in hoveredID = inside ? node.id : (hoveredID == node.id ? nil : hoveredID) },
+            onDragBegan: { dragOrigin = state.positions[node.id] },
             onDrag: { translation in
-                if dragOrigin == nil { dragOrigin = state.positions[node.id] }
                 guard let origin = dragOrigin else { return }
                 state.positions[node.id] = CGPoint(x: origin.x + translation.width / state.zoom,
                                                    y: origin.y + translation.height / state.zoom)
@@ -470,6 +471,10 @@ public struct NodeGraphView: View {
         arrange(graph, keepPinned: !force)
     }
 
+    /// Node drags are measured in the unscaled canvas, so the translation is in screen points
+    /// whatever the zoom (the chip itself is scaled) and is divided by the zoom once.
+    static let space = "lada.nodeGraph"
+
     /// Smaller sizes are layout placeholders, not the real canvas.
     static let minimumViewport: CGFloat = 200
 
@@ -533,10 +538,14 @@ private struct NodeChipView: View, Equatable {
     let isHovered: Bool
     let isDimmed: Bool
     let onHover: (Bool) -> Void
+    /// A new drag started (also after a cancelled one, which never reached `onDragEnded`).
+    let onDragBegan: () -> Void
     let onDrag: (CGSize) -> Void
     let onDragEnded: () -> Void
     let onTap: () -> Void
     let onOpen: () -> Void
+
+    @GestureState private var isDragging = false
 
     nonisolated static func == (a: NodeChipView, b: NodeChipView) -> Bool {
         a.node == b.node && a.position == b.position && a.scale == b.scale && a.isSelected == b.isSelected
@@ -587,7 +596,10 @@ private struct NodeChipView: View, Equatable {
         .contentShape(shape)
         .onHover(perform: onHover)
         .gesture(
-            DragGesture(minimumDistance: 3)
+            DragGesture(minimumDistance: 3, coordinateSpace: .named(NodeGraphView.space))
+                .updating($isDragging) { _, dragging, _ in
+                    if !dragging { dragging = true; onDragBegan() }
+                }
                 .onChanged { onDrag($0.translation) }
                 .onEnded { _ in onDragEnded() }
         )

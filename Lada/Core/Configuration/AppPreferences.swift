@@ -151,8 +151,7 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("lada.scannerOffline") public var scannerOffline: Bool = false
     /// The sidebar's Library group (Image Library, Compose Stacks, VM Library) is folded away.
     @AppStorage("lada.sidebar.libraryCollapsed") public var sidebarLibraryCollapsed: Bool = false
-    /// The Networks page shows the Network Map instead of the list.
-    @AppStorage("lada.networks.mapMode") public var networksShowMap: Bool = false
+    @AppStorage("lada.networks.mapMode") var networksShowMapStored: Bool = false
     /// Where the update settings live (tests pass their own suite).
     private let updateStore: UserDefaults
 
@@ -184,6 +183,13 @@ public final class AppPreferences: ObservableObject {
                 updateStore.removeObject(forKey: "lada.lastUpdateCheck")
             }
         }
+    }
+
+    /// The Networks page shows the Network Map instead of the list. Publishes, so the page
+    /// switches (`@AppStorage` alone doesn't tell an ObservableObject's observers).
+    public var networksShowMap: Bool {
+        get { networksShowMapStored }
+        set { networksShowMapStored = newValue; objectWillChange.send() }
     }
 
     public var appearanceMode: AppAppearanceMode {

@@ -143,7 +143,9 @@ public struct NetworkMapModel: Equatable, Sendable {
             let wid = "vm:\(vm.id.uuidString)"
             workloads.append(Workload(id: wid, kind: .virtualMachine, name: vm.name, isActive: vm.state.isActive, state: vm.state.displayName,
                                       destination: .virtualMachine(vm.id)))
-            attachments.append(Attachment(workloadID: wid, zoneID: vmNATZoneID, address: vmAddresses[vm.id].flatMap { address($0) }))
+            // A stopped VM's last lease is history, not its address.
+            let ip = vm.state.isActive ? vmAddresses[vm.id].flatMap { address($0) } : nil
+            attachments.append(Attachment(workloadID: wid, zoneID: vmNATZoneID, address: ip))
         }
 
         workloads.sort { ($0.name, $0.id) < ($1.name, $1.id) }
@@ -197,6 +199,9 @@ public struct NetworkMapLayout: Equatable, Sendable {
         public var anchor: CGPoint
         public let style: DropStyle
         public let address: String?
+        /// Where the line crosses the wire of a zone the workload isn't on (drawn with a gap, so
+        /// it doesn't read as an attachment).
+        public var crossings: [CGPoint] = []
 
         public var points: [CGPoint] {
             switch style {
@@ -217,6 +222,8 @@ public struct NetworkMapLayout: Equatable, Sendable {
     public var uplinks: [Uplink] = []
     public var macBox: CGRect = .zero
     public var size: CGSize = .zero
+    /// The zones each workload is on.
+    public var joined: [String: Set<String>] = [:]
 
     // Metrics.
     public static let margin: CGFloat = 20
@@ -372,6 +379,8 @@ public struct NetworkMapLayout: Equatable, Sendable {
             }
         }
         result.drops.sort { ($0.workloadID, $0.zoneID) < ($1.workloadID, $1.zoneID) }
+        result.joined = byWorkload.mapValues { Set($0.map(\.zoneID)) }
+        result.markCrossings()
 
         // Lanes nest: the top zone's uplink is innermost, so the dashed lines never cross.
         result.uplinks = uplinked.enumerated().map { k, id in
@@ -414,6 +423,21 @@ public struct NetworkMapLayout: Equatable, Sendable {
             drop.wirePoint = CGPoint(x: min(max(x, zone.wireStartX), zone.wireEndX), y: zone.wireY)
             return drop
         }
+        copy.markCrossings()
         return copy
+    }
+
+    /// Finds, for every drop line, the wires of other zones its vertical run passes through.
+    mutating func markCrossings() {
+        for i in drops.indices {
+            let drop = drops[i]
+            let joinedZones = joined[drop.workloadID] ?? []
+            let top = min(drop.wirePoint.y, drop.anchor.y), bottom = max(drop.wirePoint.y, drop.anchor.y)
+            let x = drop.wirePoint.x
+            drops[i].crossings = zones
+                .filter { !joinedZones.contains($0.id) && $0.wireY > top && $0.wireY < bottom && $0.wireStartX <= x && x <= $0.wireEndX }
+                .map { CGPoint(x: x, y: $0.wireY) }
+                .sorted { $0.y < $1.y }
+        }
     }
 }

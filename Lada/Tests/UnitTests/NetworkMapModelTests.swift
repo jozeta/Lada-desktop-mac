@@ -47,15 +47,15 @@ final class NetworkMapModelTests: XCTestCase {
 
     // MARK: - Model
 
-    func testBuildMapsContainersMachinesAndVMsToZones() {
+    func testBuildMapsContainersMachinesAndVMsToZones() throws {
         let model = sample()
         XCTAssertEqual(Set(model.zones.map(\.id)), ["net:default", "net:backend-net", NetworkMapModel.vmNATZoneID])
-        let backend = try? XCTUnwrap(model.zones.first { $0.id == "net:backend-net" })
-        XCTAssertEqual(backend?.subnet, "192.168.65.0/24")
-        XCTAssertEqual(backend?.ipv6Subnet, "fd00:1234::/64")
-        XCTAssertEqual(backend?.gateway, "192.168.65.1")
-        XCTAssertEqual(backend?.kind, .containerNetwork)
-        XCTAssertEqual(backend?.hasUplink, true)
+        let backend = try XCTUnwrap(model.zones.first { $0.id == "net:backend-net" })
+        XCTAssertEqual(backend.subnet, "192.168.65.0/24")
+        XCTAssertEqual(backend.ipv6Subnet, "fd00:1234::/64")
+        XCTAssertEqual(backend.gateway, "192.168.65.1")
+        XCTAssertEqual(backend.kind, .containerNetwork)
+        XCTAssertEqual(backend.hasUplink, true)
 
         XCTAssertEqual(attachments(model, "container:api"), [.init(workloadID: "container:api", zoneID: "net:backend-net", address: "192.168.65.4")])
         // A stopped container keeps its configured network, without an address (none is reported).
@@ -298,5 +298,79 @@ final class NetworkMapModelTests: XCTestCase {
         state.open(.virtualMachine(id))
         XCTAssertEqual(state.selectedSection, .virtualMachines)
         XCTAssertEqual(state.selectedVirtualMachineID, id)
+    }
+
+    func testStoppedVMShowsNoAddressEvenWhenOneIsKnown() {
+        let off = vm(3, "old", .stopped)
+        let model = NetworkMapModel.build(networks: [], containers: [], machines: [], virtualMachines: [off],
+                                          vmAddresses: [off.id: "192.168.64.40"])
+        XCTAssertNil(model.attachments.first?.address)
+    }
+
+    func testDropLineCrossingAWireItDoesNotJoinIsMarked() throws {
+        // x is on default and data-net only; with backend-net in between, its line crosses backend-net's wire.
+        let model = NetworkMapModel.build(
+            networks: [defaultNet, backendNet, dataNet],
+            containers: [container("x", .running, [attach("default", "192.168.64.2/24"), attach("data-net", "192.168.66.2/24")]),
+                         container("y", .running, [attach("default", "192.168.64.3/24"), attach("backend-net", "192.168.65.3/24")]),
+                         container("z", .running, [attach("backend-net", "192.168.65.4/24"), attach("data-net", "192.168.66.4/24")])],
+            machines: [], virtualMachines: [], vmAddresses: [:])
+        let layout = NetworkMapLayout.layout(model, width: 900)
+        let order = layout.zones.map(\.id)
+        // Whichever workload spans a zone it isn't on gets a crossing at that zone's wire.
+        var marked = 0
+        for drop in layout.drops {
+            let joined = Set(model.attachments(of: drop.workloadID).map(\.zoneID))
+            let lo = min(drop.wirePoint.y, drop.anchor.y), hi = max(drop.wirePoint.y, drop.anchor.y)
+            for zone in layout.zones where !joined.contains(zone.id) && zone.wireY > lo && zone.wireY < hi {
+                XCTAssertTrue(drop.crossings.contains { abs($0.y - zone.wireY) < 0.5 && abs($0.x - drop.anchor.x) < 0.5 },
+                              "\(drop.workloadID) → \(drop.zoneID) crosses \(zone.id) unmarked (order \(order))")
+                marked += 1
+            }
+            for c in drop.crossings {
+                let zone = try XCTUnwrap(layout.zones.first { abs($0.wireY - c.y) < 0.5 })
+                XCTAssertFalse(joined.contains(zone.id), "a wire the workload joins is never a crossing")
+            }
+        }
+        XCTAssertGreaterThan(marked, 0, "the triangle always has one line crossing a middle wire")
+        // Offsets move crossings with the zone and chip.
+        let moved = layout.offset(zones: Dictionary(uniqueKeysWithValues: order.map { ($0, CGSize(width: 0, height: 10)) }), chips: [:])
+        XCTAssertEqual(moved.drops.flatMap(\.crossings).count, layout.drops.flatMap(\.crossings).count)
+    }
+
+    @MainActor
+    func testSavingPositionsDropsIDsNoLongerOnTheMap() throws {
+        let suite = "lada-map-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = NetworkMapState(defaults: defaults)
+        state.zoneOffsets = ["net:default": CGSize(width: 5, height: 5), "net:gone": CGSize(width: 1, height: 1)]
+        state.chipOffsets = ["container:web": CGSize(width: 2, height: 2), "container:deleted": CGSize(width: 3, height: 3)]
+        state.savePositions(keeping: ["net:default", "container:web"])
+        let reloaded = NetworkMapState(defaults: defaults)
+        XCTAssertEqual(reloaded.zoneOffsets, ["net:default": CGSize(width: 5, height: 5)])
+        XCTAssertEqual(reloaded.chipOffsets, ["container:web": CGSize(width: 2, height: 2)])
+        XCTAssertEqual(state.zoneOffsets.count, 1)
+    }
+
+    @MainActor
+    func testSwitchingListAndMapPublishes() {
+        let preferences = AppPreferences()
+        let saved = preferences.networksShowMap
+        defer { preferences.networksShowMap = saved }
+        var published = 0
+        let token = preferences.objectWillChange.sink { published += 1 }
+        preferences.networksShowMap.toggle()
+        XCTAssertGreaterThan(published, 0)
+        token.cancel()
+    }
+
+    func testAChipGestureIsEitherAClickOrADrag() {
+        XCTAssertTrue(NetworkMapGesture.isClick(CGSize(width: 1, height: 2)))
+        XCTAssertFalse(NetworkMapGesture.isClick(CGSize(width: 6, height: 0)))
+        XCTAssertFalse(NetworkMapGesture.isClick(CGSize(width: 0, height: -4)))
+        // One drag in screen points moves the chip by translation / zoom map units, once.
+        XCTAssertEqual(NetworkMapGesture.offset(from: CGSize(width: 10, height: 0), translation: CGSize(width: 40, height: 20), zoom: 2),
+                       CGSize(width: 30, height: 10))
     }
 }
