@@ -255,6 +255,80 @@ final class UpdateControllerTests: XCTestCase {
         return (state, try XCTUnwrap(state.updateService as? MockUpdateService))
     }
 
+    private func vmAppState() async throws -> (AppState, MockUpdateService, MockVirtualMachineService, UUID) {
+        let vms = MockVirtualMachineService()
+        let state = AppState(
+            preferences: AppPreferences(updateStore: makeDefaults()),
+            injectedService: MockContainerRuntimeService(),
+            virtualMachineService: vms
+        )
+        let config = VMConfigTests.linux(name: "during-update")
+        try await vms.create(config)
+        await state.updates.check(userInitiated: true)
+        return (state, try XCTUnwrap(state.updateService as? MockUpdateService), vms, config.id)
+    }
+
+    func testVirtualMachinesCantStartWhileAnUpdateInstalls() async throws {
+        let (state, service, vms, id) = try await vmAppState()
+        var refusal: String?
+        service.onInstall = {
+            do {
+                try await vms.start(id: id)
+            } catch {
+                refusal = error.localizedDescription
+            }
+        }
+        service.installError = .installFailed("disk full")
+        await state.updates.installAndRestart()
+
+        XCTAssertEqual(refusal, AppState.updateInstallingVMMessage)
+        XCTAssertEqual(AppState.updateInstallingVMMessage, "Låda is installing an update; start the VM after it restarts.")
+        XCTAssertEqual(vms.machine(id)?.state, .stopped)
+        // Låda stays open after the failed install: VMs start again.
+        try await vms.start(id: id)
+        XCTAssertEqual(vms.machine(id)?.state, .running)
+        try await vms.pause(id: id)
+        XCTAssertNil(vms.startBlockedReason)
+    }
+
+    func testVirtualMachineStartedDuringTheInstallIsAskedAboutBeforeTheRelaunch() async throws {
+        let (state, service, vms, id) = try await vmAppState()
+        service.onInstall = {
+            // However it got there, a VM running now would be ended by the relaunch.
+            vms.startBlockedReason = nil
+            try? await vms.start(id: id)
+        }
+        var asked: [Int] = []
+        // Nothing runs at the first question; the second one is cancelled.
+        state.activeMachinesQuestion = { service in asked.append(service.activeMachines.count); return service.activeMachines.isEmpty }
+        await state.updates.installAndRestart()
+
+        XCTAssertEqual(asked, [0, 1], "asked again once the VM was running")
+        XCTAssertTrue(service.relaunches.isEmpty, "Cancel stops the relaunch")
+        XCTAssertEqual(service.installs.count, 1)
+        XCTAssertFalse(state.virtualMachinesSettledForQuit, "the VM is asked about at Quit again")
+        guard case .installedNotReopened = state.updates.state else { return XCTFail("\(state.updates.state)") }
+        XCTAssertEqual(UpdatePromptView.subtitle(for: state.updates.state), "The update is installed. Quit Låda and open it again to finish.")
+        XCTAssertEqual(vms.machine(id)?.state, .running)
+    }
+
+    func testVirtualMachineStartedDuringTheInstallSettledBeforeTheRelaunch() async throws {
+        let (state, service, vms, id) = try await vmAppState()
+        service.onInstall = {
+            vms.startBlockedReason = nil
+            try? await vms.start(id: id)
+        }
+        state.activeMachinesQuestion = { service in
+            for vm in service.activeMachines { try? await service.stop(id: vm.id) }
+            return true
+        }
+        await state.updates.installAndRestart()
+
+        XCTAssertEqual(service.relaunches.count, 1)
+        XCTAssertTrue(state.virtualMachinesSettledForQuit)
+        XCTAssertEqual(vms.machine(id)?.state, .stopped)
+    }
+
     func testFailedInstallKeepsTheQuitGuard() async throws {
         let (state, service) = try await readyAppState()
         service.installError = .installFailed("disk full")

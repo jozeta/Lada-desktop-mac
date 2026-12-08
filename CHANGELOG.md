@@ -6,6 +6,15 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.21.3] - 2026-12-08
+
+### Fixed
+
+- Install and Restart: a virtual machine can't be started or resumed while the update installs
+  ("Låda is installing an update; start the VM after it restarts."), and one that is running
+  anyway right before the restart gets the Save / Stop question again; Cancel keeps Låda open with
+  the new version installed
+
 ## [1.21.2] - 2026-12-08
 
 ### Security

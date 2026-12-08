@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.21.2** · [Changelog](CHANGELOG.md)
+**Version: 1.21.3** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.21.2
+## What's new in 1.21.3
 
-This section covers 1.17.0 to 1.21.2; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.21.3; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Updates and running VMs (1.21.3):** while an update installs, virtual machines can't be started, and a VM running right before Låda restarts gets the Save / Stop question again.
 - **Fixes (1.21.2):** installing an update no longer freezes the window while it is checked again, and a staged update with a symlink leading out of it is refused. Deleting a VM image removes only a file inside the library folder. Retry on a waiting macOS VM also falls back when the old image's file is gone, a rebuilt image library shows images on disk as downloaded, and the Activity filter keeps Container Machines and Virtual Machines apart.
 - **Safer updates and image downloads (1.21.1):** Install and Restart checks the downloaded update again, in full, right before it replaces Låda, and leftover update copies are deleted at launch. VM image downloads stop once a server sends more than the image's size. Retry on a waiting macOS VM falls back to the current macOS build when Apple's catalog has moved on.
 - **Library cards (1.21.0):** **Compose Stacks** and the **VM Library** page use the Image Library's card design. Stack templates and recent compose files are cards with the number of services and their ports, a search field and a Templates/Recent filter; VM images are cards grouped under macOS, Linux and Custom with their status, version and size, and **Use for New VM…** opens the wizard with that image chosen.

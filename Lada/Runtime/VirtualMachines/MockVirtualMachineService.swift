@@ -49,6 +49,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
     }
 
     public func installMacOS(id: UUID, ipsw: URL, progress: @escaping @MainActor (Double) -> Void) async throws {
+        try refuseWhileBlocked()
         let vm = try existing(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "install macOS on", vm.state) }
         installSources[id] = ipsw
@@ -73,6 +74,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
         return try await task.value
     }
 
+    @ObservationIgnored public var startBlockedReason: String?
     /// Test hooks: how long a mock download takes, and how many really started.
     @ObservationIgnored public var downloadDuration: Duration = .zero
     @ObservationIgnored public private(set) var downloadsStarted = 0
@@ -81,6 +83,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
     @ObservationIgnored public private(set) var installSources: [UUID: URL] = [:]
 
     public func start(id: UUID) async throws {
+        try refuseWhileBlocked()
         let vm = try existing(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "start", vm.state) }
         if vm.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
@@ -101,6 +104,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
     }
 
     public func resume(id: UUID) async throws {
+        try refuseWhileBlocked()
         try transition(id, from: [.paused], to: .running, action: "resume")
     }
 
@@ -187,5 +191,11 @@ public final class MockVirtualMachineService: VirtualMachineService {
     private func update(_ id: UUID, _ change: (inout VMSummary) -> Void) {
         guard let index = machines.firstIndex(where: { $0.id == id }) else { return }
         change(&machines[index])
+    }
+}
+
+extension MockVirtualMachineService {
+    fileprivate func refuseWhileBlocked() throws {
+        if let startBlockedReason { throw VMErrors.failure(startBlockedReason) }
     }
 }

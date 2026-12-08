@@ -204,6 +204,14 @@ public final class AppState: ObservableObject {
     /// Set once the running VMs were saved or stopped for an update, so the relaunch's quit
     /// doesn't ask again.
     public internal(set) var virtualMachinesSettledForQuit = false
+    /// The Save / Stop / Cancel question before an update restarts Låda; false is Cancel. A seam
+    /// for tests (the real one shows an alert).
+    var activeMachinesQuestion: @MainActor (any VirtualMachineService) async -> Bool = { service in
+        await AppDelegate.prepareActiveMachinesForUpdate(service)
+    }
+    /// Why a VM can't start while an update is being installed.
+    static let updateInstallingVMMessage = "Låda is installing an update; start the VM after it restarts."
+    private var updateStateObserver: AnyCancellable?
     /// What this Mac reports about virtualization (`refreshHostCapabilities()`).
     @Published public private(set) var hostCapabilities: HostCapabilities?
 
@@ -286,9 +294,27 @@ public final class AppState: ObservableObject {
         }
         updates.confirmQuit = { [weak self] in
             guard let self else { return false }
-            guard await AppDelegate.prepareActiveMachinesForUpdate(self.virtualMachines) else { return false }
+            guard await self.activeMachinesQuestion(self.virtualMachines) else { return false }
             self.virtualMachinesSettledForQuit = true
             return true
+        }
+        // A VM started while the install ran would be ended by the restart without asking.
+        updates.confirmRelaunch = { [weak self] in
+            guard let self else { return false }
+            guard !self.virtualMachines.activeMachines.isEmpty else { return true }
+            self.virtualMachinesSettledForQuit = false
+            guard await self.activeMachinesQuestion(self.virtualMachines) else { return false }
+            self.virtualMachinesSettledForQuit = true
+            return true
+        }
+        // No VM starts while the update is installed and Låda restarts.
+        updateStateObserver = updates.$state.sink { [weak self] state in
+            guard let self else { return }
+            if case .installing = state {
+                self.virtualMachines.startBlockedReason = Self.updateInstallingVMMessage
+            } else {
+                self.virtualMachines.startBlockedReason = nil
+            }
         }
         // Låda stays open: VMs started from now on must be asked about at Quit again.
         updates.onInstallAborted = { [weak self] in self?.virtualMachinesSettledForQuit = false }

@@ -14,6 +14,8 @@ public final class MockUpdateService: UpdateService {
     public var relaunchError: UpdateError?
     /// The fractions `download` reports, in order (a late, lower one acts like an out-of-order callback).
     public var progressSteps: [Double] = [1]
+    /// Runs while `install` is in progress, as the user could act during the real one.
+    public var onInstall: (@MainActor () async -> Void)?
     public private(set) var downloadedAssets: [ReleaseInfo.Asset] = []
     public private(set) var installs: [(app: URL, bundleURL: URL)] = []
     public private(set) var relaunches: [URL] = []
@@ -60,6 +62,7 @@ public final class MockUpdateService: UpdateService {
     }
 
     public func install(_ app: URL, replacing bundleURL: URL) async throws {
+        await onInstall?()
         if let installError { throw installError }
         installs.append((app, bundleURL))
     }

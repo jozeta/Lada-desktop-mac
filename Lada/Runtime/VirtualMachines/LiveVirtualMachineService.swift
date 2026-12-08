@@ -9,6 +9,7 @@ import Observation
 public final class LiveVirtualMachineService: VirtualMachineService {
     public private(set) var machines: [VMSummary] = []
 
+    @ObservationIgnored public var startBlockedReason: String?
     @ObservationIgnored private let root: URL
     @ObservationIgnored private var instances: [UUID: VZVirtualMachine] = [:]
     @ObservationIgnored private var delegates: [UUID: VMDelegateProxy] = [:]
@@ -100,6 +101,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     public func installMacOS(id: UUID, ipsw: URL, progress: @escaping @MainActor (Double) -> Void) async throws {
+        try refuseWhileBlocked()
         try requireEntitlement()
         let (vm, config) = try usable(id)
         guard config.kind == .macOS else { throw VMErrors.failure("Only macOS virtual machines install from a restore image.") }
@@ -201,6 +203,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     // MARK: Lifecycle
 
     public func start(id: UUID) async throws {
+        try refuseWhileBlocked()
         try requireEntitlement()
         let (vm, config) = try usable(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "start", vm.state) }
@@ -252,6 +255,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     public func resume(id: UUID) async throws {
+        try refuseWhileBlocked()
         let (vm, machine) = try running(id, action: "resume")
         guard machine.canResume else { throw VMErrors.invalidState(vm.name, "resume", vm.state) }
         try await machine.resume()
@@ -513,5 +517,11 @@ private final class RestoreImageDownloader: NSObject, URLSessionDownloadDelegate
         } else {
             continuation?.resume()
         }
+    }
+}
+
+extension LiveVirtualMachineService {
+    fileprivate func refuseWhileBlocked() throws {
+        if let startBlockedReason { throw VMErrors.failure(startBlockedReason) }
     }
 }

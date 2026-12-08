@@ -9,6 +9,9 @@ import Foundation
 @MainActor
 public protocol VirtualMachineService: AnyObject {
     var machines: [VMSummary] { get }
+    /// While set, starting, resuming and installing macOS are refused with this text (Låda is
+    /// installing an update and would end the VM when it restarts).
+    var startBlockedReason: String? { get set }
     /// Re-reads the bundles on disk (keeps the state of VMs that are running).
     func refresh()
     func create(_ config: VMConfig) async throws

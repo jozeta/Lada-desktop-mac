@@ -40,6 +40,9 @@ public final class UpdateController: ObservableObject {
     private let isStartupCheckEnabled: () -> Bool
     /// The quit guard for running virtual machines; false cancels the install.
     var confirmQuit: () async -> Bool
+    /// Asked once the new version is installed, right before Låda restarts: VMs started meanwhile
+    /// get the quit question again. False keeps Låda open (`.installedNotReopened`).
+    var confirmRelaunch: () async -> Bool = { true }
     /// Called when Låda stays open after `confirmQuit` passed (install or relaunch failed).
     var onInstallAborted: (() -> Void)?
     /// Called with every new check time, to keep it in the preferences.
@@ -171,6 +174,14 @@ public final class UpdateController: ObservableObject {
             try await service.install(app, replacing: bundleURL)
         } catch {
             abortInstall(version: version, title: "Not Installed", error: error)
+            return
+        }
+        guard await confirmRelaunch() else {
+            let reason = "Låda wasn't restarted because a virtual machine is still running."
+            state = .installedNotReopened(version: version, reason: reason)
+            isPromptPresented = true
+            onInstallAborted?()
+            onActivity?("Update \(version) Installed, Not Reopened", reason, .warning)
             return
         }
         onActivity?("Updated to \(version)", "Låda restarts with the new version.", .success)
