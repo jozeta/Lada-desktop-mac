@@ -26,7 +26,10 @@ public enum UpdateError: Error, Equatable, Sendable, LocalizedError {
     case invalidSignature
     case otherTeam(found: String?)
     case noTeamID
+    case malformedTeamID
     case notNotarized
+    case notDeveloperIDSigned
+    case untrustedRedirect
     case unparsableVersion(tag: String)
     case disallowedURL(String)
     case httpStatus(Int)
@@ -59,8 +62,14 @@ public enum UpdateError: Error, Equatable, Sendable, LocalizedError {
             return "The downloaded app isn't signed with a Developer ID."
         case .noTeamID:
             return "This copy of Låda isn't signed with a Developer ID, so an update can't be verified."
+        case .malformedTeamID:
+            return "This copy of Låda has an unreadable Team ID, so an update can't be verified."
         case .notNotarized:
             return "The downloaded app isn't notarized by Apple."
+        case .notDeveloperIDSigned:
+            return "The downloaded app isn't signed with Låda's Developer ID certificate."
+        case .untrustedRedirect:
+            return "The download was redirected to a server Låda doesn't trust."
         case .unparsableVersion(let tag):
             return "The release tag \"\(tag)\" isn't a version number."
         case .disallowedURL(let host):
@@ -89,6 +98,10 @@ public protocol CodeSignatureReading: Sendable {
     func isValid(_ url: URL) -> Bool
     /// Satisfies the `notarized` requirement.
     func isNotarized(_ url: URL) -> Bool
+    /// The trust anchor: one code requirement that ties the bundle identifier, a Developer ID
+    /// certificate issued to `teamID`, and notarization together (see
+    /// `CodeSignatureReader.updateRequirement`). Only called with a well-formed `teamID`.
+    func satisfiesUpdateRequirement(_ url: URL, teamID: String, bundleID: String) -> Bool
 }
 
 /// The pure decisions of the updater, separate from networking and file system work.
@@ -162,6 +175,8 @@ public struct UpdateVerification {
         }
 
         guard !requiredTeamID.isEmpty else { return .failure(.noTeamID) }
+        guard isWellFormedTeamID(requiredTeamID) else { return .failure(.malformedTeamID) }
+        // The checks below give a plain reason; the requirement at the end is what decides.
         guard reader.isValid(app) else { return .failure(.invalidSignature) }
         let team: String?
         do {
@@ -171,6 +186,18 @@ public struct UpdateVerification {
         }
         guard team == requiredTeamID else { return .failure(.otherTeam(found: team)) }
         guard reader.isNotarized(app) else { return .failure(.notNotarized) }
+        guard reader.satisfiesUpdateRequirement(app, teamID: requiredTeamID, bundleID: expectedBundleID) else {
+            return .failure(.notDeveloperIDSigned)
+        }
         return .success(app)
+    }
+
+    /// Apple Team IDs are ten upper-case letters or digits; nothing else is put into a requirement.
+    public static func isWellFormedTeamID(_ teamID: String) -> Bool {
+        teamID.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil
+    }
+
+    static func isWellFormedBundleID(_ bundleID: String) -> Bool {
+        bundleID.range(of: "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$", options: .regularExpression) != nil
     }
 }

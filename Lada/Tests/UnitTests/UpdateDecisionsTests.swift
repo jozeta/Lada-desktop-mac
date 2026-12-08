@@ -108,11 +108,21 @@ final class UpdateDecisionsTests: XCTestCase {
 
     // MARK: Verification
 
-    private struct FakeReader: CodeSignatureReading {
-        var team: String? = "ABCDE12345"
-        var teamThrows = false
-        var valid = true
-        var notarized = true
+    private final class FakeReader: CodeSignatureReading, @unchecked Sendable {
+        var team: String?
+        var teamThrows: Bool
+        var valid: Bool
+        var notarized: Bool
+        var meetsRequirement: Bool
+        private(set) var requirementTeams: [String] = []
+
+        init(team: String? = "ABCDE12345", teamThrows: Bool = false, valid: Bool = true, notarized: Bool = true, meetsRequirement: Bool = true) {
+            self.team = team
+            self.teamThrows = teamThrows
+            self.valid = valid
+            self.notarized = notarized
+            self.meetsRequirement = meetsRequirement
+        }
 
         func teamID(of url: URL) throws -> String? {
             if teamThrows { throw UpdateError.invalidSignature }
@@ -120,6 +130,10 @@ final class UpdateDecisionsTests: XCTestCase {
         }
         func isValid(_ url: URL) -> Bool { valid }
         func isNotarized(_ url: URL) -> Bool { notarized }
+        func satisfiesUpdateRequirement(_ url: URL, teamID: String, bundleID: String) -> Bool {
+            requirementTeams.append(teamID)
+            return meetsRequirement
+        }
     }
 
     private let extracted = URL(fileURLWithPath: "/tmp/update/Lada.app")
@@ -148,6 +162,31 @@ final class UpdateDecisionsTests: XCTestCase {
         XCTAssertEqual(verify(), .success(extracted))
     }
 
+    func testUpdateRequirementGoldenString() {
+        XCTAssertEqual(
+            CodeSignatureReader.updateRequirement(teamID: "ABCDE12345", bundleID: "app.lada.desktop"),
+            #"anchor apple generic and identifier "app.lada.desktop" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "ABCDE12345" and notarized"#
+        )
+    }
+
+    func testMalformedTeamRefusedBeforeAnyRequirement() {
+        for bad in ["AB\"CD", "abcde12345", "ABCDE1234", "ABCDE123456", "ABCDE 1234", ""] {
+            XCTAssertFalse(CodeSignatureReader.isWellFormedTeamID(bad), bad)
+            XCTAssertNil(CodeSignatureReader.updateRequirement(teamID: bad, bundleID: "app.lada.desktop"), bad)
+            let reader = FakeReader()
+            let result = verify(reader: reader, requiredTeam: bad)
+            XCTAssertEqual(result, .failure(bad.isEmpty ? .noTeamID : .malformedTeamID), bad)
+            XCTAssertTrue(reader.requirementTeams.isEmpty, "no requirement built for \(bad)")
+        }
+        XCTAssertNil(CodeSignatureReader.updateRequirement(teamID: "ABCDE12345", bundleID: "app\" or true"))
+    }
+
+    func testRequirementCheckedWithRunningTeam() {
+        let reader = FakeReader()
+        XCTAssertEqual(verify(reader: reader), .success(extracted))
+        XCTAssertEqual(reader.requirementTeams, ["ABCDE12345"])
+    }
+
     func testVerificationTable() {
         let cases: [(String, Result<URL, UpdateError>, UpdateError)] = [
             ("two apps", verify(items: [extracted, URL(fileURLWithPath: "/tmp/update/Other.app")]), .severalApps(count: 2)),
@@ -165,7 +204,9 @@ final class UpdateDecisionsTests: XCTestCase {
             ("other team", verify(reader: FakeReader(team: "ZZZZZ99999")), .otherTeam(found: "ZZZZZ99999")),
             ("ad-hoc (no team)", verify(reader: FakeReader(team: nil)), .otherTeam(found: nil)),
             ("empty required team", verify(requiredTeam: ""), .noTeamID),
-            ("not notarized", verify(reader: FakeReader(notarized: false)), .notNotarized)
+            ("not notarized", verify(reader: FakeReader(notarized: false)), .notNotarized),
+            ("forged team field", verify(reader: FakeReader(meetsRequirement: false)), .notDeveloperIDSigned),
+            ("malformed required team", verify(requiredTeam: "AB\"CD"), .malformedTeamID)
         ]
         var messages = Set<String>()
         for (label, result, expected) in cases {
@@ -173,7 +214,7 @@ final class UpdateDecisionsTests: XCTestCase {
             messages.insert(expected.localizedDescription)
         }
         let distinctCases = Set(cases.map { "\($0.2)".prefix(while: { $0 != "(" }) })
-        XCTAssertEqual(distinctCases.count, 10)
+        XCTAssertEqual(distinctCases.count, 12)
         XCTAssertTrue(messages.allSatisfy { !$0.isEmpty })
     }
 }
@@ -186,6 +227,7 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         func teamID(of url: URL) throws -> String? { "ABCDE12345" }
         func isValid(_ url: URL) -> Bool { true }
         func isNotarized(_ url: URL) -> Bool { true }
+        func satisfiesUpdateRequirement(_ url: URL, teamID: String, bundleID: String) -> Bool { true }
     }
 
     private let release = ReleaseInfo(
@@ -282,6 +324,42 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
 
+    func testSymlinkInsideAppPointingOutsideRefused() async throws {
+        for target in ["/etc/passwd", "../../../../../../../../etc/passwd"] {
+            let source = try scratch()
+            try makeApp(named: "Lada.app", in: source)
+            try FileManager.default.createSymbolicLink(
+                atPath: source.appendingPathComponent("Lada.app/Contents/escape").path,
+                withDestinationPath: target
+            )
+            let zip = try await zipIntoWorkFolder(source)
+            let folder = try XCTUnwrap(LiveUpdateService.workFolder(containing: zip))
+
+            do {
+                _ = try await service().extractAndVerify(zip: zip, release: release)
+                XCTFail("a symlink out of the app must be refused: \(target)")
+            } catch let error as UpdateError {
+                XCTAssertEqual(error, .unexpectedItems, target)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        }
+    }
+
+    func testSymlinkInsideAppStayingInsideAllowed() async throws {
+        let source = try scratch()
+        try makeApp(named: "Lada.app", in: source)
+        try FileManager.default.createSymbolicLink(
+            atPath: source.appendingPathComponent("Lada.app/Contents/Current").path,
+            withDestinationPath: "Info.plist"
+        )
+        let zip = try await zipIntoWorkFolder(source)
+        let folder = try XCTUnwrap(LiveUpdateService.workFolder(containing: zip))
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+
+        let app = try await service().extractAndVerify(zip: zip, release: release)
+        XCTAssertEqual(app.lastPathComponent, "Lada.app")
+    }
+
     func testNoRunningTeamRefused() async throws {
         let source = try scratch()
         try makeApp(named: "Lada.app", in: source)
@@ -333,6 +411,9 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         XCTAssertFalse(reader.isValid(unsigned))
         XCTAssertFalse(reader.isNotarized(unsigned))
         XCTAssertNil(try? reader.teamID(of: unsigned))
+        // Apple-signed, but not by this team with a Developer ID certificate.
+        XCTAssertFalse(reader.satisfiesUpdateRequirement(calculator, teamID: "ABCDE12345", bundleID: "com.apple.calculator"))
+        XCTAssertFalse(reader.satisfiesUpdateRequirement(unsigned, teamID: "ABCDE12345", bundleID: "app.lada.desktop"))
     }
 
     func testWorkFolderContainment() {

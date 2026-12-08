@@ -8,7 +8,7 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.17.1** · [Changelog](CHANGELOG.md)
+**Version: 1.17.2** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
@@ -16,7 +16,7 @@ Designed with a **Nordic frosted-glass** look (translucent window, glass panels,
 
 - **Calmer Image Library cards:** name, description and one line with stars, pulls and the port, then **Pull** and **Deploy** at the bottom right. The arrow on each button chooses another tag; clicking the button uses the recommended one. Badges show only when they tell you something ("Verified", or "amd64 only · slow" for images without an arm64 build), and an image already on your Mac is marked "Pulled".
 - Search, Filter and Sort share one row; the category chips sit below.
-- **1.17.1:** groundwork for checking for updates (not visible yet).
+- **1.17.1 and 1.17.2:** groundwork for checking for updates (not visible yet), with stricter checks of a downloaded update's signature.
 
 Earlier releases (1.10.0 to 1.16.5: Virtual Machines, Compose depth, restart policies, DNS domains, Reclaim Space, the command palette and more): see [CHANGELOG.md](CHANGELOG.md).
 

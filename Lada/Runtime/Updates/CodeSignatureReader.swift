@@ -30,6 +30,34 @@ public struct CodeSignatureReader: CodeSignatureReading {
         return SecStaticCodeCheckValidity(code, Self.validityFlags, requirement) == errSecSuccess
     }
 
+    /// Developer ID Application certificate issued to `teamID`, for `bundleID`, notarized. Nil when
+    /// either value isn't well-formed (they are interpolated into the requirement language).
+    public static func updateRequirement(teamID: String, bundleID: String) -> String? {
+        guard isWellFormedTeamID(teamID), UpdateVerification.isWellFormedBundleID(bundleID) else { return nil }
+        return "anchor apple generic and identifier \"\(bundleID)\""
+            + " and certificate 1[field.1.2.840.113635.100.6.2.6]"
+            + " and certificate leaf[field.1.2.840.113635.100.6.1.13]"
+            + " and certificate leaf[subject.OU] = \"\(teamID)\""
+            + " and notarized"
+    }
+
+    public static func isWellFormedTeamID(_ teamID: String) -> Bool {
+        UpdateVerification.isWellFormedTeamID(teamID)
+    }
+
+    public func satisfiesUpdateRequirement(_ url: URL, teamID: String, bundleID: String) -> Bool {
+        guard let text = Self.updateRequirement(teamID: teamID, bundleID: bundleID),
+              let code = try? staticCode(for: url) else {
+            return false
+        }
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess,
+              let requirement else {
+            return false
+        }
+        return SecStaticCodeCheckValidity(code, Self.validityFlags, requirement) == errSecSuccess
+    }
+
     /// The Team ID of the running Låda, read from its own signature; nil for debug and ad-hoc builds.
     public static func runningTeamID() -> String? {
         var running: SecCode?

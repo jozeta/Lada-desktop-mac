@@ -39,8 +39,16 @@ public final class LiveUpdateService: UpdateService {
         let session = URLSession(configuration: .ephemeral, delegate: guardDelegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
-        let (data, response) = try await session.data(for: request)
-        if let refused = guardDelegate.refusedHost { throw UpdateError.disallowedURL(refused) }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            // A refused redirect cancels the task; say why instead of "cancelled".
+            if guardDelegate.refusedHost != nil { throw UpdateError.untrustedRedirect }
+            throw error
+        }
+        if guardDelegate.refusedHost != nil { throw UpdateError.untrustedRedirect }
         guard let http = response as? HTTPURLResponse else { throw UpdateError.invalidResponse }
         guard let finalURL = http.url, ReleaseInfo.isAllowedUpdateURL(finalURL) else {
             throw UpdateError.disallowedURL(http.url?.host ?? "an unknown host")
@@ -112,18 +120,7 @@ public final class LiveUpdateService: UpdateService {
             }
             try? fileManager.removeItem(at: zip)
 
-            let items = try fileManager.contentsOfDirectory(
-                at: destination,
-                includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey],
-                options: []
-            )
-            // A symlink named Lada.app could point at any app on this Mac; only a real folder counts.
-            for item in items {
-                let values = try item.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-                if values.isSymbolicLink == true || (item.pathExtension == "app" && values.isDirectory != true) {
-                    throw UpdateError.unexpectedItems
-                }
-            }
+            let items = try Self.checkExtractedTree(destination)
 
             let reader = self.reader
             let verdict = await Task.detached(priority: .userInitiated) {
@@ -142,6 +139,39 @@ public final class LiveUpdateService: UpdateService {
             Self.removeWorkFolder(containing: zip)
             throw error
         }
+    }
+
+    /// Defence in depth after `ditto`: the top level holds real folders and files only (no
+    /// symlink, no `.app` that isn't a folder), and no symlink anywhere in the tree points outside
+    /// `root`. Symlinks are not followed while walking. Returns the top-level items.
+    nonisolated static func checkExtractedTree(_ root: URL) throws -> [URL] {
+        let fileManager = FileManager.default
+        let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey]
+        let items = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: keys, options: [])
+        for item in items {
+            let values = try item.resourceValues(forKeys: Set(keys))
+            if values.isSymbolicLink == true || (item.pathExtension == "app" && values.isDirectory != true) {
+                throw UpdateError.unexpectedItems
+            }
+        }
+
+        let rootComponents = root.standardizedFileURL.pathComponents
+        guard let walker = fileManager.enumerator(at: root, includingPropertiesForKeys: keys, options: []) else {
+            throw UpdateError.unexpectedItems
+        }
+        for case let entry as URL in walker {
+            guard (try entry.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink == true else { continue }
+            let target = try fileManager.destinationOfSymbolicLink(atPath: entry.path)
+            let resolved = target.hasPrefix("/")
+                ? URL(fileURLWithPath: target)
+                : entry.deletingLastPathComponent().appendingPathComponent(target)
+            let components = resolved.standardizedFileURL.pathComponents
+            guard components.count > rootComponents.count,
+                  Array(components.prefix(rootComponents.count)) == rootComponents else {
+                throw UpdateError.unexpectedItems
+            }
+        }
+        return items
     }
 
     nonisolated static func bundleInfo(of app: URL) -> (id: String?, version: String?) {
@@ -370,8 +400,8 @@ final class UpdateDownload: UpdateRedirectGuard, URLSessionDownloadDelegate, @un
             return (self.continuation, failure)
         }
         guard let continuation else { return }
-        if let refused {
-            continuation.resume(throwing: UpdateError.disallowedURL(refused))
+        if refused != nil {
+            continuation.resume(throwing: UpdateError.untrustedRedirect)
         } else if let recorded {
             continuation.resume(throwing: recorded)
         } else if let error {

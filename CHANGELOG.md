@@ -6,6 +6,12 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.17.2] - 2026-12-08
+
+### Fixed
+
+- Security: a downloaded update is trusted only if it meets one code requirement that ties Låda's bundle identifier, a Developer ID certificate issued to the running app's team and notarization together (the team field alone is no longer trusted); an unpacked update with a symlink pointing outside it is refused; a refused redirect says so in plain words
+
 ## [1.17.1] - 2026-12-08
 
 ### Added
