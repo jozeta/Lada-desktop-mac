@@ -6,6 +6,18 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-08
+
+### Changed
+
+- Image Library cards are calmer: name, description and one line (`★ stars · pulls · :port`, plus
+  "Pulled" when the image is already on this Mac), with Pull and Deploy at the bottom right; the
+  arrow on each button picks another tag instead of a tag picker on every card
+- The OFFICIAL badge, category subtitle, architecture chips and "Ports:" label are gone; badges show
+  only when informative: "Verified" for verified publishers and "amd64 only · slow" for images
+  without an arm64 build
+- Image Library header: search, Filter and Sort share one row, category chips sit below
+
 ## [1.16.5] - 2026-12-07
 
 ### Fixed

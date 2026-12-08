@@ -8,24 +8,16 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.16.5** · [Changelog](CHANGELOG.md)
+**Version: 1.17.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.16.0
+## What's new in 1.17.0
 
-This release adds a whole round of features (1.10.0 to 1.16.0; details in [CHANGELOG.md](CHANGELOG.md)):
+- **Calmer Image Library cards:** name, description and one line with stars, pulls and the port, then **Pull** and **Deploy** at the bottom right. The arrow on each button chooses another tag; clicking the button uses the recommended one. Badges show only when they tell you something ("Verified", or "amd64 only · slow" for images without an arm64 build), and an image already on your Mac is marked "Pulled".
+- Search, Filter and Sort share one row; the category chips sit below.
 
-- **Virtual Machines:** run Linux and macOS guests in their own window on Apple's Virtualization framework, with save and resume, shared folders, Rosetta, clipboard sharing and instant duplicates. A **This Mac** panel shows what your Mac supports.
-- **Compose:** `build:` services, a network per stack, `env_file`, `entrypoint`, health-check waits for `depends_on: service_healthy`, unsupported keys listed in the preview, and files outside the stack's folder need your OK first.
-- **Restart policies:** Låda restarts crashed containers (Always, On failure, Unless stopped) with backoff and a crash-loop cap, can open at login and auto-start containers.
-- **DNS domains:** create, delete and set the default local domain from Settings (the admin step runs in Terminal), plus plain-words error explanations with fix buttons.
-- **Reclaim Space** wizard that deletes exactly what it lists, and a **⌘K command palette**.
-- **Opt-in vulnerability scanning** of images with Trivy (off by default; version check and telemetry disabled).
-- **1.16.1:** security fixes for Compose mounts (no `,`/`=` tricks in mount paths; bind mounts are checked again right before each service starts) and list indents kept when editing a service.
-- **1.16.2:** fixes: restart policies work again after Låda's own Restart, VM share names can't collide, Start Missing Services skips running services, `cpuUtilization` from container 1.7.1+ is read as cores, and a macOS download keeps its progress.
-- **1.16.3 to 1.16.5:** the This Mac signing row reads clearly (also with VoiceOver); the README screenshots include Virtual Machines and show the sample Mac’s chip, cores and memory.
-- Kill with a signal, Save as Image (`container commit`), Inspect, builder start/stop/delete, advanced build options, Log In Again from the Keychain, `container` 1.7.1 support.
+Earlier releases (1.10.0 to 1.16.5: Virtual Machines, Compose depth, restart policies, DNS domains, Reclaim Space, the command palette and more): see [CHANGELOG.md](CHANGELOG.md).
 
 Older versions: see [CHANGELOG.md](CHANGELOG.md).
 

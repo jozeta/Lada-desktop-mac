@@ -130,4 +130,6 @@ public enum AccessibilityID {
     public static let settingsOpenAtLogin = "lada.settings.openAtLogin"
     public static let settingsLoginItemApprove = "lada.settings.openAtLogin.approve"
     public static let settingsAutoStart = "lada.settings.autoStart"
+    public static func imageLibraryPullMenu(_ slug: String) -> String { "imageLibrary.pullMenu.\(slug)" }
+    public static func imageLibraryDeployMenu(_ slug: String) -> String { "imageLibrary.deployMenu.\(slug)" }
 }
