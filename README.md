@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.24.0** · [Changelog](CHANGELOG.md)
+**Version: 1.24.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.24.0
+## What's new in 1.24.1
 
-This section covers 1.17.0 to 1.24.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.24.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Fixes (1.24.1):** VMs set to start when Låda opens start in the background, so start-up no longer waits for them; a VM on a private VM network never shows an old NAT address on the Network Map.
 - **VM network and options groundwork (1.24.0):** new VMs get a speaker (VMs made before keep having none), VMs set to start when Låda opens start after launch (at most two macOS VMs; the rest are listed in Activity with the reason), and the Network Map shows VMs on a private VM network in that network's own zone. The settings behind the coming Network and Options steps of the New VM wizard (NAT, none or a private VM network on macOS 26, a custom MAC address, Retina display, microphone, serial console log, nested virtualization and full-size disks) are in place; the wizard and the VM's Settings tab offer them in the next version.
 
 - **Fixes (1.23.1):** dragged items on the Network Map stay put when the map changes around them, opening a network from search shows it in the list, a VM that starts gets its address as soon as macOS hands it out, and a paused VM can't be resumed by Shut Down while an update installs.

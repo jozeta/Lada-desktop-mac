@@ -40,6 +40,16 @@ final class VMCreationCoordinator {
     /// wizard's option, not stored) off leaves a Linux VM stopped once its image is attached.
     func create(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool = true) async throws {
         if !startAfterCreate { noStartAfterCreate.insert(config.id) }
+        do {
+            try await createAndContinue(config, image: image, startAfterCreate: startAfterCreate)
+        } catch {
+            // A VM that wasn't created needs no flag.
+            if vms.machine(config.id) == nil { noStartAfterCreate.remove(config.id) }
+            throw error
+        }
+    }
+
+    private func createAndContinue(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool) async throws {
         var config = config
         switch image {
         case .library(let libraryID):
@@ -56,7 +66,7 @@ final class VMCreationCoordinator {
             try await continueWithImage(config.id, entry)
         case .catalog(let catalogID):
             if let entry = images.libraryEntry(forCatalogID: catalogID), !images.isMissing(entry) {
-                try await create(config, image: .library(entry.id), startAfterCreate: startAfterCreate)
+                try await createAndContinue(config, image: .library(entry.id), startAfterCreate: startAfterCreate)
                 return
             }
             guard let catalogEntry = images.catalog.first(where: { $0.id == catalogID }) else {

@@ -380,6 +380,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         copy.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         // Two VMs can't share a MAC address: the copy gets an automatic one.
         copy.macAddress = nil
+        // The copy's disk is an APFS clone sharing its blocks, so it isn't preallocated.
+        copy.diskAllocation = .sparse
         let source = bundle(id)
         let target = bundle(copy.id)
         do {

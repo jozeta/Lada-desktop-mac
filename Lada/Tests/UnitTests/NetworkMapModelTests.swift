@@ -118,6 +118,16 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertEqual(NetworkMapLayout.zoneOrder(model).first, "net:default")
     }
 
+    func testAnAddressOutsideTheVMNetworksSubnetIsNotShown() {
+        let lab = VMNetwork(id: UUID(), name: "lab", subnet: "192.168.70.0/24", internetAccess: true)
+        var moved = vm(1, "moved", .running)
+        moved.config?.network = .privateNetwork(lab.id)
+        // Its old NAT lease hasn't expired yet.
+        let model = NetworkMapModel.build(networks: [], containers: [], machines: [], virtualMachines: [moved],
+                                          vmAddresses: [moved.id: "192.168.64.23"], vmNetworks: [lab])
+        XCTAssertNil(attachments(model, "vm:\(moved.id.uuidString)").first?.address)
+    }
+
     func testNoVMsMeansNoVMZone() {
         let model = NetworkMapModel.build(networks: [defaultNet], containers: [], machines: [], virtualMachines: [], vmAddresses: [:])
         XCTAssertEqual(model.zones.map(\.id), ["net:default"])

@@ -374,6 +374,9 @@ public final class AppState: ObservableObject {
         hostCapabilities = hostCapabilitiesProbe(installation.cliVersion?.description)
     }
 
+    /// The start of the VMs marked "Start when Låda opens", while it runs (tests await it).
+    private(set) var vmLaunchStartTask: Task<Void, Never>?
+
     /// Starts the VMs marked "Start when Låda opens" (Apple's two-macOS limit and a blocked start
     /// respected); each one that can't start is recorded in Activity with the reason.
     func startVirtualMachinesAtLaunch() async {
@@ -411,7 +414,6 @@ public final class AppState: ObservableObject {
         }
         virtualMachines.refresh()
         vmCreation.resumePendingAtLaunch()
-        await startVirtualMachinesAtLaunch()
         if !preferences.hasCompletedFirstLaunchSetup || !installation.isInstalled || !hostEnvironment.isAppleSilicon || !hostEnvironment.isSupportedMacOS {
             if !preferences.hasCompletedFirstLaunchSetup {
                 showSetupWizard = true
@@ -419,6 +421,9 @@ public final class AppState: ObservableObject {
         }
         installAppActivityObserversIfNeeded()
         startBackgroundRefreshLoop()
+        // VM starts (a macOS restore can take many seconds) run on their own, so set-up, polling and
+        // the update check never wait for them.
+        vmLaunchStartTask = Task { [weak self] in await self?.startVirtualMachinesAtLaunch() }
         // After the first refresh, so the check never slows start-up.
         // The controller skips it when the preference is off.
         Task { [updates] in await updates.check(userInitiated: false) }

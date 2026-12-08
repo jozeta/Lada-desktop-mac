@@ -447,8 +447,66 @@ final class VMSettingsServiceTests: XCTestCase {
         let service = MockVirtualMachineService()
         var a = VMConfigTests.linux(name: "a")
         a.macAddress = "02:00:00:00:00:01"
+        a.diskAllocation = .full
         try await service.create(a)
         let copy = try await service.duplicate(id: a.id, newName: "a copy")
         XCTAssertNil(service.machine(copy)?.config?.macAddress)
+        XCTAssertEqual(service.machine(copy)?.config?.diskAllocation, .sparse, "a cloned disk shares its blocks")
+    }
+
+    func testLiveUpdateConfigWritesTheMACAndGuardsASavedState() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lada-vm-update-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
+        var a = VMConfigTests.linux(name: "a")
+        a.diskGB = 2
+        try await service.create(a)
+        let bundle = VMBundle(url: VMBundle.url(for: a.id, in: root))
+
+        var changed = a
+        changed.macAddress = "02-00-00-00-00-0A"
+        changed.audioInput = true
+        try await service.updateConfig(changed)
+        XCTAssertEqual(bundle.readMACAddress(), "02:00:00:00:00:0a")
+        XCTAssertEqual(try bundle.readConfig().macAddress, "02:00:00:00:00:0a")
+        XCTAssertEqual(try bundle.readConfig().audioInput, true)
+
+        var resized = try bundle.readConfig()
+        resized.diskGB = 4
+        do {
+            try await service.updateConfig(resized)
+            XCTFail("disk size changed")
+        } catch {}
+
+        try Data("state".utf8).write(to: bundle.saveFileURL)
+        service.refresh()
+        var hardware = try bundle.readConfig()
+        hardware.cpus = 2
+        do {
+            try await service.updateConfig(hardware)
+            XCTFail("hardware changed under a saved state")
+        } catch {}
+        var launch = try bundle.readConfig()
+        launch.startAtLaunch = true
+        try await service.updateConfig(launch)
+        XCTAssertEqual(try bundle.readConfig().startAtLaunch, true)
+    }
+
+    func testBootstrapDoesNotWaitForVMsStartingAtLaunch() async throws {
+        let vms = MockVirtualMachineService()
+        var config = VMConfigTests.linux(name: "autostart")
+        config.startAtLaunch = true
+        try await vms.create(config)
+        vms.startDuration = .milliseconds(400)
+        let preferences = AppPreferences()
+        preferences.hasCompletedFirstLaunchSetup = false
+        let appState = AppState(preferences: preferences, injectedService: MockContainerRuntimeService(), virtualMachineService: vms)
+
+        await appState.performInitialBootstrap()
+        XCTAssertTrue(appState.showSetupWizard, "the rest of start-up ran")
+        XCTAssertNotEqual(vms.machine(config.id)?.state, .running, "bootstrap returned before the VM finished starting")
+
+        await appState.vmLaunchStartTask?.value
+        XCTAssertEqual(vms.machine(config.id)?.state, .running)
     }
 }

@@ -83,6 +83,8 @@ public final class MockVirtualMachineService: VirtualMachineService {
     }
 
     @ObservationIgnored public var startBlockedReason: String?
+    /// Test hook: how long a mock start takes (the VM shows Starting meanwhile).
+    @ObservationIgnored public var startDuration: Duration = .zero
     /// Test hooks: how long a mock download takes, and how many really started.
     @ObservationIgnored public var downloadDuration: Duration = .zero
     @ObservationIgnored public private(set) var downloadsStarted = 0
@@ -100,6 +102,10 @@ public final class MockVirtualMachineService: VirtualMachineService {
             if machines.filter({ $0.kind == .macOS && $0.state.isActive }).count >= VMLimits.runningMacOS { throw VMErrors.limitExceeded }
         }
         let restored = vm.hasSavedState
+        if startDuration > .zero {
+            update(id) { $0.state = .starting }
+            try await Task.sleep(for: startDuration)
+        }
         update(id) {
             $0.state = .running
             $0.hasSavedState = false
@@ -141,6 +147,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
         }
         config.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         config.macAddress = nil
+        config.diskAllocation = .sparse
         machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id), needsInstall: vm.needsInstall))
         return config.id
     }

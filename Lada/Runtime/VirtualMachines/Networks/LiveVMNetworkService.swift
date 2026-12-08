@@ -1,5 +1,7 @@
 import Foundation
 import Observation
+// `compiler(>=6.2)` stands for "built with the macOS 26 SDK" (Xcode 26 ships Swift 6.2). A
+// Swift 6.2 toolchain on an older SDK wouldn't compile this; Låda builds with Xcode 16 or 26+.
 #if compiler(>=6.2)
 import vmnet
 #endif

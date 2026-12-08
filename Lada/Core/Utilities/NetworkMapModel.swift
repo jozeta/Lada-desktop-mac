@@ -167,7 +167,12 @@ public struct NetworkMapModel: Equatable, Sendable {
             workloads.append(Workload(id: wid, kind: .virtualMachine, name: vm.name, isActive: vm.state.isActive, state: vm.state.displayName,
                                       destination: .virtualMachine(vm.id)))
             // A stopped VM's last lease is history, not its address.
-            let ip = vm.state.isActive ? vmAddresses[vm.id].flatMap { address($0) } : nil
+            var ip = vm.state.isActive ? vmAddresses[vm.id].flatMap { address($0) } : nil
+            // Leases are matched by MAC only: a VM moved off NAT may still have an unexpired NAT lease.
+            if let networkID = vm.config?.network.privateNetworkID, let found = ip,
+               let net = vmNetworksByID[networkID], !IPv4.contains(cidr: net.subnet, address: found) {
+                ip = nil
+            }
             attachments.append(Attachment(workloadID: wid, zoneID: vmZoneID(vm), address: ip))
         }
 

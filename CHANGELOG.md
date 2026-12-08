@@ -6,6 +6,17 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.24.1] - 2026-12-08
+
+### Fixed
+
+- Virtual machines set to start when Låda opens start in the background: the setup wizard,
+  refreshing and the update check no longer wait for them
+- Network Map: a VM on a private VM network doesn't show an old NAT address that lies outside
+  that network's subnet
+- A duplicated VM's disk is listed as sparse (it is a clone sharing the original's blocks, not a
+  preallocated disk)
+
 ## [1.24.0] - 2026-12-08
 
 ### Added
