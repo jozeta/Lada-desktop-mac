@@ -25,6 +25,7 @@ final class ViewSnapshotTests: XCTestCase {
     /// defaults by an earlier run (or another test) never changes the PNGs.
     static func useSnapshotDefaults(_ preferences: AppPreferences) {
         preferences.sidebarLibraryCollapsed = false
+        preferences.networksShowMap = false
         preferences.defaultLandingSectionRaw = NavigationSection.overview.rawValue
         preferences.appearanceModeRaw = AppAppearanceMode.system.rawValue
         preferences.uiDensityModeRaw = UIDensityMode.comfortable.rawValue
@@ -164,6 +165,7 @@ final class ViewSnapshotTests: XCTestCase {
         state.selectedVirtualMachineID = state.virtualMachines.machines.first { $0.kind == .linux }?.id
         try snapshot(MainWindowView(appState: state), name: "main-vm-linux-detail", size: CGSize(width: 1400, height: 900))
         try createVMSheetSnapshots(state)
+        try networkMapSnapshot(state, name: "main-networks-map")
         // The sidebar with the Library group folded, the open page inside it.
         let collapsed = state.preferences.sidebarLibraryCollapsed
         defer { state.preferences.sidebarLibraryCollapsed = collapsed }
@@ -175,6 +177,15 @@ final class ViewSnapshotTests: XCTestCase {
         // The update prompt with the mock updater's sample release, downloaded and verified.
         await state.updates.check(userInitiated: true)
         try snapshot(UpdatePromptView(updates: state.updates), name: "sheet-update-ready", size: CGSize(width: 520, height: 520))
+    }
+
+    /// The Networks page as a map (the mock's networks, containers, machine and VMs).
+    private func networkMapSnapshot(_ state: AppState, name: String) throws {
+        let showMap = state.preferences.networksShowMap
+        defer { state.preferences.networksShowMap = showMap }
+        state.selectedSection = .networks
+        state.preferences.networksShowMap = true
+        try snapshot(MainWindowView(appState: state), name: name, size: CGSize(width: 1400, height: 900), settle: 1.0)
     }
 
     /// The New Virtual Machine wizard, one PNG per step (a Linux VM from the mock's Ubuntu image),
@@ -241,6 +252,8 @@ final class ViewSnapshotTests: XCTestCase {
 
         state.selectedSection = .nodeGraph
         try snapshot(MainWindowView(appState: state), name: "readme-node-graph", size: size, settle: 1.5)
+
+        try networkMapSnapshot(state, name: "readme-network-map")
 
         state.selectedSection = .virtualMachines
         state.selectedVirtualMachineID = state.virtualMachines.machines.first { $0.kind == .linux }?.id

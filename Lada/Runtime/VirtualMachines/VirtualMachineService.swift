@@ -42,6 +42,9 @@ public protocol VirtualMachineService: AnyObject {
     /// VMs without a pending image.
     func replacePendingImage(id: UUID, with catalogID: String) async throws
     func virtualMachine(for id: UUID) -> VZVirtualMachine?
+    /// The IPv4 address macOS's NAT gave each running VM, as reported in its DHCP leases (matched
+    /// by the VM's MAC address). VMs with no lease are left out; never fails.
+    func networkAddresses() async -> [UUID: String]
 }
 
 extension VirtualMachineService {

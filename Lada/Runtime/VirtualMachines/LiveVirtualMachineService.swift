@@ -521,6 +521,14 @@ private final class RestoreImageDownloader: NSObject, URLSessionDownloadDelegate
 }
 
 extension LiveVirtualMachineService {
+    public func networkAddresses() async -> [UUID: String] {
+        let targets = machines.filter { $0.state.isActive }.map { ($0.id, VMBundle(url: $0.bundleURL).macAddressURL) }
+        guard !targets.isEmpty else { return [:] }
+        return await Task.detached(priority: .utility) {
+            DHCPLeasesParser.addresses(forMACFiles: targets, leases: DHCPLeasesParser.read())
+        }.value
+    }
+
     fileprivate func refuseWhileBlocked() throws {
         if let startBlockedReason { throw VMErrors.failure(startBlockedReason) }
     }

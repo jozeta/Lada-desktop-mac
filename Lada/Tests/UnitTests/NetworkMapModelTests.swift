@@ -1,0 +1,302 @@
+import CoreGraphics
+import XCTest
+@testable import Lada
+
+final class NetworkMapModelTests: XCTestCase {
+    // MARK: - Fixtures
+
+    private let defaultNet = NetworkModel(id: "default", ipv4Subnet: "192.168.64.0/24", ipv4Gateway: "192.168.64.1", isBuiltin: true)
+    private let backendNet = NetworkModel(id: "backend-net", ipv4Subnet: "192.168.65.0/24", ipv4Gateway: "192.168.65.1", ipv6Subnet: "fd00:1234::/64")
+    private let dataNet = NetworkModel(id: "data-net", ipv4Subnet: "192.168.66.0/24", ipv4Gateway: "192.168.66.1")
+
+    private func attach(_ network: String, _ ip: String) -> ContainerNetworkAttachment {
+        ContainerNetworkAttachment(network: network, hostname: "h", ipv4Address: ip, ipv4Gateway: "")
+    }
+
+    private func container(_ id: String, _ state: ContainerState = .running, _ attachments: [ContainerNetworkAttachment],
+                           configured: [String] = []) -> ContainerModel {
+        ContainerModel(id: id, imageReference: "alpine:3.22", state: state,
+                       configuration: ContainerConfigurationModel(configuredNetworks: configured), networks: attachments)
+    }
+
+    private func vm(_ n: Int, _ name: String, _ state: VMState) -> VMSummary {
+        let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", n))!
+        let config = VMConfig(id: id, name: name, kind: .linux, cpus: 2, memoryMB: 2048, diskGB: 16, shares: [],
+                              rosetta: false, clipboard: false, installerPath: nil, displayWidth: 1280, displayHeight: 800)
+        return VMSummary(id: id, config: config, bundleURL: URL(fileURLWithPath: "/tmp/\(id).ladavm"), state: state)
+    }
+
+    private func sample() -> NetworkMapModel {
+        NetworkMapModel.build(
+            networks: [backendNet, defaultNet],
+            containers: [
+                container("nginx-ingress", .running, [attach("default", "192.168.64.2/24"), attach("backend-net", "192.168.65.3/24")]),
+                container("postgres-dev", .stopped, [], configured: ["default"]),
+                container("api", .running, [attach("backend-net", "192.168.65.4/24")]),
+                container("dev-3f9a2c", .running, [attach("default", "192.168.64.10/24")])
+            ],
+            machines: [MachineModel(id: "dev", status: .running, ipAddress: "192.168.64.10", containerID: "dev-3f9a2c")],
+            virtualMachines: [vm(1, "ubuntu-desktop", .running), vm(2, "macos-15", .stopped)],
+            vmAddresses: [vm(1, "", .running).id: "192.168.64.23"]
+        )
+    }
+
+    private func attachments(_ model: NetworkMapModel, _ workload: String) -> [NetworkMapModel.Attachment] {
+        model.attachments.filter { $0.workloadID == workload }
+    }
+
+    // MARK: - Model
+
+    func testBuildMapsContainersMachinesAndVMsToZones() {
+        let model = sample()
+        XCTAssertEqual(Set(model.zones.map(\.id)), ["net:default", "net:backend-net", NetworkMapModel.vmNATZoneID])
+        let backend = try? XCTUnwrap(model.zones.first { $0.id == "net:backend-net" })
+        XCTAssertEqual(backend?.subnet, "192.168.65.0/24")
+        XCTAssertEqual(backend?.ipv6Subnet, "fd00:1234::/64")
+        XCTAssertEqual(backend?.gateway, "192.168.65.1")
+        XCTAssertEqual(backend?.kind, .containerNetwork)
+        XCTAssertEqual(backend?.hasUplink, true)
+
+        XCTAssertEqual(attachments(model, "container:api"), [.init(workloadID: "container:api", zoneID: "net:backend-net", address: "192.168.65.4")])
+        // A stopped container keeps its configured network, without an address (none is reported).
+        XCTAssertEqual(attachments(model, "container:postgres-dev"), [.init(workloadID: "container:postgres-dev", zoneID: "net:default", address: nil)])
+        // The machine sits in the subnet its address is in.
+        XCTAssertEqual(attachments(model, "machine:dev"), [.init(workloadID: "machine:dev", zoneID: "net:default", address: "192.168.64.10")])
+        // The machine's own container is the machine, not a second workload.
+        XCTAssertNil(model.workloads.first { $0.id == "container:dev-3f9a2c" })
+
+        let machine = model.workloads.first { $0.id == "machine:dev" }
+        XCTAssertEqual(machine?.kind, .containerMachine)
+        XCTAssertEqual(machine?.destination, .machine("dev"))
+        XCTAssertEqual(model.workloads.first { $0.id == "container:api" }?.destination, .container("api"))
+        XCTAssertEqual(model.workloads.first { $0.id == "container:postgres-dev" }?.isActive, false)
+    }
+
+    func testWorkloadOnTwoNetworksHasTwoAttachments() {
+        let model = sample()
+        XCTAssertEqual(attachments(model, "container:nginx-ingress").map(\.zoneID).sorted(), ["net:backend-net", "net:default"])
+        XCTAssertEqual(attachments(model, "container:nginx-ingress").compactMap(\.address).sorted(), ["192.168.64.2", "192.168.65.3"])
+    }
+
+    func testVMsAreInTheVMNATZoneWithAnAddressOnlyWhenReported() {
+        let model = sample()
+        let vms = model.workloads.filter { $0.kind == .virtualMachine }
+        XCTAssertEqual(vms.map(\.name).sorted(), ["macos-15", "ubuntu-desktop"])
+        let zone = model.zones.first { $0.id == NetworkMapModel.vmNATZoneID }
+        XCTAssertEqual(zone?.kind, .vmNAT)
+        XCTAssertNil(zone?.subnet, "the VM NAT subnet isn't reported, so none is shown")
+        let ubuntu = vm(1, "", .running).id, mac = vm(2, "", .stopped).id
+        XCTAssertEqual(attachments(model, "vm:\(ubuntu.uuidString)").first?.address, "192.168.64.23")
+        XCTAssertEqual(attachments(model, "vm:\(ubuntu.uuidString)").first?.zoneID, NetworkMapModel.vmNATZoneID)
+        XCTAssertNil(attachments(model, "vm:\(mac.uuidString)").first?.address)
+        XCTAssertEqual(model.workloads.first { $0.id == "vm:\(ubuntu.uuidString)" }?.destination, .virtualMachine(ubuntu))
+        XCTAssertEqual(model.workloads.first { $0.id == "vm:\(mac.uuidString)" }?.isActive, false)
+    }
+
+    func testNoVMsMeansNoVMZone() {
+        let model = NetworkMapModel.build(networks: [defaultNet], containers: [], machines: [], virtualMachines: [], vmAddresses: [:])
+        XCTAssertEqual(model.zones.map(\.id), ["net:default"])
+        XCTAssertTrue(model.workloads.isEmpty)
+    }
+
+    func testAttachmentToAMissingNetworkGetsAnUnknownZone() {
+        let model = NetworkMapModel.build(networks: [defaultNet],
+                                          containers: [container("ghost", .running, [attach("gone-net", "10.9.0.2/24")])],
+                                          machines: [], virtualMachines: [], vmAddresses: [:])
+        let zone = model.zones.first { $0.id == "unknown:gone-net" }
+        XCTAssertEqual(zone?.kind, .unknown)
+        XCTAssertEqual(zone?.name, "gone-net")
+        XCTAssertEqual(zone?.hasUplink, false)
+        XCTAssertNil(zone?.subnet)
+        XCTAssertEqual(attachments(model, "container:ghost").first?.zoneID, "unknown:gone-net")
+        _ = NetworkMapLayout.layout(model, width: 900)
+    }
+
+    func testWorkloadsWithoutANetworkGoToTheUnreportedZone() {
+        let model = NetworkMapModel.build(networks: [defaultNet],
+                                          containers: [container("loner", .stopped, [], configured: [])],
+                                          machines: [MachineModel(id: "m", status: .stopped), MachineModel(id: "far", status: .running, ipAddress: "10.1.2.3")],
+                                          virtualMachines: [], vmAddresses: [:])
+        XCTAssertEqual(Set(model.attachments.map(\.zoneID)), [NetworkMapModel.unreportedZoneID])
+        XCTAssertEqual(attachments(model, "machine:far").first?.address, "10.1.2.3")
+        XCTAssertEqual(model.zones.first { $0.id == NetworkMapModel.unreportedZoneID }?.kind, .unknown)
+    }
+
+    func testInternalNetworkHasNoUplink() {
+        let internalNet = NetworkModel(id: "lab", mode: "hostOnly", ipv4Subnet: "192.168.70.0/24", ipv4Gateway: "192.168.70.1")
+        let model = NetworkMapModel.build(networks: [internalNet], containers: [], machines: [], virtualMachines: [], vmAddresses: [:])
+        XCTAssertEqual(model.zones.first?.hasUplink, false)
+        XCTAssertEqual(NetworkMapLayout.layout(model, width: 900).uplinks, [])
+    }
+
+    func testWithoutInactiveDropsStoppedWorkloadsButKeepsZones() {
+        let model = sample().withoutInactive()
+        XCTAssertNil(model.workloads.first { $0.id == "container:postgres-dev" })
+        XCTAssertFalse(model.attachments.contains { $0.workloadID == "container:postgres-dev" })
+        XCTAssertFalse(model.workloads.contains { !$0.isActive })
+        XCTAssertEqual(model.zones.count, 3)
+    }
+
+    // MARK: - Layout
+
+    private func chip(_ layout: NetworkMapLayout, _ id: String) -> CGRect? { layout.chips.first { $0.workloadID == id }?.frame }
+    private func zone(_ layout: NetworkMapLayout, _ id: String) -> NetworkMapLayout.ZoneBox? { layout.zones.first { $0.id == id } }
+
+    /// No two chips overlap, and no drop line runs through a chip it doesn't belong to.
+    private func assertClean(_ layout: NetworkMapLayout, file: StaticString = #filePath, line: UInt = #line) {
+        for (i, a) in layout.chips.enumerated() {
+            for b in layout.chips.dropFirst(i + 1) {
+                XCTAssertFalse(a.frame.intersects(b.frame), "\(a.workloadID) overlaps \(b.workloadID)", file: file, line: line)
+            }
+        }
+        for drop in layout.drops {
+            let points = drop.points
+            for (p, q) in zip(points, points.dropFirst()) {
+                let segment = CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: max(abs(p.x - q.x), 0.5), height: max(abs(p.y - q.y), 0.5))
+                for other in layout.chips where other.workloadID != drop.workloadID {
+                    XCTAssertFalse(segment.intersects(other.frame.insetBy(dx: 1, dy: 1)),
+                                   "\(drop.workloadID)'s line to \(drop.zoneID) runs through \(other.workloadID)", file: file, line: line)
+                }
+            }
+        }
+    }
+
+    func testLayoutPlacesATwoNetworkWorkloadBetweenItsZones() throws {
+        let model = sample()
+        let layout = NetworkMapLayout.layout(model, width: 900)
+        let frame = try XCTUnwrap(chip(layout, "container:nginx-ingress"))
+        let a = try XCTUnwrap(zone(layout, "net:default")), b = try XCTUnwrap(zone(layout, "net:backend-net"))
+        XCTAssertLessThan(a.frame.minY, b.frame.minY, "default comes first")
+        XCTAssertGreaterThanOrEqual(frame.minY, a.frame.maxY)
+        XCTAssertLessThanOrEqual(frame.maxY, b.frame.minY)
+        let drops = layout.drops.filter { $0.workloadID == "container:nginx-ingress" }
+        XCTAssertEqual(drops.count, 2)
+        XCTAssertEqual(Set(drops.map(\.wirePoint.y)), [a.wireY, b.wireY])
+        XCTAssertEqual(Set(drops.compactMap(\.address)), ["192.168.64.2", "192.168.65.3"])
+        assertClean(layout)
+    }
+
+    func testSingleNetworkWorkloadsSitInsideTheirZone() throws {
+        let layout = NetworkMapLayout.layout(sample(), width: 900)
+        for id in ["container:api"] {
+            let frame = try XCTUnwrap(chip(layout, id))
+            XCTAssertTrue(try XCTUnwrap(zone(layout, "net:backend-net")).frame.contains(frame))
+        }
+        let vmZone = try XCTUnwrap(zone(layout, NetworkMapModel.vmNATZoneID))
+        XCTAssertEqual(layout.zones.last?.id, NetworkMapModel.vmNATZoneID, "VM NAT comes last")
+        for chip in layout.chips where chip.workloadID.hasPrefix("vm:") {
+            XCTAssertTrue(vmZone.frame.contains(chip.frame))
+        }
+        assertClean(layout)
+    }
+
+    func testThreeNetworksGiveOneDropLinePerWire() throws {
+        let model = NetworkMapModel.build(
+            networks: [defaultNet, backendNet, dataNet],
+            containers: [container("hub", .running, [attach("default", "192.168.64.2/24"), attach("backend-net", "192.168.65.2/24"), attach("data-net", "192.168.66.2/24")]),
+                         container("a", .running, [attach("default", "192.168.64.3/24")]),
+                         container("b", .running, [attach("backend-net", "192.168.65.3/24")]),
+                         container("c", .running, [attach("data-net", "192.168.66.3/24")])],
+            machines: [], virtualMachines: [], vmAddresses: [:])
+        let layout = NetworkMapLayout.layout(model, width: 900)
+        let drops = layout.drops.filter { $0.workloadID == "container:hub" }
+        XCTAssertEqual(drops.count, 3)
+        XCTAssertEqual(Set(drops.map(\.zoneID)), ["net:default", "net:backend-net", "net:data-net"])
+        for drop in drops {
+            XCTAssertEqual(drop.wirePoint.y, try XCTUnwrap(zone(layout, drop.zoneID)).wireY)
+        }
+        assertClean(layout)
+    }
+
+    func testNonAdjacentNetworksStayClean() {
+        // A triangle: no order puts every pair next to each other.
+        let model = NetworkMapModel.build(
+            networks: [defaultNet, backendNet, dataNet],
+            containers: [container("x", .running, [attach("default", "192.168.64.2/24"), attach("data-net", "192.168.66.2/24")]),
+                         container("y", .running, [attach("default", "192.168.64.3/24"), attach("backend-net", "192.168.65.3/24")]),
+                         container("z", .running, [attach("backend-net", "192.168.65.4/24"), attach("data-net", "192.168.66.4/24")]),
+                         container("w", .running, [attach("backend-net", "192.168.65.5/24")])],
+            machines: [], virtualMachines: [], vmAddresses: [:])
+        let layout = NetworkMapLayout.layout(model, width: 700)
+        XCTAssertEqual(layout.drops.count, 7)
+        assertClean(layout)
+    }
+
+    func testZoneOrderKeepsSharedNetworksAdjacent() {
+        // default–data share a workload, backend shares none: data comes right after default.
+        let model = NetworkMapModel.build(
+            networks: [backendNet, dataNet, defaultNet],
+            containers: [container("x", .running, [attach("default", "192.168.64.2/24"), attach("data-net", "192.168.66.2/24")])],
+            machines: [], virtualMachines: [], vmAddresses: [:])
+        XCTAssertEqual(NetworkMapLayout.zoneOrder(model), ["net:default", "net:data-net", "net:backend-net"])
+    }
+
+    func testManyWorkloadsWrapAndTheZoneGrows() throws {
+        func model(_ n: Int) -> NetworkMapModel {
+            NetworkMapModel.build(networks: [defaultNet],
+                                  containers: (0..<n).map { container(String(format: "c%02d", $0), .running, [attach("default", "192.168.64.\($0 + 2)/24")]) },
+                                  machines: [], virtualMachines: [], vmAddresses: [:])
+        }
+        let small = NetworkMapLayout.layout(model(1), width: 1000)
+        let big = NetworkMapLayout.layout(model(32), width: 1000)
+        let zoneBig = try XCTUnwrap(big.zones.first)
+        XCTAssertGreaterThan(zoneBig.frame.height, try XCTUnwrap(small.zones.first).frame.height * 3)
+        XCTAssertLessThanOrEqual(zoneBig.frame.maxX, 1000, "chips wrap instead of widening the map")
+        for chip in big.chips { XCTAssertTrue(zoneBig.frame.contains(chip.frame), "\(chip.workloadID) outside its zone") }
+        XCTAssertEqual(big.drops.count, 32)
+        XCTAssertGreaterThanOrEqual(big.size.height, zoneBig.frame.maxY)
+        assertClean(big)
+    }
+
+    func testLayoutIsDeterministic() {
+        let a = NetworkMapLayout.layout(sample(), width: 900)
+        let b = NetworkMapLayout.layout(sample(), width: 900)
+        XCTAssertEqual(a, b)
+        // Input order doesn't matter either.
+        let shuffled = NetworkMapModel.build(
+            networks: [defaultNet, backendNet],
+            containers: [
+                container("dev-3f9a2c", .running, [attach("default", "192.168.64.10/24")]),
+                container("api", .running, [attach("backend-net", "192.168.65.4/24")]),
+                container("postgres-dev", .stopped, [], configured: ["default"]),
+                container("nginx-ingress", .running, [attach("backend-net", "192.168.65.3/24"), attach("default", "192.168.64.2/24")])
+            ],
+            machines: [MachineModel(id: "dev", status: .running, ipAddress: "192.168.64.10", containerID: "dev-3f9a2c")],
+            virtualMachines: [vm(2, "macos-15", .stopped), vm(1, "ubuntu-desktop", .running)],
+            vmAddresses: [vm(1, "", .running).id: "192.168.64.23"])
+        XCTAssertEqual(NetworkMapLayout.layout(shuffled, width: 900), a)
+    }
+
+    func testEmptyZoneStillHasRoom() throws {
+        let layout = NetworkMapLayout.layout(NetworkMapModel.build(networks: [defaultNet], containers: [], machines: [], virtualMachines: [], vmAddresses: [:]), width: 800)
+        let zone = try XCTUnwrap(layout.zones.first)
+        XCTAssertGreaterThan(zone.frame.height, 40)
+        XCTAssertTrue(layout.chips.isEmpty)
+        XCTAssertEqual(layout.uplinks.map(\.zoneID), ["net:default"])
+    }
+
+    func testOffsetsMoveZonesTheirChipsAndLines() throws {
+        let base = NetworkMapLayout.layout(sample(), width: 900)
+        let moved = base.offset(zones: ["net:backend-net": CGSize(width: 30, height: 40)], chips: ["container:nginx-ingress": CGSize(width: -20, height: 0)])
+        let z0 = try XCTUnwrap(zone(base, "net:backend-net")), z1 = try XCTUnwrap(zone(moved, "net:backend-net"))
+        XCTAssertEqual(z1.frame, z0.frame.offsetBy(dx: 30, dy: 40))
+        XCTAssertEqual(z1.wireY, z0.wireY + 40)
+        XCTAssertEqual(chip(moved, "container:api"), chip(base, "container:api")?.offsetBy(dx: 30, dy: 40))
+        XCTAssertEqual(chip(moved, "container:nginx-ingress"), chip(base, "container:nginx-ingress")?.offsetBy(dx: -20, dy: 0))
+        let drop = try XCTUnwrap(moved.drops.first { $0.workloadID == "container:nginx-ingress" && $0.zoneID == "net:backend-net" })
+        XCTAssertEqual(drop.wirePoint.y, z1.wireY)
+        XCTAssertEqual(moved.drops.first { $0.workloadID == "container:api" }?.wirePoint.y, z1.wireY)
+        XCTAssertEqual(base.offset(zones: [:], chips: [:]), base)
+    }
+
+    @MainActor
+    func testDestinationForVirtualMachineOpensItsPage() {
+        let id = UUID()
+        let preferences = AppPreferences()
+        preferences.hasCompletedFirstLaunchSetup = true
+        let state = AppState(preferences: preferences, injectedService: MockContainerRuntimeService())
+        state.open(.virtualMachine(id))
+        XCTAssertEqual(state.selectedSection, .virtualMachines)
+        XCTAssertEqual(state.selectedVirtualMachineID, id)
+    }
+}

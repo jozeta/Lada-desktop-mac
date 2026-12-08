@@ -50,6 +50,8 @@
 				Tests/UnitTests/BulkSelectionTests.swift,
 				Tests/UnitTests/SheetsAndThemeTests.swift,
 				Tests/UnitTests/ResourceGraphTests.swift,
+				Tests/UnitTests/NetworkMapModelTests.swift,
+				Tests/UnitTests/DHCPLeasesParserTests.swift,
 				Tests/UnitTests/SearchAndMachineTests.swift,
 				Tests/UnitTests/ImageLibraryCardModelTests.swift,
 				Tests/UnitTests/LibraryCardModelTests.swift,
@@ -235,7 +237,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 190;
+				CURRENT_PROJECT_VERSION = 191;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Lada/Resources/Info.plist;
@@ -243,7 +245,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.21.3;
+				MARKETING_VERSION = 1.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.lada.desktop;
 				PRODUCT_NAME = "Lada";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -258,7 +260,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 190;
+				CURRENT_PROJECT_VERSION = 191;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Lada/Resources/Info.plist;
@@ -266,7 +268,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.21.3;
+				MARKETING_VERSION = 1.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.lada.desktop;
 				PRODUCT_NAME = "Lada";
 				SWIFT_EMIT_LOC_STRINGS = YES;

@@ -90,7 +90,7 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
                     publishedPorts: [
                         PortMapping(hostAddress: "127.0.0.1", hostPort: 8080, containerPort: 80, proto: "tcp")
                     ],
-                    configuredNetworks: ["default"]
+                    configuredNetworks: ["default", "backend-net"]
                 ),
                 networks: [
                     ContainerNetworkAttachment(
@@ -99,6 +99,13 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
                         ipv4Address: "192.168.64.2/24",
                         ipv4Gateway: "192.168.64.1",
                         macAddress: "f2:42:ac:11:00:02"
+                    ),
+                    ContainerNetworkAttachment(
+                        network: "backend-net",
+                        hostname: "nginx-ingress.test.",
+                        ipv4Address: "192.168.65.3/24",
+                        ipv4Gateway: "192.168.65.1",
+                        macAddress: "f2:42:ac:11:01:03"
                     )
                 ]
             ),

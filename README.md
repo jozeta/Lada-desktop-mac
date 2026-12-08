@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.21.3** · [Changelog](CHANGELOG.md)
+**Version: 1.22.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.21.3
+## What's new in 1.22.0
 
-This section covers 1.17.0 to 1.21.3; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.22.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Network Map (1.22.0):** the Networks page has a **List | Map** switch. The map shows every network as a coloured zone with its subnet and a wire through it, and the containers, container machines and virtual machines on it hanging off the wire with their address on that network. A workload on two networks sits between the two zones with a line into each; Låda's VMs are in their own VM NAT zone. Hover, click to open, drag to rearrange. See [Networks and the Network Map](#10-networks-and-the-network-map).
 - **Updates and running VMs (1.21.3):** while an update installs, virtual machines can't be started, and a VM running right before Låda restarts gets the Save / Stop question again.
 - **Fixes (1.21.2):** installing an update no longer freezes the window while it is checked again, and a staged update with a symlink leading out of it is refused. Deleting a VM image removes only a file inside the library folder. Retry on a waiting macOS VM also falls back when the old image's file is gone, a rebuilt image library shows images on disk as downloaded, and the Activity filter keeps Container Machines and Virtual Machines apart.
 - **Safer updates and image downloads (1.21.1):** Install and Restart checks the downloaded update again, in full, right before it replaces Låda, and leftover update copies are deleted at launch. VM image downloads stop once a server sends more than the image's size. Retry on a waiting macOS VM falls back to the current macOS build when Apple's catalog has moved on.
@@ -48,7 +49,7 @@ This section covers 1.17.0 to 1.21.3; see [CHANGELOG.md](CHANGELOG.md) for every
 <tr>
 <td align="center"><img src="docs/screenshots/vm-wizard.png" width="300" alt="New VM wizard: pick an installer image"><br>New VM wizard: pick an installer image</td>
 <td align="center"><img src="docs/screenshots/vm-library.png" width="300" alt="VM Library: installer images, downloads and custom ISOs"><br>VM Library: installer images, downloads and custom ISOs</td>
-<td></td>
+<td align="center"><img src="docs/screenshots/network-map.png" width="300" alt="Network Map: which containers, container machines and VMs are on which subnet"><br>Network Map: which containers, container machines and VMs are on which subnet</td>
 </tr>
 </table>
 
@@ -134,7 +135,16 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 - **Stopped resources**: a stopped container or machine is greyed out, and **Hide Stopped** in the header removes it, along with the ports, IP addresses and Mac folders only it used; the other nodes keep their places.
 - **Interactive**: drag nodes (they keep their place), pan and zoom, hide resource types, hover for a node's configuration, and double-click to open it.
 
-### 10. Universal Search, Info Tips and Settings
+### 10. Networks and the Network Map
+
+- **List**: every `container network` with its mode, IPv4 subnet, gateway and attached containers; create (with a free-subnet suggestion), inspect, delete and prune.
+- **Map**: switch the header's **List | Map** to **Map** (Låda remembers the choice). Each network is a coloured zone with its name, IPv4 subnet (and IPv6, when it has one) and a wire. The pill at the start of the wire shows the gateway and mode (for example *gw .1 · NAT*) and has a dashed line up to **Mac · Internet**; internal (host-only) networks have no such line.
+- **What hangs off a wire**: containers, container machines and virtual machines, each with a drop line labelled with its IPv4 address on that network. The address is the one the runtime reports (`container inspect`, `machine inspect`); a stopped container shows its configured network without an address. A workload on two networks sits between the two zones with a drop line into each (zones that share workloads are placed next to each other); on three or more, it gets one drop line per wire.
+- **Låda's virtual machines** are in the purple, dashed **VM NAT (Låda)** zone. A running VM's address is shown when macOS has handed it one: Låda reads it from `/var/db/dhcpd_leases` by the VM's MAC address. Otherwise no address is shown.
+- **Networks the runtime doesn't list** (a container still names a deleted network) get a grey, dashed zone with "network not found"; workloads with no network at all go into "No network reported".
+- **How to use it**: hover a workload to light up its lines and the wires it touches (the rest dims); hover a wire for the network's subnet, gateway, mode and how many workloads are on it; click a workload to open its page. Drag a zone by its title, or drag a workload, to move it; positions are remembered on this Mac. **Hide Stopped** hides stopped containers, machines and VMs, **Fit** fits the map in the window, **Re-arrange** puts everything back in its automatic place, and zoom with a pinch or the − / + buttons (bottom right); drag the background to pan.
+
+### 11. Universal Search, Info Tips and Settings
 - **Sidebar and top bar**: the sidebar groups pages into Workloads, Library (Image Library, Compose Stacks, VM Library; click the heading to fold it, and Låda remembers it), Infrastructure and System. Låda's icon and name sit at the left of the top bar; Refresh, Settings and Search everything at its right end.
 - **Search Everything** from the toolbar (at the right end of the top bar): containers, stacks, images, container machines, volumes, networks, registries, Image Library presets and pages, each with its type, where it lives and its state. ↑↓ to move, Return to open.
 - **ⓘ Info Tips**: hover cards explain sections, settings and form fields across the app.
@@ -144,7 +154,7 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 - **Error fixes**: common failures are explained in plain words with a fix button: create a missing DNS domain, start the container system, start the builder, pull a missing image, or find a free host port.
 - **About**: version, runtime and Mac details with Copy Version Info.
 
-### 11. Menu Bar Popover
+### 12. Menu Bar Popover
 - A `MenuBarExtra` with runtime status, running containers with live CPU and memory, and one-click Open in Browser, Terminal, Start and Stop, plus New Container and Stacks.
 
 ## Updates
@@ -260,7 +270,8 @@ Lada/
 │   ├── Images/ImagesView.swift            # Local OCI image manager & layer inspector
 │   ├── ImageLibrary/ImageLibraryView.swift # Docker Hub search & 1-click preset deployment
 │   ├── Editor/DockerfileEditorView.swift  # Dockerfile Editor: completion, linter, build & run
-│   ├── Networks/NetworksView.swift        # vmnet virtual network manager
+│   ├── Networks/NetworksView.swift        # vmnet virtual network manager (List | Map)
+│   ├── Networks/NetworkMapView.swift      # Network Map: subnet zones, wires, workloads and addresses
 │   ├── Volumes/VolumesView.swift          # Ext4 sparse volume & VirtioFS manager
 │   ├── Machines/MachinesView.swift        # Container Machines list and New Container Machine
 │   ├── Machines/MachineDetailView.swift   # Machine inspector (overview, terminal, files, logs, settings)

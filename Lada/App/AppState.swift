@@ -197,6 +197,10 @@ public final class AppState: ObservableObject {
         return coordinator
     }()
     @Published public var selectedVirtualMachineID: UUID?
+    /// Running VMs' addresses on macOS's NAT, from its DHCP leases (Network Map).
+    @Published public internal(set) var vmNetworkAddresses: [UUID: String] = [:]
+    /// The Network Map's drags, zoom and pan.
+    public let networkMap: NetworkMapState
 
     /// Låda's own updates from GitHub Releases (`MockUpdateService` with the mock runtime injected).
     public let updateService: any UpdateService
@@ -248,6 +252,8 @@ public final class AppState: ObservableObject {
         // With the mock runtime injected (tests, snapshots) the VM section shows mock VMs too.
         self.virtualMachines = virtualMachineService
             ?? (injectedService is MockContainerRuntimeService ? MockVirtualMachineService.withSampleMachines() : LiveVirtualMachineService())
+        // Tests and snapshots neither read nor save the user's map arrangement.
+        self.networkMap = NetworkMapState(defaults: injectedService == nil ? .standard : nil)
         let usesMockUpdates = injectedService is MockContainerRuntimeService
         let updater: any UpdateService = usesMockUpdates ? MockUpdateService() : LiveUpdateService()
         if !usesMockUpdates {
@@ -581,6 +587,9 @@ public final class AppState: ObservableObject {
         case .libraryImage(let name):
             pendingLibrarySearch = name
             selectedSection = .imageLibrary
+        case .virtualMachine(let id):
+            selectedSection = .virtualMachines
+            selectedVirtualMachineID = id
         case .section(let section):
             selectedSection = section
         }
@@ -592,6 +601,11 @@ public final class AppState: ObservableObject {
 
     /// Assigns only when the value changed, so an unchanged poll result doesn't publish (each
     /// publish re-renders every view observing `AppState`).
+    /// Re-reads the running VMs' NAT addresses (a small file read; never fails).
+    public func refreshVMNetworkAddresses() async {
+        assignIfChanged(\.vmNetworkAddresses, await virtualMachines.networkAddresses())
+    }
+
     func assignIfChanged<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<AppState, T>, _ value: T) {
         if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
@@ -681,6 +695,8 @@ public final class AppState: ObservableObject {
             installation: self.installation,
             systemStatus: status
         ))
+
+        await refreshVMNetworkAddresses()
 
         guard self.installation.isInstalled else {
             if isUserInitiated {

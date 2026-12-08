@@ -24,35 +24,45 @@ public struct NetworksView: View {
     }
 
     public var body: some View {
-        HSplitView {
-            VStack(spacing: 0) {
-                headerBar
-                if appState.networks.isEmpty {
-                    NordicEmptyState(
-                        icon: .networks,
-                        title: "No Container Networks",
-                        description: "Create isolated vmnet bridge networks with custom IPv4/IPv6 CIDR subnets and container-to-container DNS resolution.",
-                        primaryActionTitle: "Create Network",
-                        onPrimaryAction: { showCreateSheet = true }
-                    )
-                } else {
-                    networkTable
+        Group {
+            if appState.preferences.networksShowMap {
+                VStack(spacing: 0) {
+                    headerBar
+                    NetworkMapView(appState: appState)
                 }
-            }
-            .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
-
-            if let selectedId = appState.selectedNetworkID,
-               let network = appState.networks.first(where: { $0.id == selectedId }) {
-                networkInspector(for: network)
-                    .frame(minWidth: 400, idealWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                NordicEmptyState(
-                    icon: .networks,
-                    title: "Select a Network",
-                    description: "Choose a network from the list to inspect its IPv4/IPv6 CIDR subnets, gateway, plugin, and attached containers."
-                )
-                .frame(minWidth: 400, idealWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.clear)
+                HSplitView {
+                    VStack(spacing: 0) {
+                        headerBar
+                        if appState.networks.isEmpty {
+                            NordicEmptyState(
+                                icon: .networks,
+                                title: "No Container Networks",
+                                description: "Create isolated vmnet bridge networks with custom IPv4/IPv6 CIDR subnets and container-to-container DNS resolution.",
+                                primaryActionTitle: "Create Network",
+                                onPrimaryAction: { showCreateSheet = true }
+                            )
+                        } else {
+                            networkTable
+                        }
+                    }
+                    .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+
+                    if let selectedId = appState.selectedNetworkID,
+                       let network = appState.networks.first(where: { $0.id == selectedId }) {
+                        networkInspector(for: network)
+                            .frame(minWidth: 400, idealWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        NordicEmptyState(
+                            icon: .networks,
+                            title: "Select a Network",
+                            description: "Choose a network from the list to inspect its IPv4/IPv6 CIDR subnets, gateway, plugin, and attached containers."
+                        )
+                        .frame(minWidth: 400, idealWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.clear)
+                    }
+                }
             }
         }
         .onAppear {
@@ -128,16 +138,30 @@ public struct NetworksView: View {
             Text(verbatim: "Networks (\(appState.networks.count))")
                 .font(NordicTheme.subtitleFont)
                 .foregroundStyle(NordicTheme.primaryText)
+            Picker("View", selection: $appState.preferences.networksShowMap) {
+                Text("List").tag(false)
+                Text("Map").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .controlSize(.small)
+            .help("Show the networks as a list or as a map of what is attached to each")
+            .accessibilityIdentifier(AccessibilityID.networksViewMode)
             if !appState.capabilities.networkManagement.isEnabledByDefault {
                 NordicStatusBadge(label: appState.capabilities.networkManagement.statusDescription, tone: .warning)
             }
             Spacer()
-            Button {
-                confirmPruneUnused = true
-            } label: {
-                Label("Prune Unused", systemImage: "sparkles")
+            if appState.preferences.networksShowMap {
+                NetworkMapControls(state: appState.networkMap)
+            } else {
+                Button {
+                    confirmPruneUnused = true
+                } label: {
+                    Label("Prune Unused", systemImage: "sparkles")
+                }
+                .controlSize(.small)
             }
-            .controlSize(.small)
 
             Button {
                 createName = ""

@@ -24,6 +24,7 @@ public struct UniversalSearchResult: Identifiable, Equatable, Sendable {
         case network(String)
         case registry
         case libraryImage(String)
+        case virtualMachine(UUID)
         case section(NavigationSection)
     }
 

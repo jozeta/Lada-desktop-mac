@@ -195,6 +195,14 @@ public final class MockVirtualMachineService: VirtualMachineService {
 }
 
 extension MockVirtualMachineService {
+    /// The address the sample Linux VM gets while it runs (mock only).
+    public static let sampleLinuxAddress = (id: UUID(uuidString: "7A1F0C55-2B1E-4B7A-9C11-000000000001")!, ip: "192.168.64.23")
+
+    public func networkAddresses() async -> [UUID: String] {
+        guard machine(Self.sampleLinuxAddress.id)?.state.isActive == true else { return [:] }
+        return [Self.sampleLinuxAddress.id: Self.sampleLinuxAddress.ip]
+    }
+
     fileprivate func refuseWhileBlocked() throws {
         if let startBlockedReason { throw VMErrors.failure(startBlockedReason) }
     }

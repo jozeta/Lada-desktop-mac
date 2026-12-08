@@ -6,6 +6,24 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-08
+
+### Added
+
+- Network Map: the Networks page has a List | Map switch (remembered). Every network is a
+  coloured zone with its name, IPv4 (and IPv6) subnet and a wire, with a gateway pill ("gw .1 ·
+  NAT") linked to Mac · Internet (internal networks have no link). Containers, container machines
+  and virtual machines hang off the wire with a drop line labelled with their reported IPv4
+  address on that network; a workload on two networks sits between the two zones with a line into
+  each, and on three or more gets one line per wire. Låda's VMs are in a VM NAT (Låda) zone, with
+  the address macOS's DHCP leases (`/var/db/dhcpd_leases`, matched by the VM's MAC address)
+  report for a running VM. Networks a container names that no longer exist get a "network not
+  found" zone. Hover a workload to highlight what it touches, hover a wire for the network's
+  details, click to open, drag zones and workloads (positions remembered on this Mac), Hide
+  Stopped, Fit, Re-arrange, zoom and pan
+- Mock Sandbox: `nginx-ingress` is also on `backend-net` (192.168.65.3), and the running sample
+  Linux VM reports 192.168.64.23
+
 ## [1.21.3] - 2026-12-08
 
 ### Fixed
