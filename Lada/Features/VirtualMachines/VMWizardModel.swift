@@ -131,11 +131,13 @@ struct VMWizardModel: Equatable {
     // MARK: Result
 
     /// "Downloads 17.8 GB first, then installs macOS" when the chosen image isn't in the library
-    /// yet; the size only when the catalog reports one.
-    func downloadNote(catalog: [VMImageCatalogEntry], library: [VMImageLibraryEntry]) -> String? {
-        guard case .catalog(let catalogID)? = image,
-              !library.contains(where: { $0.catalogID == catalogID }),
-              let entry = catalog.first(where: { $0.id == catalogID }) else { return nil }
+    /// yet (or its file is gone); the size only when the catalog reports one.
+    func downloadNote(catalog: [VMImageCatalogEntry], library: [VMImageLibraryEntry],
+                      isMissing: (VMImageLibraryEntry) -> Bool) -> String? {
+        guard case .catalog(let catalogID)? = image else { return nil }
+        if let stored = VMImageLibraryEntry.matching(catalogID: catalogID, catalog: catalog, library: library),
+           !isMissing(stored) { return nil }
+        guard let entry = catalog.first(where: { $0.id == catalogID }) else { return nil }
         let what = entry.sizeBytes.map(Self.sizeText) ?? "the image"
         let then = entry.kind == .macOS ? "installs macOS" : "starts the installer"
         return "Downloads \(what) first, then \(then)"

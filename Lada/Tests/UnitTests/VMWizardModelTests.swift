@@ -166,22 +166,47 @@ final class VMWizardModelTests: XCTestCase {
         var model = ready(.macOS)
         model.image = .catalog("mac")
         let sized = [catalogEntry(id: "mac", kind: .macOS, size: 17_800_000_000)]
-        XCTAssertEqual(model.downloadNote(catalog: sized, library: []), "Downloads 17.8 GB first, then installs macOS")
+        XCTAssertEqual(model.downloadNote(catalog: sized, library: [], isMissing: { _ in false }), "Downloads 17.8 GB first, then installs macOS")
         let unknown = [catalogEntry(id: "mac", kind: .macOS, size: nil)]
-        XCTAssertEqual(model.downloadNote(catalog: unknown, library: []), "Downloads the image first, then installs macOS")
+        XCTAssertEqual(model.downloadNote(catalog: unknown, library: [], isMissing: { _ in false }), "Downloads the image first, then installs macOS")
     }
 
     func testDownloadNoteForLinuxAndForImagesAlreadyHere() {
         var model = ready(.linux)
         model.image = .catalog("ubuntu")
         let catalog = [catalogEntry(id: "ubuntu", kind: .linux, size: 2_900_000_000)]
-        XCTAssertEqual(model.downloadNote(catalog: catalog, library: []), "Downloads 2.9 GB first, then starts the installer")
+        XCTAssertEqual(model.downloadNote(catalog: catalog, library: [], isMissing: { _ in false }), "Downloads 2.9 GB first, then starts the installer")
         let downloaded = VMImageLibraryEntry(
             id: UUID(), catalogID: "ubuntu", kind: .linux, displayName: "Ubuntu", version: nil, fileName: "u.iso",
             customPath: nil, checksum: nil, sizeBytes: nil, addedAt: Date(), isCustom: false)
-        XCTAssertNil(model.downloadNote(catalog: catalog, library: [downloaded]))
+        XCTAssertNil(model.downloadNote(catalog: catalog, library: [downloaded], isMissing: { _ in false }))
         model.image = .library(downloaded.id)
-        XCTAssertNil(model.downloadNote(catalog: catalog, library: [downloaded]))
+        XCTAssertNil(model.downloadNote(catalog: catalog, library: [downloaded], isMissing: { _ in false }))
+    }
+
+    /// An index rebuilt from the folder lost its catalog ids; the file name still ties the entry to
+    /// its catalog image. One whose file is gone still needs a download.
+    func testDownloadNoteMatchesRebuiltEntriesAndChecksTheFile() {
+        var model = ready(.linux)
+        model.image = .catalog("ubuntu")
+        let catalog = [catalogEntry(id: "ubuntu", kind: .linux, size: 2_900_000_000)]
+        let rebuilt = VMImageLibraryEntry(
+            id: UUID(), catalogID: nil, kind: .linux, displayName: "ubuntu.iso", version: nil, fileName: "ubuntu.iso",
+            customPath: nil, checksum: nil, sizeBytes: nil, addedAt: Date(), isCustom: false)
+        XCTAssertNil(model.downloadNote(catalog: catalog, library: [rebuilt], isMissing: { _ in false }))
+        XCTAssertEqual(model.downloadNote(catalog: catalog, library: [rebuilt], isMissing: { _ in true }),
+                       "Downloads 2.9 GB first, then starts the installer")
+    }
+
+    func testImageRowsShowARebuiltEntryAsDownloaded() {
+        let ubuntu = catalogEntry(id: "ubuntu-26.04-desktop", kind: .linux, size: 2_900_000_000)
+        let rebuilt = VMImageLibraryEntry(
+            id: UUID(), catalogID: nil, kind: .linux, displayName: "ubuntu-26.04-desktop.iso", version: nil,
+            fileName: "ubuntu-26.04-desktop.iso", customPath: nil, checksum: nil, sizeBytes: nil, addedAt: Date(), isCustom: false)
+        let rows = VMWizardImageRow.rows(kind: .linux, catalog: [ubuntu], library: [rebuilt], downloads: [:], isMissing: { _ in false })
+        XCTAssertEqual(rows.first { $0.catalogID == ubuntu.id }?.status, .downloaded)
+        XCTAssertEqual(rows.first { $0.catalogID == ubuntu.id }?.libraryEntry, rebuilt)
+        XCTAssertFalse(rows.contains { $0.id == "library:\(rebuilt.id.uuidString)" }, "listed once, as the catalog image")
     }
 
     // MARK: Image list rows

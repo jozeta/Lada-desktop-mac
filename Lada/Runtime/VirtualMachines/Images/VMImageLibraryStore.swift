@@ -19,6 +19,14 @@ public struct VMImageLibraryEntry: Codable, Equatable, Identifiable, Sendable {
     /// Added by the owner from a file of their own: removing it never deletes the file.
     public var isCustom: Bool
 
+    /// The library entry for a catalog image: by catalog id, else (an index rebuilt from the folder
+    /// lost its catalog ids) a library file with the catalog's upstream file name.
+    static func matching(catalogID: String, catalog: [VMImageCatalogEntry], library: [VMImageLibraryEntry]) -> VMImageLibraryEntry? {
+        if let entry = library.first(where: { $0.catalogID == catalogID }) { return entry }
+        guard let fileName = catalog.first(where: { $0.id == catalogID })?.fileName else { return nil }
+        return library.first { $0.catalogID == nil && $0.customPath == nil && $0.fileName == fileName }
+    }
+
     /// `.iso`/`.img` are Linux installers, `.ipsw` macOS restore images; anything else isn't offered.
     static func kind(forFileExtension ext: String) -> VMKind? {
         switch ext.lowercased() {
@@ -54,7 +62,9 @@ final class VMImageLibraryStore {
         guard FileManager.default.fileExists(atPath: indexURL.path) else { return }
         do {
             let index = try Self.decoder.decode(Index.self, from: Data(contentsOf: indexURL))
-            entries = index.entries
+            // library.json is a file anyone running as this user can edit: an entry must name a
+            // file directly inside the folder, or a path of its own.
+            entries = index.entries.filter(Self.hasUsableLocation)
             adoptedRestoreImages = index.adoptedRestoreImages
         } catch {
             recoverFromCorruptIndex(error)
@@ -66,6 +76,13 @@ final class VMImageLibraryStore {
     func fileURL(for entry: VMImageLibraryEntry) -> URL {
         if let customPath = entry.customPath { return URL(fileURLWithPath: customPath) }
         return folder.appendingPathComponent(entry.fileName ?? "")
+    }
+
+    /// A custom path, or a plain file name (no folder, not hidden, not `.`/`..`).
+    static func hasUsableLocation(_ entry: VMImageLibraryEntry) -> Bool {
+        if entry.customPath != nil { return true }
+        guard let name = entry.fileName else { return false }
+        return !name.isEmpty && !name.contains("/") && !name.hasPrefix(".")
     }
 
     func isMissing(_ entry: VMImageLibraryEntry) -> Bool {
@@ -94,11 +111,22 @@ final class VMImageLibraryStore {
 
     func remove(id: UUID, deleteFile: Bool) throws {
         guard let entry = entries.first(where: { $0.id == id }) else { return }
-        if deleteFile {
-            let url = fileURL(for: entry)
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        if deleteFile, let url = deletableFile(for: entry) {
+            try FileManager.default.removeItem(at: url)
         }
         try save(entries.filter { $0.id != id }, adopted: adoptedRestoreImages)
+    }
+
+    /// The file `remove` may delete: a regular file (not a link or folder) directly inside the
+    /// library folder, or an adopted restore image's regular `.ipsw` file. Anything else stays.
+    private func deletableFile(for entry: VMImageLibraryEntry) -> URL? {
+        guard !entry.isCustom, Self.hasUsableLocation(entry) else { return nil }
+        let url = fileURL(for: entry)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
+        if entry.customPath != nil { return url.pathExtension.lowercased() == "ipsw" ? url : nil }
+        let parent = url.deletingLastPathComponent().standardizedFileURL.path
+        return parent == folder.standardizedFileURL.path ? url : nil
     }
 
     /// Adds the `.ipsw` files of the old restore-image folder as in-place entries. Runs once: the
@@ -155,7 +183,8 @@ final class VMImageLibraryStore {
         }
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         let rebuilt = files.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { file -> VMImageLibraryEntry? in
-            guard let kind = VMImageLibraryEntry.kind(forFileExtension: file.pathExtension) else { return nil }
+            guard !file.lastPathComponent.hasPrefix("."),
+                  let kind = VMImageLibraryEntry.kind(forFileExtension: file.pathExtension) else { return nil }
             let parsed = Self.restoreImageName(file.lastPathComponent)
             return VMImageLibraryEntry(
                 id: UUID(), catalogID: nil, kind: kind,

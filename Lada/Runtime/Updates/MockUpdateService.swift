@@ -12,6 +12,8 @@ public final class MockUpdateService: UpdateService {
     /// What `download` throws, e.g. a dropped connection.
     public var downloadError: Error?
     public var relaunchError: UpdateError?
+    /// The fractions `download` reports, in order (a late, lower one acts like an out-of-order callback).
+    public var progressSteps: [Double] = [1]
     public private(set) var downloadedAssets: [ReleaseInfo.Asset] = []
     public private(set) var installs: [(app: URL, bundleURL: URL)] = []
     public private(set) var relaunches: [URL] = []
@@ -49,7 +51,7 @@ public final class MockUpdateService: UpdateService {
     public func download(_ asset: ReleaseInfo.Asset, progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
         downloadedAssets.append(asset)
         if let downloadError { throw downloadError }
-        progress(1)
+        for step in progressSteps { progress(step) }
         return FileManager.default.temporaryDirectory.appendingPathComponent("LadaMockUpdate/\(asset.name)")
     }
 
@@ -57,7 +59,7 @@ public final class MockUpdateService: UpdateService {
         try verificationOutcome.get()
     }
 
-    public func install(_ app: URL, replacing bundleURL: URL) throws {
+    public func install(_ app: URL, replacing bundleURL: URL) async throws {
         if let installError { throw installError }
         installs.append((app, bundleURL))
     }

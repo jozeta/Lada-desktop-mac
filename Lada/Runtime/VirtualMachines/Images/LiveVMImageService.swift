@@ -94,10 +94,7 @@ final class LiveVMImageService: VMImageService {
     // MARK: Library
 
     func libraryEntry(forCatalogID catalogID: String) -> VMImageLibraryEntry? {
-        if let entry = library.first(where: { $0.catalogID == catalogID }) { return entry }
-        // An index rebuilt from the folder lost its catalog ids; the upstream file name still matches.
-        guard let fileName = catalog.first(where: { $0.id == catalogID })?.fileName else { return nil }
-        return library.first { $0.customPath == nil && $0.fileName == fileName }
+        VMImageLibraryEntry.matching(catalogID: catalogID, catalog: catalog, library: library)
     }
 
     func fileURL(for entry: VMImageLibraryEntry) -> URL { store.fileURL(for: entry) }
@@ -388,7 +385,7 @@ enum VMImageCatalogLoader {
 
 /// Streams one image into its `.partial` file with a data task, appending to bytes already there
 /// when the server answers a range request with 206.
-private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     struct Probe: Sendable {
         var status: Int
         var length: Int64?
@@ -411,8 +408,11 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
     private var failure: Error?
     private var overran = false
 
-    private init(entry: VMImageCatalogEntry, destination: URL, offset: Int64, total: Int64?,
-                 onProgress: @escaping @Sendable (Int64, Int64?) -> Void) {
+    /// The first problem this download ran into (tests).
+    var recordedFailure: Error? { lock.withLock { failure } }
+
+    init(entry: VMImageCatalogEntry, destination: URL, offset: Int64, total: Int64?,
+         onProgress: @escaping @Sendable (Int64, Int64?) -> Void) {
         self.entry = entry
         self.destination = destination
         self.offset = offset
@@ -468,6 +468,11 @@ private final class VMImageDownloader: NSObject, URLSessionDataDelegate, @unchec
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        // A refused redirect arrives here as the redirect answer itself; keep the reason it gave.
+        if lock.withLock({ failure != nil }) {
+            completionHandler(.cancel)
+            return
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let length = response.expectedContentLength > 0 ? response.expectedContentLength : nil
         do {

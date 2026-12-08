@@ -275,7 +275,8 @@ struct CreateVMSheet: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .nordicSurface()
-            if let note = model.downloadNote(catalog: appState.vmImages.catalog, library: appState.vmImages.library) {
+            if let note = model.downloadNote(catalog: appState.vmImages.catalog, library: appState.vmImages.library,
+                                              isMissing: appState.vmImages.isMissing) {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.down.circle").foregroundStyle(accent)
                     Text("\(note). The virtual machine appears in the list at once and continues by itself when the download finishes.")

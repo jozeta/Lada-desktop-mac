@@ -388,14 +388,28 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: zip.path))
     }
 
-    func testInstallRefusesAppOutsideWorkFolderWithoutTouchingAnything() throws {
+    /// `install` is async; XCTAssertThrowsError takes no `await`.
+    private func assertInstallFails(_ service: LiveUpdateService, _ app: URL, replacing installed: URL,
+                                    file: StaticString = #filePath, line: UInt = #line,
+                                    _ check: (UpdateError) -> Void = { _ in }) async {
+        do {
+            try await service.install(app, replacing: installed)
+            XCTFail("install must be refused", file: file, line: line)
+        } catch let error as UpdateError {
+            check(error)
+        } catch {
+            XCTFail("unexpected \(error)", file: file, line: line)
+        }
+    }
+
+    func testInstallRefusesAppOutsideWorkFolderWithoutTouchingAnything() async throws {
         let source = try scratch()
         try makeApp(named: "Lada.app", in: source)
         let target = try scratch()
         try makeApp(named: "Lada.app", in: target, version: "1.17.1")
         let installed = target.appendingPathComponent("Lada.app")
 
-        XCTAssertThrowsError(try service().install(source.appendingPathComponent("Lada.app"), replacing: installed))
+        await assertInstallFails(service(), source.appendingPathComponent("Lada.app"), replacing: installed)
         XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1")
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.appendingPathComponent("Lada.app").path))
     }
@@ -404,8 +418,13 @@ final class LiveUpdateServiceFileTests: XCTestCase {
     private final class SwitchableReader: CodeSignatureReading, @unchecked Sendable {
         var valid = true
         private(set) var checkedPaths: [String] = []
+        private(set) var checkedOnMainThread: [Bool] = []
         func teamID(of url: URL) throws -> String? { "ABCDE12345" }
-        func isValid(_ url: URL) -> Bool { checkedPaths.append(url.path); return valid }
+        func isValid(_ url: URL) -> Bool {
+            checkedPaths.append(url.path)
+            checkedOnMainThread.append(Thread.isMainThread)
+            return valid
+        }
         func isNotarized(_ url: URL) -> Bool { true }
         func satisfiesUpdateRequirement(_ url: URL, teamID: String, bundleID: String) -> Bool { valid }
     }
@@ -429,8 +448,8 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         let installed = target.appendingPathComponent("Lada.app")
 
         reader.valid = false
-        XCTAssertThrowsError(try service.install(app, replacing: installed)) { error in
-            guard case .installFailed = error as? UpdateError else { return XCTFail("\(error)") }
+        await assertInstallFails(service, app, replacing: installed) { error in
+            guard case .installFailed = error else { return XCTFail("\(error)") }
         }
         XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1", "nothing is replaced")
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "the refused update is deleted")
@@ -446,7 +465,7 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         try makeApp(named: "Lada.app", in: target, version: "1.17.1")
         let installed = target.appendingPathComponent("Lada.app")
 
-        XCTAssertThrowsError(try service.install(app, replacing: installed))
+        await assertInstallFails(service, app, replacing: installed)
         XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1")
     }
 
@@ -458,7 +477,7 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         try makeApp(named: "Lada.app", in: target, version: "1.17.1")
         let installed = target.appendingPathComponent("Lada.app")
 
-        XCTAssertThrowsError(try service().install(folder.appendingPathComponent("extracted/Lada.app"), replacing: installed))
+        await assertInstallFails(service(), folder.appendingPathComponent("extracted/Lada.app"), replacing: installed)
         XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1")
     }
 
@@ -469,11 +488,86 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         try makeApp(named: "Lada.app", in: target, version: "1.17.1")
         let installed = target.appendingPathComponent("Lada.app")
 
-        try service.install(app, replacing: installed)
+        try await service.install(app, replacing: installed)
         XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.18.0")
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
         XCTAssertEqual(reader.checkedPaths.count, 2, "checked once after unpacking and once more when staged")
+        XCTAssertEqual(reader.checkedOnMainThread, [false, false], "both checks (and the move) run off the main actor")
         XCTAssertFalse(reader.checkedPaths.last?.contains(LiveUpdateService.workFolderPrefix) ?? true, "the last check ran on the staged copy")
+    }
+
+    func testInstallRefusesAStagedAppThatBecameASymlink() async throws {
+        let (service, app, _) = try await extractedUpdate(reader: SwitchableReader())
+        // Swapped after verification for a link to a look-alike elsewhere.
+        let elsewhere = try scratch()
+        try makeApp(named: "Lada.app", in: elsewhere)
+        try FileManager.default.removeItem(at: app)
+        try FileManager.default.createSymbolicLink(at: app, withDestinationURL: elsewhere.appendingPathComponent("Lada.app"))
+        let target = try scratch()
+        try makeApp(named: "Lada.app", in: target, version: "1.17.1")
+        let installed = target.appendingPathComponent("Lada.app")
+
+        await assertInstallFails(service, app, replacing: installed) { error in
+            guard case .installFailed = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1")
+        let values = try installed.resourceValues(forKeys: [.isSymbolicLinkKey])
+        XCTAssertNotEqual(values.isSymbolicLink, true)
+    }
+
+    func testInstallRefusesAStagedTreeWithALinkOutOfIt() async throws {
+        let (service, app, _) = try await extractedUpdate(reader: SwitchableReader())
+        try FileManager.default.createSymbolicLink(atPath: app.appendingPathComponent("Contents/escape").path,
+                                                   withDestinationPath: "/etc/passwd")
+        let target = try scratch()
+        try makeApp(named: "Lada.app", in: target, version: "1.17.1")
+        let installed = target.appendingPathComponent("Lada.app")
+
+        await assertInstallFails(service, app, replacing: installed) { error in
+            guard case .installFailed = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(LiveUpdateService.bundleInfo(of: installed).version, "1.17.1")
+    }
+
+    /// `x/..` reads as "stay here" but, with `x` a link two levels up, really climbs three.
+    func testChainedSymlinksThatEscapeAreRefused() throws {
+        let root = try scratch()
+        let deep = root.appendingPathComponent("Lada.app/Contents/A/B")
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: deep.appendingPathComponent("x").path, withDestinationPath: "../..")
+        try FileManager.default.createSymbolicLink(atPath: deep.appendingPathComponent("escape").path,
+                                                   withDestinationPath: "x/../../../..")
+        XCTAssertThrowsError(try LiveUpdateService.checkExtractedTree(root)) { error in
+            XCTAssertEqual(error as? UpdateError, .unexpectedItems)
+        }
+
+    }
+
+    /// Read as text, a link to a name that doesn't exist (yet) seems to stay inside. Outside
+    /// `/private` (where the temporary folder is), path standardizing doesn't refuse it by accident.
+    func testChainedSymlinkToAMissingNameOutsideIsRefused() throws {
+        let build = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../.build/lada-link-test-\(UUID().uuidString)").standardizedFileURL
+        try FileManager.default.createDirectory(at: build, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: build) }
+        let deep = build.appendingPathComponent("root/Lada.app/Contents/A/B")
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: deep.appendingPathComponent("x").path, withDestinationPath: "../..")
+        try FileManager.default.createSymbolicLink(atPath: deep.appendingPathComponent("later").path,
+                                                   withDestinationPath: "x/../../../../planted")
+        XCTAssertThrowsError(try LiveUpdateService.checkExtractedTree(build.appendingPathComponent("root"))) { error in
+            XCTAssertEqual(error as? UpdateError, .unexpectedItems)
+        }
+    }
+
+    func testChainedSymlinksThatStayInsideAreAllowed() throws {
+        let root = try scratch()
+        let deep = root.appendingPathComponent("Lada.app/Contents/A/B")
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: root.appendingPathComponent("Lada.app/Contents/file"))
+        try FileManager.default.createSymbolicLink(atPath: deep.appendingPathComponent("x").path, withDestinationPath: "../..")
+        try FileManager.default.createSymbolicLink(atPath: deep.appendingPathComponent("ok").path, withDestinationPath: "x/file")
+        XCTAssertEqual(try LiveUpdateService.checkExtractedTree(root).map(\.lastPathComponent), ["Lada.app"])
     }
 
     func testLaunchCleanupRemovesOnlyStaleUpdateFolders() throws {
@@ -553,7 +647,7 @@ final class LiveUpdateServiceFileTests: XCTestCase {
         } catch let error as UpdateError {
             XCTAssertEqual(error, .notNotarized)
         }
-        try mock.install(URL(fileURLWithPath: "/tmp/x/Lada.app"), replacing: URL(fileURLWithPath: "/Applications/Lada.app"))
+        try await mock.install(URL(fileURLWithPath: "/tmp/x/Lada.app"), replacing: URL(fileURLWithPath: "/Applications/Lada.app"))
         try await mock.relaunch(URL(fileURLWithPath: "/Applications/Lada.app"))
         XCTAssertEqual(mock.installs.count, 1)
         XCTAssertEqual(mock.relaunches.count, 1)

@@ -223,6 +223,9 @@ final class VMImageServiceMockTests: XCTestCase {
         XCTAssertTrue(VMImageNetworkPolicy.allows(URL(string: "https://updates.cdn-apple.com/a.ipsw")!))
         XCTAssertTrue(VMImageNetworkPolicy.allows(URL(string: "https://dl.fedoraproject.org/pub/a.iso")!))
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "http://cdimage.ubuntu.com/a.iso")!))
+        // Fedora images come from dl.fedoraproject.org; its mirror-handing host isn't used at all.
+        XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "https://download.fedoraproject.org/pub/a.iso")!))
+        XCTAssertEqual(VMImageNetworkPolicy.mirrorRedirectHosts, ["cdimage.debian.org"])
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "https://example.com/a.iso")!))
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "https://cdimage.ubuntu.com.example.com/a.iso")!))
     }
@@ -243,19 +246,19 @@ final class VMImageServiceMockTests: XCTestCase {
     func testImageRedirectFromMirrorHandingHostsIsAllowed() {
         XCTAssertTrue(redirect("https://cdimage.debian.org/debian-cd/current/arm64/iso-cd/debian-13.8.0-arm64-netinst.iso",
                                "https://mirror.example.org/debian-cd/debian-13.8.0-arm64-netinst.iso", .image))
-        XCTAssertTrue(redirect("https://download.fedoraproject.org/pub/a.iso", "https://mirror.example.org/fedora/a.iso", .image))
     }
 
     func testImageRedirectFromOtherHostsStaysOnTheAllowlist() {
         XCTAssertFalse(redirect("https://updates.cdn-apple.com/a.ipsw", "https://evil.example.com/a.ipsw", .image))
         XCTAssertFalse(redirect("https://cdimage.ubuntu.com/a.iso", "https://mirror.example.org/a.iso", .image))
         XCTAssertFalse(redirect("https://dl.fedoraproject.org/pub/a.iso", "https://mirror.example.org/a.iso", .image))
+        XCTAssertFalse(redirect("https://download.fedoraproject.org/pub/a.iso", "https://mirror.example.org/fedora/a.iso", .image))
         XCTAssertTrue(redirect("https://mesu.apple.com/a.ipsw", "https://updates.cdn-apple.com/a.ipsw", .image))
     }
 
     func testHTTPRedirectIsAlwaysRefused() {
         XCTAssertFalse(redirect("https://cdimage.debian.org/a.iso", "http://mirror.example.org/a.iso", .image))
-        XCTAssertFalse(redirect("https://download.fedoraproject.org/a.iso", "http://download.fedoraproject.org/a.iso", .image))
+        XCTAssertFalse(redirect("https://dl.fedoraproject.org/a.iso", "http://dl.fedoraproject.org/a.iso", .image))
         XCTAssertFalse(redirect("https://updates.cdn-apple.com/a.ipsw", "http://updates.cdn-apple.com/a.ipsw", .image))
         XCTAssertFalse(redirect("https://cdimage.debian.org/a.iso", "http://cdimage.debian.org/a.iso", .trustAnchor))
     }
@@ -333,5 +336,30 @@ final class VMImageServiceMockTests: XCTestCase {
         XCTAssertEqual(entry.version, "43-1.6")
         XCTAssertNil(entry.sizeBytes)
         XCTAssertEqual(entry.checksum, .sha256(String(repeating: "d", count: 64)))
+    }
+}
+
+@MainActor
+final class VMImageDownloaderTests: XCTestCase {
+    /// A refused redirect hands the redirect answer itself (302) to the delegate; the reason given
+    /// must stay "redirected to …", not "the server answered 302".
+    func testRefusedRedirectKeepsItsReason() throws {
+        let entry = try XCTUnwrap(MockVMImageService.sampleCatalog.first { $0.kind == .linux })
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-downloader-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let downloader = VMImageDownloader(entry: entry, destination: folder.appendingPathComponent("x.partial"),
+                                           offset: 0, total: nil, onProgress: { _, _ in })
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: entry.downloadURL)
+        let redirect = try XCTUnwrap(HTTPURLResponse(url: entry.downloadURL, statusCode: 302, httpVersion: nil,
+                                                     headerFields: ["Location": "https://evil.example.com/x.iso"]))
+        downloader.urlSession(session, task: task, willPerformHTTPRedirection: redirect,
+                              newRequest: URLRequest(url: URL(string: "https://evil.example.com/x.iso")!)) { XCTAssertNil($0) }
+        downloader.urlSession(session, dataTask: task, didReceive: redirect) { XCTAssertEqual($0, .cancel) }
+
+        let message = try XCTUnwrap(downloader.recordedFailure).localizedDescription
+        XCTAssertTrue(message.contains("redirected to evil.example.com"), message)
     }
 }

@@ -127,8 +127,11 @@ public final class UpdateController: ObservableObject {
         let zip: URL
         do {
             zip = try await service.download(asset) { [weak self] fraction in
-                guard let self, case .downloading = self.state else { return }
-                self.state = .downloading(version: version, progress: min(max(fraction, 0), 1))
+                // Reports can arrive out of order (the last one is delivered directly); never go back.
+                guard let self, case .downloading(_, let shown) = self.state else { return }
+                let value = min(max(fraction, 0), 1)
+                guard value > shown else { return }
+                self.state = .downloading(version: version, progress: value)
             }
         } catch {
             let message = Self.message(for: error)
@@ -165,7 +168,7 @@ public final class UpdateController: ObservableObject {
             return
         }
         do {
-            try service.install(app, replacing: bundleURL)
+            try await service.install(app, replacing: bundleURL)
         } catch {
             abortInstall(version: version, title: "Not Installed", error: error)
             return

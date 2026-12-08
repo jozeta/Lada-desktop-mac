@@ -6,6 +6,30 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.21.2] - 2026-12-08
+
+### Security
+
+- Updater: the install (moving the update next to Låda and checking it again) runs off the main
+  thread, and the staged copy is refused when it is a symlink or holds a symlink that leads out of
+  it; symlinks in an update are resolved through the file system (chained links included), and one
+  that doesn't resolve is refused
+- VM image library: entries in `library.json` whose file name leaves the library folder (empty,
+  with a `/`, or starting with `.`) are dropped on load, and Delete removes only a regular file
+  directly inside the library folder (or an adopted restore image's `.ipsw` file)
+- VM image downloads: `download.fedoraproject.org` is no longer an allowed or mirror-handing host
+  (Fedora images come from `dl.fedoraproject.org`); only `cdimage.debian.org` hands out mirrors
+
+### Fixed
+
+- Retry on a waiting macOS VM uses the current build when the old image's library file is gone
+- Activity: the Container Machines filter no longer also shows Virtual Machines events; events
+  logged as "Machines" by earlier versions still show under Container Machines
+- A refused VM image redirect is reported as such, not as "The server answered 302"
+- Update download progress no longer steps back from 100% to 99%
+- The New VM wizard and the VM Library show an image from a rebuilt library index as downloaded,
+  and offer Download again when its file is gone
+
 ## [1.21.1] - 2026-12-08
 
 ### Security

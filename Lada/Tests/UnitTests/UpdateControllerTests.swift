@@ -81,6 +81,20 @@ final class UpdateControllerTests: XCTestCase {
         XCTAssertTrue(service.installs.isEmpty, "nothing is installed before the user says so")
     }
 
+    func testDownloadProgressNeverGoesBack() async {
+        let (controller, service) = makeController(release: release("v1.18.0"))
+        service.progressSteps = [0.4, 1, 0.99, 0.7]
+        var progress: [Double] = []
+        let observer = controller.$state.sink { state in
+            if case .downloading(_, let value) = state { progress.append(value) }
+        }
+        await controller.check(userInitiated: false)
+        observer.cancel()
+
+        XCTAssertEqual(progress, progress.sorted(), "\(progress)")
+        XCTAssertEqual(progress.last, 1)
+    }
+
     func testVerificationFailureIsReportedAndNothingInstalled() async {
         let (controller, service) = makeController(release: release("v1.18.0"))
         service.verificationOutcome = .failure(.otherTeam(found: "ABCDE12345"))

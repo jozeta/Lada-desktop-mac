@@ -22,6 +22,8 @@ final class MockVMImageService: VMImageService {
     @ObservationIgnored var downloadFailure: String?
     /// Test hook: how often two fake downloads of one image ran at the same time (should stay 0).
     @ObservationIgnored private(set) var overlappingRuns = 0
+    /// Test hook: library entries whose file `isMissing` reports as gone.
+    @ObservationIgnored var missingEntryIDs: Set<UUID> = []
     @ObservationIgnored private var activeRuns: [String: Int] = [:]
     @ObservationIgnored private var inFlight: [String: Task<VMImageLibraryEntry, Error>] = [:]
     @ObservationIgnored private var finishing: [String: Task<VMImageLibraryEntry, Error>] = [:]
@@ -151,7 +153,13 @@ final class MockVMImageService: VMImageService {
         return Self.folder.appendingPathComponent(entry.fileName ?? "")
     }
 
-    func isMissing(_ entry: VMImageLibraryEntry) -> Bool { false }
+    func isMissing(_ entry: VMImageLibraryEntry) -> Bool { missingEntryIDs.contains(entry.id) }
+
+    /// Test hook: puts an entry straight into the library, as an earlier session would have left it.
+    func addLibraryEntryForTesting(_ entry: VMImageLibraryEntry) {
+        library.removeAll { $0.id == entry.id }
+        library.append(entry)
+    }
 
     var libraryFolder: URL { Self.folder }
 

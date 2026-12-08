@@ -90,9 +90,10 @@ final class VMCreationCoordinator {
         }
     }
 
-    /// In the library already, or offered by the catalog.
+    /// In the library with its file still on disk, or offered by the catalog.
     private func isObtainable(_ catalogID: String) -> Bool {
-        images.libraryEntry(forCatalogID: catalogID) != nil || images.catalog.contains { $0.id == catalogID }
+        if let entry = images.libraryEntry(forCatalogID: catalogID), !images.isMissing(entry) { return true }
+        return images.catalog.contains { $0.id == catalogID }
     }
 
     /// The catalog image that stands in for a macOS image that is no longer offered: the newest of

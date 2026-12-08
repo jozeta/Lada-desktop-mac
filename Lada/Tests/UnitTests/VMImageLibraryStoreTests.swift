@@ -98,6 +98,67 @@ final class VMImageLibraryStoreTests: XCTestCase {
         XCTAssertTrue(VMImageLibraryStore(folder: folder).entries.isEmpty)
     }
 
+    func testLoadDropsEntriesWhoseFileNameLeavesTheFolder() throws {
+        func entry(_ fileName: String?, customPath: String? = nil) -> [String: Any] {
+            var json: [String: Any] = ["id": UUID().uuidString, "kind": "linux", "displayName": "x", "addedAt": 0, "isCustom": customPath != nil]
+            if let fileName { json["fileName"] = fileName }
+            if let customPath { json["customPath"] = customPath }
+            return json
+        }
+        let custom = root.appendingPathComponent("elsewhere/my.iso").path
+        let index: [String: Any] = ["adoptedRestoreImages": false, "entries": [
+            entry(nil), entry(""), entry("../outside.iso"), entry("sub/inner.iso"), entry(".hidden.iso"), entry(".."),
+            entry("good.iso"), entry(nil, customPath: custom)
+        ]]
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: index).write(to: folder.appendingPathComponent("library.json"))
+
+        let store = VMImageLibraryStore(folder: folder)
+
+        XCTAssertEqual(store.entries.map { $0.fileName ?? $0.customPath ?? "" }, ["good.iso", custom])
+        for entry in store.entries where entry.customPath == nil {
+            XCTAssertEqual(store.fileURL(for: entry).deletingLastPathComponent().standardizedFileURL, folder.standardizedFileURL)
+        }
+    }
+
+    func testRemoveDeletesOnlyARegularFileDirectlyInsideTheFolder() throws {
+        let store = VMImageLibraryStore(folder: folder)
+        let outside = root.appendingPathComponent("outside.iso")
+        try write(5, to: outside)
+        let escaping = catalogEntry("../outside.iso")
+        let directory = catalogEntry("folder.iso")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("folder.iso"), withIntermediateDirectories: true)
+        let link = catalogEntry("link.iso")
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link.iso"), withDestinationURL: outside)
+        let noName = catalogEntry("x.iso")
+        var nameless = noName
+        nameless.fileName = nil
+        let regular = catalogEntry("regular.iso")
+        try write(5, to: store.fileURL(for: regular))
+        let adoptedFile = root.appendingPathComponent("RestoreImages/UniversalMac_26.6.2_25G83_Restore.ipsw")
+        try write(5, to: adoptedFile)
+        let adopted = VMImageLibraryEntry(
+            id: UUID(), catalogID: nil, kind: .macOS, displayName: "macOS 26.6.2 (25G83)", version: "26.6.2", fileName: nil,
+            customPath: adoptedFile.path, checksum: nil, sizeBytes: 5, addedAt: Date(), isCustom: false)
+        let adoptedFolder = VMImageLibraryEntry(
+            id: UUID(), catalogID: nil, kind: .macOS, displayName: "a folder", version: nil, fileName: nil,
+            customPath: root.path, checksum: nil, sizeBytes: nil, addedAt: Date(), isCustom: false)
+        for entry in [escaping, directory, link, nameless, regular, adopted, adoptedFolder] { try store.add(entry) }
+
+        for entry in [escaping, directory, link, nameless, regular, adopted, adoptedFolder] {
+            try store.remove(id: entry.id, deleteFile: true)
+        }
+
+        XCTAssertTrue(store.entries.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path), "a path out of the folder is never deleted")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path), "the folder itself is never deleted")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("folder.iso").path))
+        XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: folder.appendingPathComponent("link.iso").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("regular.iso").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: adoptedFile.path), "adopted restore images are still deleted")
+    }
+
     func testCustomEntryMissingDetection() throws {
         let path = root.appendingPathComponent("elsewhere/my.iso")
         try write(7, to: path)

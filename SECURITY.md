@@ -42,7 +42,7 @@ Two paths download code or data from the internet, and are in scope too:
 ### VM image downloads (VM Library, New VM)
 
 - **Hosts:** HTTPS only, to `mesu.apple.com`, `updates.cdn-apple.com`, `cdimage.ubuntu.com`,
-  `download.fedoraproject.org`, `dl.fedoraproject.org` and `cdimage.debian.org`.
+  `dl.fedoraproject.org` and `cdimage.debian.org`.
 - **Checksum sources (trust anchors):** Apple's restore-image catalog (`mesu.apple.com`, SHA-1 per
   image, URLs on `updates.cdn-apple.com` only), a built-in list of older macOS releases, and the
   distributions' published checksum lists (`SHA256SUMS` / `CHECKSUM`, SHA-256). These follow no

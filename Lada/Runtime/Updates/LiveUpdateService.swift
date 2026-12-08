@@ -147,8 +147,10 @@ public final class LiveUpdateService: UpdateService {
     }
 
     /// Defence in depth after `ditto`: the top level holds real folders and files only (no
-    /// symlink, no `.app` that isn't a folder), and no symlink anywhere in the tree points outside
-    /// `root`. Symlinks are not followed while walking. Returns the top-level items.
+    /// symlink, no `.app` that isn't a folder), and every symlink in the tree resolves, through
+    /// the file system (chained links and `..` included), to a path inside `root`. A link that
+    /// doesn't resolve (dangling or a loop) is refused too. Symlinks are not followed while
+    /// walking. Returns the top-level items.
     nonisolated static func checkExtractedTree(_ root: URL) throws -> [URL] {
         let fileManager = FileManager.default
         let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey]
@@ -160,23 +162,28 @@ public final class LiveUpdateService: UpdateService {
             }
         }
 
-        let rootComponents = root.standardizedFileURL.pathComponents
+        guard let realRoot = realPath(root) else { throw UpdateError.unexpectedItems }
+        let rootComponents = URL(fileURLWithPath: realRoot).pathComponents
         guard let walker = fileManager.enumerator(at: root, includingPropertiesForKeys: keys, options: []) else {
             throw UpdateError.unexpectedItems
         }
         for case let entry as URL in walker {
             guard (try entry.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink == true else { continue }
-            let target = try fileManager.destinationOfSymbolicLink(atPath: entry.path)
-            let resolved = target.hasPrefix("/")
-                ? URL(fileURLWithPath: target)
-                : entry.deletingLastPathComponent().appendingPathComponent(target)
-            let components = resolved.standardizedFileURL.pathComponents
+            guard let resolved = realPath(entry) else { throw UpdateError.unexpectedItems }
+            let components = URL(fileURLWithPath: resolved).pathComponents
             guard components.count > rootComponents.count,
                   Array(components.prefix(rootComponents.count)) == rootComponents else {
                 throw UpdateError.unexpectedItems
             }
         }
         return items
+    }
+
+    /// The path the file system resolves `url` to (every link followed), or nil when it doesn't.
+    nonisolated static func realPath(_ url: URL) -> String? {
+        guard let resolved = realpath(url.path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     nonisolated static func bundleInfo(of app: URL) -> (id: String?, version: String?) {
@@ -190,7 +197,7 @@ public final class LiveUpdateService: UpdateService {
 
     // MARK: Install
 
-    public func install(_ app: URL, replacing bundleURL: URL) throws {
+    public func install(_ app: URL, replacing bundleURL: URL) async throws {
         guard Self.isInsideWorkFolder(app), app.pathExtension == "app",
               let workFolder = Self.workFolder(containing: app) else {
             throw UpdateError.installFailed("the new app isn't the verified download.")
@@ -198,15 +205,30 @@ public final class LiveUpdateService: UpdateService {
         guard bundleURL.pathExtension == "app" else {
             throw UpdateError.installFailed("Låda isn't running as an app.")
         }
-        let fileManager = FileManager.default
         // Found before the app is moved: once it's gone, its path no longer resolves the same way.
-        defer { try? fileManager.removeItem(at: workFolder) }
+        defer { try? FileManager.default.removeItem(at: workFolder) }
         guard let releaseVersion = verifiedReleases.removeValue(forKey: app.standardizedFileURL.path) else {
             throw UpdateError.installFailed("the new app isn't the verified download.")
         }
         guard let currentVersion else { throw UpdateError.invalidResponse }
         guard let requiredTeamID = runningTeamID(), !requiredTeamID.isEmpty else { throw UpdateError.noTeamID }
 
+        // The move (a copy across volumes) and the full signature check take a while: off the main actor.
+        let reader = self.reader
+        try await Task.detached(priority: .userInitiated) {
+            try LiveUpdateService.stageVerifyAndReplace(
+                app: app, bundleURL: bundleURL, releaseVersion: releaseVersion,
+                currentVersion: currentVersion, requiredTeamID: requiredTeamID, reader: reader)
+        }.value
+    }
+
+    /// Moves `app` next to the installed copy, checks the staged copy again in full and, only if it
+    /// passes, swaps exactly that staged path in. The staging folder is deleted either way.
+    nonisolated static func stageVerifyAndReplace(
+        app: URL, bundleURL: URL, releaseVersion: SemanticVersion, currentVersion: SemanticVersion,
+        requiredTeamID: String, reader: CodeSignatureReading
+    ) throws {
+        let fileManager = FileManager.default
         // Stage on the same volume as the installed app so the swap is a rename, not a copy.
         let staging: URL
         do {
@@ -224,8 +246,14 @@ public final class LiveUpdateService: UpdateService {
         } catch {
             throw UpdateError.installFailed(error.localizedDescription)
         }
+        let changed = "the update changed after it was checked."
+        // A real folder (not a link to one elsewhere), and no link in it leading out.
+        guard (try? fileManager.attributesOfItem(atPath: staged.path)[.type]) as? FileAttributeType == .typeDirectory,
+              let items = try? checkExtractedTree(staging) else {
+            throw UpdateError.installFailed("\(changed) \(UpdateError.unexpectedItems.localizedDescription)")
+        }
         let recheck = UpdateVerification.verify(
-            extractedItems: (try? fileManager.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)) ?? [],
+            extractedItems: items,
             expectedBundleID: AppVersion.bundleIdentifier,
             releaseVersion: releaseVersion,
             currentVersion: currentVersion,
@@ -233,16 +261,21 @@ public final class LiveUpdateService: UpdateService {
             reader: reader,
             bundleInfo: LiveUpdateService.bundleInfo(of:)
         )
-        if case .failure(let reason) = recheck {
-            throw UpdateError.installFailed("the update changed after it was checked. \(reason.localizedDescription)")
+        switch recheck {
+        case .failure(let reason):
+            throw UpdateError.installFailed("\(changed) \(reason.localizedDescription)")
+        case .success(let verified) where verified.standardizedFileURL.path != staged.standardizedFileURL.path:
+            throw UpdateError.installFailed(changed)
+        case .success:
+            break
         }
 
-        let backup = bundleURL.deletingLastPathComponent().appendingPathComponent(Self.backupItemName)
+        let backup = bundleURL.deletingLastPathComponent().appendingPathComponent(backupItemName)
         do {
             _ = try fileManager.replaceItemAt(
                 bundleURL,
                 withItemAt: staged,
-                backupItemName: Self.backupItemName,
+                backupItemName: backupItemName,
                 options: .usingNewMetadataOnly
             )
         } catch {

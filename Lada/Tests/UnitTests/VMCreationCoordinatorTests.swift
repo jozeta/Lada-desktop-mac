@@ -206,6 +206,28 @@ final class VMCreationCoordinatorTests: XCTestCase {
         XCTAssertNil(vms.machine(id)?.config?.pendingImageID)
     }
 
+    func testRetryOfASupersededMacOSBuildWhoseLibraryFileIsGoneUsesTheReplacement() async throws {
+        let current = currentMacOS("26.7", "25H20")
+        images = MockVMImageService(catalog: [current] + MacOSRestoreCatalog.builtIn)
+        coordinator = VMCreationCoordinator(vms: vms, images: images) { [weak self] id in self?.opened.append(id) }
+        let stale = VMImageLibraryEntry(
+            id: UUID(), catalogID: "macos-26.7-25H10", kind: .macOS, displayName: "macOS 26.7 (25H10)", version: "26.7",
+            fileName: "UniversalMac_26.7_25H10_Restore.ipsw", customPath: nil, checksum: nil, sizeBytes: nil,
+            addedAt: Date(), isCustom: false)
+        images.addLibraryEntryForTesting(stale)
+        images.missingEntryIDs = [stale.id]
+        let id = try await waitingVM(VMConfigTests.macOS(), pending: "macos-26.7-25H10")
+        var failures: [String] = []
+        coordinator.onFailure = { _, error in failures.append(error.localizedDescription) }
+
+        await coordinator.retry(id: id)
+
+        XCTAssertEqual(failures, [])
+        let entry = try XCTUnwrap(images.libraryEntry(forCatalogID: current.id))
+        XCTAssertEqual(vms.installSources[id], images.fileURL(for: entry))
+        XCTAssertNil(vms.machine(id)?.config?.pendingImageID)
+    }
+
     func testRetryOfASupersededMacOSBuildKeepsAnOlderMajorWhenOffered() {
         let catalog = [currentMacOS("27.1", "26B50")] + MacOSRestoreCatalog.builtIn
         XCTAssertEqual(VMCreationCoordinator.replacementCatalogID(for: "macos-15.6-24G84", kind: .macOS, in: catalog),

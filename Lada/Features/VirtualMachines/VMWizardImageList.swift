@@ -52,7 +52,7 @@ struct VMWizardImageRow: Identifiable, Equatable {
         let offered = catalog.filter { $0.kind == kind }
         for entry in offered {
             let status: Status
-            let stored = library.first(where: { $0.catalogID == entry.id })
+            let stored = VMImageLibraryEntry.matching(catalogID: entry.id, catalog: catalog, library: library)
             if let stored, !isMissing(stored) {
                 status = .downloaded
             } else {

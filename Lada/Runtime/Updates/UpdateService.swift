@@ -13,7 +13,7 @@ public protocol UpdateService: AnyObject {
     /// download and throws an `UpdateError`.
     func extractAndVerify(zip: URL, release: ReleaseInfo) async throws -> URL
     /// Replaces the app at `bundleURL` with the verified `app`. On failure Låda stays as it was.
-    func install(_ app: URL, replacing bundleURL: URL) throws
+    func install(_ app: URL, replacing bundleURL: URL) async throws
     /// Opens the new copy and quits this one. Throws when the new copy can't be opened; Låda
     /// then keeps running.
     func relaunch(_ bundleURL: URL) async throws

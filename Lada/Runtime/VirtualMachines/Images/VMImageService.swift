@@ -127,10 +127,10 @@ enum VMImageNetworkPolicy {
 
     static let allowedHosts: Set<String> = [
         "mesu.apple.com", "updates.cdn-apple.com", "cdimage.ubuntu.com",
-        "download.fedoraproject.org", "dl.fedoraproject.org", "cdimage.debian.org"
+        "dl.fedoraproject.org", "cdimage.debian.org"
     ]
     /// Hosts that hand image downloads out to HTTPS mirrors elsewhere.
-    static let mirrorRedirectHosts: Set<String> = ["download.fedoraproject.org", "cdimage.debian.org"]
+    static let mirrorRedirectHosts: Set<String> = ["cdimage.debian.org"]
 
     static func allows(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }

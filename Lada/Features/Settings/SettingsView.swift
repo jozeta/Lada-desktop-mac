@@ -3,16 +3,25 @@ import SwiftUI
 
 public struct ActivityView: View {
     @ObservedObject var appState: AppState
-    @State private var selectedCategory = "All"
+    @State private var selectedCategory = ActivityView.allFilter
 
     public init(appState: AppState) {
         self.appState = appState
     }
 
+    static let allFilter = "All"
+
+    /// Categories compare whole (ignoring case), so "Container Machines" doesn't also match
+    /// "Virtual Machines". Events from before the rename were logged as "Machines".
+    static func matches(category: String, filter: String) -> Bool {
+        if filter == allFilter { return true }
+        let category = category.lowercased()
+        if filter == "Container Machines", category == "machines" { return true }
+        return category == filter.lowercased()
+    }
+
     private var filteredEvents: [ActivityEvent] {
-        appState.activityEvents.filter { ev in
-            selectedCategory == "All" || ev.category.lowercased().contains(selectedCategory.lowercased())
-        }
+        appState.activityEvents.filter { Self.matches(category: $0.category, filter: selectedCategory) }
     }
 
     public var body: some View {
@@ -23,14 +32,14 @@ public struct ActivityView: View {
                     .foregroundStyle(NordicTheme.primaryText)
                 Spacer()
                 Picker("Category", selection: $selectedCategory) {
-                    Text("All").tag("All")
+                    Text("All").tag(ActivityView.allFilter)
                     Text("Runtime").tag("Runtime")
                     Text("Containers").tag("Containers")
                     Text("Images").tag("Images")
                     Text("Builds").tag("Builds")
                     Text("Networks").tag("Networks")
                     Text("Volumes").tag("Volumes")
-                    Text("Container Machines").tag("Machines")
+                    Text("Container Machines").tag("Container Machines")
                     Text("Virtual Machines").tag("Virtual Machines")
                     Text("Registries").tag("Registries")
                     Text("Updates").tag("Updates")
