@@ -11,6 +11,8 @@ struct NordicSheet<Content: View>: View {
     let primaryTitle: String
     /// What blocks the primary action, or nil when it's ready.
     let problem: String?
+    /// Work in progress (shown with a spinner, primary disabled), or nil.
+    let progress: String?
     let width: CGFloat
     /// The secondary button's title; nil shows only the primary button.
     let cancelTitle: String?
@@ -20,7 +22,7 @@ struct NordicSheet<Content: View>: View {
     let onPrimary: () -> Void
     @ViewBuilder let content: () -> Content
 
-    init(icon: LadaIconKind, title: String, subtitle: String, primaryTitle: String, problem: String?,
+    init(icon: LadaIconKind, title: String, subtitle: String, primaryTitle: String, problem: String?, progress: String? = nil,
          width: CGFloat = 580, cancelTitle: String? = "Cancel", minHeight: CGFloat = 420, idealHeight: CGFloat = 620,
          onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void,
          @ViewBuilder content: @escaping () -> Content) {
@@ -29,6 +31,7 @@ struct NordicSheet<Content: View>: View {
         self.subtitle = subtitle
         self.primaryTitle = primaryTitle
         self.problem = problem
+        self.progress = progress
         self.width = width
         self.cancelTitle = cancelTitle
         self.minHeight = minHeight
@@ -78,6 +81,12 @@ struct NordicSheet<Content: View>: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(NordicTheme.statusAmber)
                         .lineLimit(2)
+                } else if let progress {
+                    ProgressView().controlSize(.small)
+                    Text(progress)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(NordicTheme.secondaryText)
+                        .lineLimit(2)
                 }
                 Spacer()
                 if let cancelTitle {
@@ -88,7 +97,7 @@ struct NordicSheet<Content: View>: View {
                     .buttonStyle(.borderedProminent)
                     .tint(accent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(problem != nil)
+                    .disabled(problem != nil || progress != nil)
             }
             .padding(NordicTheme.Spacing.l)
             .nordicBar()

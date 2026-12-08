@@ -38,6 +38,7 @@ public enum UpdateError: Error, Equatable, Sendable, LocalizedError {
     case sizeMismatch(expected: Int64, actual: Int64)
     case extractFailed(String)
     case installFailed(String)
+    case relaunchFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -86,6 +87,8 @@ public enum UpdateError: Error, Equatable, Sendable, LocalizedError {
             return "The download couldn't be unpacked: \(detail)"
         case .installFailed(let detail):
             return "The update couldn't be installed, Låda is unchanged: \(detail)"
+        case .relaunchFailed(let detail):
+            return "Låda was updated but the new version couldn't be opened: \(detail) Quit Låda and open it again from Applications."
         }
     }
 }

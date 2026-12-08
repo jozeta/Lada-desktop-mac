@@ -444,7 +444,7 @@ final class LiveUpdateServiceFileTests: XCTestCase {
             XCTAssertEqual(error, .notNotarized)
         }
         try mock.install(URL(fileURLWithPath: "/tmp/x/Lada.app"), replacing: URL(fileURLWithPath: "/Applications/Lada.app"))
-        mock.relaunch(URL(fileURLWithPath: "/Applications/Lada.app"))
+        try await mock.relaunch(URL(fileURLWithPath: "/Applications/Lada.app"))
         XCTAssertEqual(mock.installs.count, 1)
         XCTAssertEqual(mock.relaunches.count, 1)
     }

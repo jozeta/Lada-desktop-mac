@@ -12,7 +12,8 @@ final class UpdateControllerTests: XCTestCase {
         release: ReleaseInfo? = nil,
         installability: Installability? = nil,
         startupCheckEnabled: Bool = true,
-        confirmQuit: Bool = true
+        confirmQuit: Bool = true,
+        confirm: (() async -> Bool)? = nil
     ) -> (UpdateController, MockUpdateService) {
         let service = MockUpdateService(release: release ?? MockUpdateService.sampleRelease(current: current))
         let resolvedInstallability = installability ?? .installable(bundleURL: bundleURL)
@@ -21,7 +22,7 @@ final class UpdateControllerTests: XCTestCase {
             currentVersion: current,
             installability: { resolvedInstallability },
             isStartupCheckEnabled: { startupCheckEnabled },
-            confirmQuit: { confirmQuit }
+            confirmQuit: confirm ?? { confirmQuit }
         )
         return (controller, service)
     }
@@ -191,7 +192,7 @@ final class UpdateControllerTests: XCTestCase {
     }
 
     func testAppStateWithMockRuntimeUsesMockUpdater() async {
-        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        let state = AppState(preferences: AppPreferences(updateStore: makeDefaults()), injectedService: MockContainerRuntimeService())
         XCTAssertTrue(state.updateService is MockUpdateService, "tests and snapshots never reach GitHub")
         await state.updates.check(userInitiated: true)
         guard case .ready(let version, _, _) = state.updates.state else {
@@ -200,21 +201,149 @@ final class UpdateControllerTests: XCTestCase {
         XCTAssertEqual(version, MockUpdateService.sampleRelease().version?.description)
     }
 
+    private func makeDefaults() -> UserDefaults {
+        let name = "LadaUpdateControllerTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
     func testPreferencesDefaultToCheckingAtStartup() {
-        let preferences = AppPreferences()
-        let savedEnabled = preferences.checkForUpdatesAtStartup
-        let savedLast = preferences.lastUpdateCheck
-        defer {
-            preferences.checkForUpdatesAtStartup = savedEnabled
-            preferences.lastUpdateCheck = savedLast
-        }
-        UserDefaults.standard.removeObject(forKey: "lada.checkForUpdatesAtStartup")
+        let preferences = AppPreferences(updateStore: makeDefaults())
         XCTAssertTrue(preferences.checkForUpdatesAtStartup)
+        XCTAssertNil(preferences.lastUpdateCheck)
+        preferences.checkForUpdatesAtStartup = false
+        XCTAssertFalse(preferences.checkForUpdatesAtStartup)
         let date = Date(timeIntervalSince1970: 1_800_000_000)
         preferences.lastUpdateCheck = date
         XCTAssertEqual(preferences.lastUpdateCheck, date)
         preferences.lastUpdateCheck = nil
         XCTAssertNil(preferences.lastUpdateCheck)
+    }
+
+    func testMockRuntimeNeverStoresTheCheckTime() async {
+        let defaults = makeDefaults()
+        let state = AppState(preferences: AppPreferences(updateStore: defaults), injectedService: MockContainerRuntimeService())
+        await state.updates.check(userInitiated: true)
+        XCTAssertNotNil(state.updates.lastChecked)
+        XCTAssertNil(defaults.object(forKey: "lada.lastUpdateCheck"), "tests and snapshots keep no real check time")
+    }
+
+    /// An AppState on the mock runtime with no virtual machines, so the quit guard passes
+    /// without an alert, and a downloaded update ready to install.
+    private func readyAppState() async throws -> (AppState, MockUpdateService) {
+        let state = AppState(
+            preferences: AppPreferences(updateStore: makeDefaults()),
+            injectedService: MockContainerRuntimeService(),
+            virtualMachineService: MockVirtualMachineService()
+        )
+        await state.updates.check(userInitiated: true)
+        return (state, try XCTUnwrap(state.updateService as? MockUpdateService))
+    }
+
+    func testFailedInstallKeepsTheQuitGuard() async throws {
+        let (state, service) = try await readyAppState()
+        service.installError = .installFailed("disk full")
+        await state.updates.installAndRestart()
+
+        XCTAssertFalse(state.virtualMachinesSettledForQuit, "VMs started later must be asked about at Quit again")
+        XCTAssertEqual(state.updates.state, .failed(UpdateError.installFailed("disk full").localizedDescription))
+        XCTAssertTrue(service.relaunches.isEmpty)
+    }
+
+    func testFailedRelaunchKeepsTheQuitGuardAndIsShown() async throws {
+        let (state, service) = try await readyAppState()
+        service.relaunchError = .relaunchFailed("not found.")
+        await state.updates.installAndRestart()
+
+        XCTAssertFalse(state.virtualMachinesSettledForQuit)
+        XCTAssertEqual(state.updates.state, .failed(UpdateError.relaunchFailed("not found.").localizedDescription))
+        XCTAssertTrue(state.updates.isPromptPresented)
+        XCTAssertEqual(service.installs.count, 1)
+    }
+
+    func testSuccessfulInstallSettlesTheQuitGuard() async throws {
+        let (state, service) = try await readyAppState()
+        await state.updates.installAndRestart()
+        XCTAssertTrue(state.virtualMachinesSettledForQuit)
+        XCTAssertEqual(service.relaunches.count, 1)
+    }
+
+    func testFailedInstallIsNeverOfferedAgainWithoutANewDownload() async {
+        let (controller, service) = makeController(release: release("v1.18.0"))
+        service.installError = .installFailed("disk full")
+        await controller.check(userInitiated: true)
+        await controller.installAndRestart()
+        service.installError = nil
+        await controller.installAndRestart()
+        XCTAssertTrue(service.installs.isEmpty, "the work folder is gone after a failed install")
+
+        await controller.check(userInitiated: true)
+        XCTAssertEqual(service.downloadedAssets.count, 2, "a new check downloads again")
+        guard case .ready = controller.state else { return XCTFail("expected .ready, got \(controller.state)") }
+    }
+
+    func testConcurrentInstallRunsOnce() async {
+        var confirmations = 0
+        var stateWhileConfirming: UpdateController.State?
+        var controllerRef: UpdateController?
+        let (controller, service) = makeController(release: release("v1.18.0"), confirm: {
+            confirmations += 1
+            stateWhileConfirming = controllerRef?.state
+            for _ in 0..<5 { await Task.yield() }
+            return true
+        })
+        controllerRef = controller
+        await controller.check(userInitiated: true)
+
+        async let first: Void = controller.installAndRestart()
+        async let second: Void = controller.installAndRestart()
+        _ = await (first, second)
+
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(service.installs.count, 1)
+        XCTAssertEqual(service.relaunches.count, 1)
+        XCTAssertEqual(stateWhileConfirming, .installing(version: "1.18.0"))
+        XCTAssertTrue(controller.isBusy)
+    }
+
+    func testCancelledInstallReturnsToReady() async {
+        let (controller, _) = makeController(release: release("v1.18.0"), confirmQuit: false)
+        await controller.check(userInitiated: true)
+        await controller.installAndRestart()
+        guard case .ready = controller.state else { return XCTFail("expected .ready, got \(controller.state)") }
+        XCTAssertFalse(controller.isBusy)
+    }
+
+    func testNoLongerInstallableAtInstallTimeIsReported() async {
+        var installable = true
+        let service = MockUpdateService(release: release("v1.18.0"))
+        let controller = UpdateController(
+            service: service,
+            currentVersion: "1.16.5",
+            installability: { installable ? .installable(bundleURL: self.bundleURL) : .notInstallable(reason: "Moved to a disk image.") },
+            isStartupCheckEnabled: { true },
+            confirmQuit: { true }
+        )
+        await controller.check(userInitiated: true)
+        installable = false
+        await controller.installAndRestart()
+        XCTAssertEqual(controller.state, .failed("Moved to a disk image."))
+        XCTAssertTrue(service.installs.isEmpty)
+    }
+
+    func testNetworkDropDuringDownloadIsNotCalledRefused() async {
+        let (controller, service) = makeController(release: release("v1.18.0"))
+        service.downloadError = URLError(.networkConnectionLost)
+        var titles: [String] = []
+        controller.onActivity = { title, _, _ in titles.append(title) }
+        await controller.check(userInitiated: false)
+        XCTAssertEqual(titles, ["Update 1.18.0 Not Downloaded"])
+
+        service.downloadError = nil
+        service.verificationOutcome = .failure(.notNotarized)
+        await controller.check(userInitiated: true)
+        XCTAssertEqual(titles.last, "Update 1.18.0 Refused")
     }
 
     func testInstallFailureIsShownAndNoRelaunch() async {

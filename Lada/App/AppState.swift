@@ -226,7 +226,8 @@ public final class AppState: ObservableObject {
         self.updateService = updater
         self.updates = UpdateController(
             service: updater,
-            lastChecked: resolvedPreferences.lastUpdateCheck,
+            // The mock runtime (tests, snapshots) keeps no check time, so none leaks into a snapshot.
+            lastChecked: usesMockUpdates ? nil : resolvedPreferences.lastUpdateCheck,
             installability: {
                 // The mock installs nothing, so a stand-in location is enough.
                 usesMockUpdates
@@ -251,7 +252,9 @@ public final class AppState: ObservableObject {
             self?.objectWillChange.send()
         }
 
-        updates.onChecked = { resolvedPreferences.lastUpdateCheck = $0 }
+        if !usesMockUpdates {
+            updates.onChecked = { resolvedPreferences.lastUpdateCheck = $0 }
+        }
         updates.onActivity = { [weak self] title, detail, outcome in
             self?.recordActivity(category: "Updates", title: title, detail: detail, outcome: outcome)
         }
@@ -261,6 +264,8 @@ public final class AppState: ObservableObject {
             self.virtualMachinesSettledForQuit = true
             return true
         }
+        // Låda stays open: VMs started from now on must be asked about at Quit again.
+        updates.onInstallAborted = { [weak self] in self?.virtualMachinesSettledForQuit = false }
 
         loadPersistedBuildHistory()
         policyStore.onSaveFailure = { [weak self] message in
@@ -302,9 +307,8 @@ public final class AppState: ObservableObject {
         installAppActivityObserversIfNeeded()
         startBackgroundRefreshLoop()
         // After the first refresh, so the check never slows start-up.
-        if preferences.checkForUpdatesAtStartup {
-            Task { [updates] in await updates.check(userInitiated: false) }
-        }
+        // The controller skips it when the preference is off.
+        Task { [updates] in await updates.check(userInitiated: false) }
     }
 
     private func installAppActivityObserversIfNeeded() {

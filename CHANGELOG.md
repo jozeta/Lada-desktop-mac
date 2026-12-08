@@ -6,6 +6,20 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.18.1] - 2026-12-08
+
+### Fixed
+
+- Updates: if installing or reopening the update fails, Låda says so in plain words and asks about
+  running virtual machines at Quit again (before, VMs started afterwards were ended without the
+  Save / Stop question); a failed install is never offered again without a new download
+- Updates: Install and Restart runs once; while virtual machines are saved or stopped the prompt
+  shows "Installing…" with the button disabled
+- Updates: progress in the prompt is shown with a spinner instead of a warning; a dropped
+  connection during the download is logged as "Not Downloaded", not "Refused"; a copy moved to a
+  read-only place after the download says why it can't install
+- Tests and snapshots no longer store a real update-check time
+
 ## [1.18.0] - 2026-12-08
 
 ### Added

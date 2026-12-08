@@ -139,16 +139,33 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("lada.scannerImageReference") public var scannerImageReference: String = ImageScanCommands.defaultScanner
     /// Scan without updating the vulnerability database first (`--skip-db-update`).
     @AppStorage("lada.scannerOffline") public var scannerOffline: Bool = false
-    /// Ask GitHub for a newer Låda each time it starts.
-    @AppStorage("lada.checkForUpdatesAtStartup") public var checkForUpdatesAtStartup: Bool = true
-    /// Seconds since 1970 of the last answered update check; 0 when never checked.
-    @AppStorage("lada.lastUpdateCheck") private var lastUpdateCheckTimestamp: Double = 0
+    /// Where the update settings live (tests pass their own suite).
+    private let updateStore: UserDefaults
 
-    public init() {}
+    public init(updateStore: UserDefaults = .standard) {
+        self.updateStore = updateStore
+    }
 
+    /// Ask GitHub for a newer Låda each time it starts (on unless turned off).
+    public var checkForUpdatesAtStartup: Bool {
+        get { updateStore.object(forKey: "lada.checkForUpdatesAtStartup") as? Bool ?? true }
+        set { objectWillChange.send(); updateStore.set(newValue, forKey: "lada.checkForUpdatesAtStartup") }
+    }
+
+    /// When GitHub last answered an update check (seconds since 1970 under the hood).
     public var lastUpdateCheck: Date? {
-        get { lastUpdateCheckTimestamp > 0 ? Date(timeIntervalSince1970: lastUpdateCheckTimestamp) : nil }
-        set { lastUpdateCheckTimestamp = newValue?.timeIntervalSince1970 ?? 0; objectWillChange.send() }
+        get {
+            let seconds = updateStore.double(forKey: "lada.lastUpdateCheck")
+            return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
+        }
+        set {
+            objectWillChange.send()
+            if let newValue {
+                updateStore.set(newValue.timeIntervalSince1970, forKey: "lada.lastUpdateCheck")
+            } else {
+                updateStore.removeObject(forKey: "lada.lastUpdateCheck")
+            }
+        }
     }
 
     public var appearanceMode: AppAppearanceMode {

@@ -12,6 +12,8 @@ public final class UpdateController: ObservableObject {
         case checking
         case upToDate(String)
         case downloading(version: String, progress: Double)
+        /// Install and Restart was chosen: VMs are being saved or stopped, then Låda is replaced.
+        case installing(version: String)
         /// Downloaded and verified; `app` is the verified copy in Låda's temporary update folder.
         case ready(version: String, notes: String, app: URL)
         /// Newer, but this copy can't install it (or there's no download): offer the release page.
@@ -36,6 +38,8 @@ public final class UpdateController: ObservableObject {
     private let isStartupCheckEnabled: () -> Bool
     /// The quit guard for running virtual machines; false cancels the install.
     var confirmQuit: () async -> Bool
+    /// Called when Låda stays open after `confirmQuit` passed (install or relaunch failed).
+    var onInstallAborted: (() -> Void)?
     /// Called with every new check time, to keep it in the preferences.
     var onChecked: ((Date) -> Void)?
     /// Called for outcomes worth a line in the Activity log.
@@ -59,7 +63,7 @@ public final class UpdateController: ObservableObject {
 
     public var isBusy: Bool {
         switch state {
-        case .checking, .downloading: return true
+        case .checking, .downloading, .installing: return true
         default: return false
         }
     }
@@ -118,11 +122,19 @@ public final class UpdateController: ObservableObject {
 
     private func downloadAndVerify(_ release: ReleaseInfo, asset: ReleaseInfo.Asset, version: String) async {
         state = .downloading(version: version, progress: 0)
+        let zip: URL
         do {
-            let zip = try await service.download(asset) { [weak self] fraction in
+            zip = try await service.download(asset) { [weak self] fraction in
                 guard let self, case .downloading = self.state else { return }
                 self.state = .downloading(version: version, progress: min(max(fraction, 0), 1))
             }
+        } catch {
+            let message = Self.message(for: error)
+            state = .failed(message)
+            onActivity?("Update \(version) Not Downloaded", message, .failure)
+            return
+        }
+        do {
             let app = try await service.extractAndVerify(zip: zip, release: release)
             state = .ready(version: version, notes: Self.plainNotes(release.body), app: app)
             isPromptPresented = true
@@ -136,22 +148,40 @@ public final class UpdateController: ObservableObject {
     // MARK: Install
 
     /// Asks about running virtual machines (Save / Stop / Cancel), then replaces Låda with the
-    /// verified download and opens the new copy.
+    /// verified download and opens the new copy. Runs once: while `.installing`, further calls
+    /// do nothing. A failure ends in `.failed` (the download is gone, so only a new check offers
+    /// the update again) and calls `onInstallAborted`.
     public func installAndRestart() async {
-        guard case .ready(let version, _, let app) = state else { return }
-        guard case .installable(let bundleURL) = installability() else { return }
-        guard await confirmQuit() else { return }
+        guard case .ready(let version, let notes, let app) = state else { return }
+        guard case .installable(let bundleURL) = installability() else {
+            if case .notInstallable(let reason) = installability() { state = .failed(reason) }
+            return
+        }
+        state = .installing(version: version)
+        guard await confirmQuit() else {
+            state = .ready(version: version, notes: notes, app: app)
+            return
+        }
         do {
             try service.install(app, replacing: bundleURL)
         } catch {
-            let message = Self.message(for: error)
-            state = .failed(message)
-            isPromptPresented = true
-            onActivity?("Update \(version) Not Installed", message, .failure)
+            abortInstall(version: version, title: "Not Installed", error: error)
             return
         }
         onActivity?("Updated to \(version)", "Låda restarts with the new version.", .success)
-        service.relaunch(bundleURL)
+        do {
+            try await service.relaunch(bundleURL)
+        } catch {
+            abortInstall(version: version, title: "Installed, Not Reopened", error: error)
+        }
+    }
+
+    private func abortInstall(version: String, title: String, error: Error) {
+        let message = Self.message(for: error)
+        state = .failed(message)
+        isPromptPresented = true
+        onInstallAborted?()
+        onActivity?("Update \(version) \(title)", message, .failure)
     }
 
     /// Closes the prompt; a ready update is offered again at the next launch.

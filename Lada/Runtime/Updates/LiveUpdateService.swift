@@ -222,18 +222,16 @@ public final class LiveUpdateService: UpdateService {
         }
     }
 
-    public func relaunch(_ bundleURL: URL) {
+    public func relaunch(_ bundleURL: URL) async throws {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: bundleURL, configuration: configuration) { _, error in
-            Task { @MainActor in
-                if let error {
-                    StructuredLogger.shared.log(.error, subsystem: "Updates", "Couldn't open the updated Låda: \(error.localizedDescription)")
-                    return
-                }
-                NSApp.terminate(nil)
-            }
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: bundleURL, configuration: configuration)
+        } catch {
+            StructuredLogger.shared.log(.error, subsystem: "Updates", "Couldn't open the updated Låda: \(error.localizedDescription)")
+            throw UpdateError.relaunchFailed(error.localizedDescription)
         }
+        NSApp.terminate(nil)
     }
 
     // MARK: Running app

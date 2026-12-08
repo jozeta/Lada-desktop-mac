@@ -12,7 +12,8 @@ struct UpdatePromptView: View {
             title: title,
             subtitle: subtitle,
             primaryTitle: primaryTitle,
-            problem: problem,
+            problem: nil,
+            progress: progress,
             width: 520,
             cancelTitle: cancelTitle,
             minHeight: isReady ? 420 : 260,
@@ -36,6 +37,7 @@ struct UpdatePromptView: View {
         case .checking: return "Checking for Updates"
         case .upToDate(let version): return "Låda is up to date (\(version))"
         case .downloading(let version, _): return "Downloading Låda \(version)"
+        case .installing(let version): return "Installing Låda \(version)"
         case .ready: return "Update Ready"
         case .releasePageOnly(let version, _, _): return "Låda \(version) is available"
         case .failed: return "Update Didn't Complete"
@@ -48,6 +50,7 @@ struct UpdatePromptView: View {
         case .checking: return "Asking GitHub for the latest release."
         case .upToDate: return "There's no newer release on GitHub."
         case .downloading: return "It's checked before anything changes."
+        case .installing: return "Låda quits and opens the new version."
         case .ready(let version, _, _): return "Låda \(version) is ready to install."
         case .releasePageOnly: return "This copy of Låda can't install it itself."
         case .failed: return "Låda is unchanged."
@@ -56,24 +59,25 @@ struct UpdatePromptView: View {
 
     private var primaryTitle: String {
         switch updates.state {
-        case .checking, .downloading, .ready: return "Install and Restart"
+        case .downloading, .installing, .ready: return "Install and Restart"
         case .releasePageOnly: return "View Release"
-        case .idle, .upToDate, .failed: return "OK"
+        case .idle, .checking, .upToDate, .failed: return "OK"
         }
     }
 
     private var cancelTitle: String? {
         switch updates.state {
-        case .checking, .downloading: return "Hide"
+        case .checking, .downloading, .installing: return "Hide"
         case .ready, .releasePageOnly: return "Later"
         case .idle, .upToDate, .failed: return nil
         }
     }
 
-    private var problem: String? {
+    private var progress: String? {
         switch updates.state {
         case .checking: return "Checking…"
         case .downloading(_, let progress): return "Downloading… \(Int((progress * 100).rounded()))%"
+        case .installing: return "Installing…"
         default: return nil
         }
     }
@@ -95,7 +99,9 @@ struct UpdatePromptView: View {
         case .idle:
             EmptyView()
         case .checking:
-            ProgressView().controlSize(.small)
+            message("Asking GitHub for the latest release.")
+        case .installing:
+            message("Running virtual machines are saved or stopped first, then Låda replaces itself.")
         case .downloading(_, let progress):
             ProgressView(value: progress)
                 .accessibilityIdentifier(AccessibilityID.updateProgress)
@@ -158,10 +164,7 @@ struct UpdateSettingsSection: View {
                     }
                     .disabled(updates.isBusy)
                     .accessibilityIdentifier(AccessibilityID.updatesCheckNow)
-                    if case .ready = updates.state {
-                        Button("Show Update") { updates.isPromptPresented = true }
-                            .accessibilityIdentifier(AccessibilityID.updatesShowPrompt)
-                    } else if case .releasePageOnly = updates.state {
+                    if hasUpdateToShow {
                         Button("Show Update") { updates.isPromptPresented = true }
                             .accessibilityIdentifier(AccessibilityID.updatesShowPrompt)
                     }
@@ -190,12 +193,20 @@ struct UpdateSettingsSection: View {
         }
     }
 
+    private var hasUpdateToShow: Bool {
+        switch updates.state {
+        case .ready, .releasePageOnly, .installing: return true
+        default: return false
+        }
+    }
+
     private var status: (text: String, isProblem: Bool)? {
         switch updates.state {
         case .idle: return nil
         case .checking: return ("Checking GitHub…", false)
         case .upToDate(let version): return ("Låda is up to date (\(version)).", false)
         case .downloading(let version, let progress): return ("Downloading Låda \(version)… \(Int((progress * 100).rounded()))%", false)
+        case .installing(let version): return ("Installing Låda \(version)…", false)
         case .ready(let version, _, _): return ("Låda \(version) is ready to install.", false)
         case .releasePageOnly(let version, _, let reason): return ("Låda \(version) is available. \(reason)", false)
         case .failed(let reason): return (reason, true)

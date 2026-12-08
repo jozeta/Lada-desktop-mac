@@ -8,12 +8,13 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.18.0** · [Changelog](CHANGELOG.md)
+**Version: 1.18.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.18.0
+## What's new in 1.18.1
 
+- **1.18.1:** a failed update install or reopen is shown in plain words and Låda asks about running virtual machines at Quit again; Install and Restart runs only once.
 - **Check for updates:** Låda looks for a newer release on GitHub each time it starts and from **Låda → Check for Updates…**. A newer version is downloaded in the background, checked (signed with Låda's Developer ID, notarized by Apple) and offered with **Install and Restart**; nothing changes until you choose it. See [Updates](#updates).
 - Running virtual machines are saved or stopped first, with the same choice as when you quit.
 - Settings → General → Updates: turn the startup check off, **Check Now**, and see when Låda last checked.
