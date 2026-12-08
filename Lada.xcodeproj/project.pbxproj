@@ -39,6 +39,8 @@
 				Tests/UnitTests/VMImageServiceMockTests.swift,
 				Tests/UnitTests/VMCreationCoordinatorTests.swift,
 				Tests/UnitTests/VMWizardModelTests.swift,
+				Tests/UnitTests/VMImagesSettingsModelTests.swift,
+				Tests/UnitTests/SidebarLayoutTests.swift,
 				Tests/UnitTests/FileHasherTests.swift,
 				Tests/UnitTests/BugCheckRegressionTests.swift,
 				Tests/UnitTests/BulkSelectionTests.swift,

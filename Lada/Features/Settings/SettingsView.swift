@@ -150,6 +150,7 @@ public struct SettingsView: View {
         ("general", "General", "gearshape"),
         ("runtime", "System & Runtime", "cpu"),
         ("resources", "Resources & DNS", "memorychip"),
+        ("vmImages", "VM Images", "opticaldiscdrive"),
         ("registries", "Registries", "key"),
         ("appearance", "Appearance", "paintbrush"),
         ("notifications", "Notifications", "bell"),
@@ -196,6 +197,8 @@ public struct SettingsView: View {
                         runtimeSection
                     case "resources":
                         resourcesSection
+                    case "vmImages":
+                        VMImagesSettingsView(appState: appState)
                     case "registries":
                         RegistriesView(appState: appState)
                             .frame(minHeight: 420)

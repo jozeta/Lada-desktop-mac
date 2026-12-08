@@ -14,6 +14,7 @@ public enum LadaIconKind: String, CaseIterable, Sendable {
     case volumes
     case machines
     case virtualMachines
+    case vmLibrary
     case registries
     case runtimeHealth
     case setupDiagnostics
@@ -350,6 +351,16 @@ public struct LadaIcon: View {
                 path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - 1))
                 path.closeSubpath()
                 path.move(to: CGPoint(x: rect.minX, y: top + rect.height * 0.30)); path.addLine(to: CGPoint(x: rect.maxX, y: top + rect.height * 0.30))
+
+            case .vmLibrary:
+                // An installer disc in front of a second one: the library of VM images
+                let disc = CGRect(x: rect.minX, y: rect.minY + rect.height * 0.16,
+                                  width: rect.width * 0.84, height: rect.height * 0.84)
+                path.addEllipse(in: disc)
+                let hole = rect.width * 0.18
+                path.addEllipse(in: CGRect(x: disc.midX - hole / 2, y: disc.midY - hole / 2, width: hole, height: hole))
+                path.addArc(center: CGPoint(x: disc.midX + rect.width * 0.16, y: disc.midY - rect.height * 0.16),
+                            radius: disc.width / 2, startAngle: .degrees(-100), endAngle: .degrees(10), clockwise: false)
             }
 
             context.stroke(path, with: .foreground, style: style)

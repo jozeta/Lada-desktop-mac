@@ -104,6 +104,10 @@ final class LiveVMImageService: VMImageService {
 
     func isMissing(_ entry: VMImageLibraryEntry) -> Bool { store.isMissing(entry) }
 
+    var libraryFolder: URL { store.folder }
+
+    func usedBytes() -> Int64 { store.usedBytes() }
+
     func delete(libraryID: UUID) throws {
         guard let entry = library.first(where: { $0.id == libraryID }) else { return }
         try store.remove(id: libraryID, deleteFile: !entry.isCustom)

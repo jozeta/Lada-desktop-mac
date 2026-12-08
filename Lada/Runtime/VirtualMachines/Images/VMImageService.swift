@@ -32,6 +32,10 @@ public protocol VMImageService: AnyObject {
     func addCustom(url: URL) async throws -> VMImageLibraryEntry
     func fileURL(for entry: VMImageLibraryEntry) -> URL
     func isMissing(_ entry: VMImageLibraryEntry) -> Bool
+    /// The folder downloaded images are kept in.
+    var libraryFolder: URL { get }
+    /// Bytes on disk of the library's own files (custom and adopted files elsewhere don't count).
+    func usedBytes() -> Int64
 }
 
 /// What a catalog refresh brought back from the network, before it is merged with the built-in list.

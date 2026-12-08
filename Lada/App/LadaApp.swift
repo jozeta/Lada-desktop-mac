@@ -55,6 +55,8 @@ public struct LadaApp: App {
                     .keyboardShortcut("3", modifiers: [.command])
                 Button("Image Library (Docker Hub)") { appState.selectedSection = .imageLibrary }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button("VM Library") { appState.selectedSection = .vmLibrary }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("Dockerfile Editor") { appState.selectedSection = .dockerfileEditor }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                 Button("Networks") { appState.selectedSection = .networks }

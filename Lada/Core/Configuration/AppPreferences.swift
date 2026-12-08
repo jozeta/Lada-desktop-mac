@@ -97,6 +97,7 @@ public enum NavigationSection: String, Codable, CaseIterable, Identifiable, Send
     case stacks = "Compose Stacks"
     case images = "Images"
     case imageLibrary = "Image Library"
+    case vmLibrary = "VM Library"
     case dockerfileEditor = "Dockerfile Editor"
     case networks = "Networks"
     case volumes = "Volumes"
@@ -139,6 +140,8 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("lada.scannerImageReference") public var scannerImageReference: String = ImageScanCommands.defaultScanner
     /// Scan without updating the vulnerability database first (`--skip-db-update`).
     @AppStorage("lada.scannerOffline") public var scannerOffline: Bool = false
+    /// The sidebar's Library group (Image Library, Compose Stacks, VM Library) is folded away.
+    @AppStorage("lada.sidebar.libraryCollapsed") public var sidebarLibraryCollapsed: Bool = false
 
     public init() {}
 

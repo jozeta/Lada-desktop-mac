@@ -35,16 +35,25 @@ struct VMWizardImageRow: Identifiable, Equatable {
     var status: Status
     /// What selecting the row picks; nil when it can't be picked (missing file, unavailable).
     var choice: VMImageChoice?
+    var kind: VMKind
+    /// The catalog image the row stands for, if any.
+    var catalogID: String?
+    /// The image on this Mac the row stands for, if any.
+    var libraryEntry: VMImageLibraryEntry?
+    /// Reported by the catalog or measured on disk; never guessed.
+    var sizeBytes: Int64?
 
     static func rows(
         kind: VMKind, catalog: [VMImageCatalogEntry], library: [VMImageLibraryEntry],
         downloads: [String: VMImageDownloadState], isMissing: (VMImageLibraryEntry) -> Bool
     ) -> [VMWizardImageRow] {
         var rows: [VMWizardImageRow] = []
+        var listed = Set<UUID>()
         let offered = catalog.filter { $0.kind == kind }
         for entry in offered {
             let status: Status
-            if let stored = library.first(where: { $0.catalogID == entry.id }), !isMissing(stored) {
+            let stored = library.first(where: { $0.catalogID == entry.id })
+            if let stored, !isMissing(stored) {
                 status = .downloaded
             } else {
                 switch downloads[entry.id] {
@@ -53,24 +62,37 @@ struct VMWizardImageRow: Identifiable, Equatable {
                 case nil: status = .download(sizeBytes: entry.sizeBytes)
                 }
             }
-            rows.append(VMWizardImageRow(id: "catalog:\(entry.id)", title: entry.displayName, detail: detail(entry),
-                                         status: status, choice: .catalog(entry.id)))
+            if let stored { listed.insert(stored.id) }
+            rows.append(VMWizardImageRow(
+                id: "catalog:\(entry.id)", title: entry.displayName, detail: detail(entry), status: status,
+                choice: .catalog(entry.id), kind: kind, catalogID: entry.id,
+                libraryEntry: status == .downloaded ? stored : nil, sizeBytes: entry.sizeBytes ?? stored?.sizeBytes))
         }
-        // Distributions Låda knows but couldn't resolve (offline, no cached catalog).
+        // Distributions Låda knows but couldn't resolve (offline, no cached catalog). One already
+        // downloaded is listed once, as downloaded, and can still be picked from the library.
         if kind == .linux {
             for source in LinuxImageSource.all where !offered.contains(where: { $0.id == source.id }) {
-                rows.append(VMWizardImageRow(id: "catalog:\(source.id)", title: source.displayName, detail: nil,
-                                             status: .unavailable, choice: nil))
+                if let stored = library.first(where: { $0.catalogID == source.id && $0.kind == kind }), !isMissing(stored) {
+                    listed.insert(stored.id)
+                    rows.append(VMWizardImageRow(
+                        id: "catalog:\(source.id)", title: source.displayName, detail: stored.fileName, status: .downloaded,
+                        choice: .library(stored.id), kind: kind, catalogID: source.id, libraryEntry: stored,
+                        sizeBytes: stored.sizeBytes))
+                } else {
+                    rows.append(VMWizardImageRow(
+                        id: "catalog:\(source.id)", title: source.displayName, detail: nil, status: .unavailable,
+                        choice: nil, kind: kind, catalogID: source.id, libraryEntry: nil, sizeBytes: nil))
+                }
             }
         }
-        let catalogIDs = Set(offered.map(\.id))
-        for entry in library where entry.kind == kind && !(entry.catalogID.map(catalogIDs.contains) ?? false) {
+        for entry in library where entry.kind == kind && !listed.contains(entry.id) {
             let missing = isMissing(entry)
             rows.append(VMWizardImageRow(
                 id: "library:\(entry.id.uuidString)", title: entry.displayName,
                 detail: entry.isCustom ? "Added by you" : entry.version,
                 status: missing ? .missing(path: entry.customPath ?? entry.fileName ?? "") : .inLibrary,
-                choice: missing ? nil : .library(entry.id)))
+                choice: missing ? nil : .library(entry.id), kind: kind, catalogID: nil, libraryEntry: entry,
+                sizeBytes: entry.sizeBytes))
         }
         return rows
     }

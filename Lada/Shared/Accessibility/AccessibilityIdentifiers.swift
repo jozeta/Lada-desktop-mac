@@ -2,6 +2,9 @@ import Foundation
 
 public enum AccessibilityID {
     public static let sidebar = "lada.sidebar"
+    /// A sidebar page row, named by the section's case (`lada.sidebar.vmLibrary`).
+    public static func sidebarRow(_ section: NavigationSection) -> String { "lada.sidebar.\(String(describing: section))" }
+    public static let sidebarLibraryGroup = "lada.sidebar.group.library"
     public static let containerDiskDonut = "lada.container.disk"
     public static let runtimeStatusBadge = "lada.toolbar.runtimeStatus"
     public static let globalSearchField = "lada.toolbar.searchField"
@@ -57,6 +60,13 @@ public enum AccessibilityID {
     public static let vmCreateAddCustomImage = "lada.vms.create.addCustomImage"
     public static let vmCreateSummary = "lada.vms.create.summary"
     public static let vmCreateDownloadNote = "lada.vms.create.downloadNote"
+    public static let vmLibraryPage = "lada.vmLibrary.page"
+    public static let vmLibraryList = "lada.vmLibrary.list"
+    public static let vmLibraryRow = "lada.vmLibrary.row"
+    public static let vmLibraryAction = "lada.vmLibrary.action"
+    public static let vmLibraryAddCustom = "lada.vmLibrary.addCustom"
+    public static let vmLibraryShowInFinder = "lada.vmLibrary.showInFinder"
+    public static let vmLibraryConfirmDelete = "lada.vmLibrary.confirmDelete"
     public static let vmPendingDelete = "lada.vms.pendingDelete"
     public static let thisMacCard = "lada.thisMac.card"
     public static let thisMacInstallRosetta = "lada.thisMac.installRosetta"

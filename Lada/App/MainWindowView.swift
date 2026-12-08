@@ -213,25 +213,17 @@ public struct MainWindowView: View {
             // sidebar list. Badges only count live resources.
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    sidebarGroup("Workloads")
-                    sidebarRow(for: .overview, icon: .overview, badge: nil)
-                    sidebarRow(for: .containers, icon: .containers, badge: containerBadge)
-                    sidebarRow(for: .stacks, icon: .stacks, badge: nil)
-                    sidebarRow(for: .images, icon: .images, badge: appState.images.isEmpty ? nil : "\(appState.images.count)")
-                    sidebarRow(for: .imageLibrary, icon: .imageLibrary, badge: nil)
-                    sidebarRow(for: .dockerfileEditor, icon: .dockerfileEditor, badge: nil)
-
-                    sidebarGroup("Infrastructure")
-                    sidebarRow(for: .networks, icon: .networks, badge: appState.networks.isEmpty ? nil : "\(appState.networks.count)")
-                    sidebarRow(for: .volumes, icon: .volumes, badge: appState.volumes.isEmpty ? nil : "\(appState.volumes.count)")
-                    sidebarRow(for: .machines, icon: .machines, badge: appState.machines.isEmpty ? nil : "\(appState.machines.count)")
-                    sidebarRow(for: .virtualMachines, icon: .virtualMachines, badge: virtualMachineBadge)
-                    sidebarRow(for: .nodeGraph, icon: .nodeGraph, badge: nil)
-                    sidebarRow(for: .registries, icon: .registries, badge: appState.registries.isEmpty ? nil : "\(appState.registries.count)")
-
-                    sidebarGroup("System")
-                    sidebarRow(for: .activity, icon: .activity, badge: nil)
-                    sidebarRow(for: .settings, icon: .settings, badge: nil)
+                    ForEach(SidebarLayout.groups, id: \.title) { group in
+                        if group.collapsible {
+                            collapsibleSidebarGroup(group)
+                        } else {
+                            sidebarGroup(group.title)
+                        }
+                        ForEach(SidebarLayout.visibleSections(of: group, collapsed: isCollapsed(group)), id: \.self) { section in
+                            sidebarRow(for: section)
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+                    }
                 }
                 .padding(.horizontal, NordicTheme.Spacing.s)
                 .padding(.bottom, NordicTheme.Spacing.m)
@@ -270,17 +262,95 @@ public struct MainWindowView: View {
             .padding(.bottom, NordicTheme.Spacing.xs)
     }
 
-    private func sidebarRow(for section: NavigationSection, icon: LadaIconKind, badge: String?) -> some View {
+    /// Only the Library group folds away; its state is kept in preferences.
+    private func isCollapsed(_ group: SidebarGroup) -> Bool {
+        group.collapsible && appState.preferences.sidebarLibraryCollapsed
+    }
+
+    /// A group heading that folds its rows away (chevron down when open, right when folded). Folded
+    /// with the open page inside, it shows the selected style so it's clear where that page lives.
+    private func collapsibleSidebarGroup(_ group: SidebarGroup) -> some View {
+        let collapsed = isCollapsed(group)
+        let holdsSelection = SidebarLayout.headerShowsSelection(group, collapsed: collapsed, selected: appState.selectedSection)
+        let accent = NordicTheme.accent(for: appState.preferences.accentThemeChoice)
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                appState.preferences.objectWillChange.send()
+                appState.preferences.sidebarLibraryCollapsed.toggle()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(group.title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .tracking(0.5)
+                    .textCase(.uppercase)
+                    .foregroundStyle(holdsSelection ? accent : NordicTheme.secondaryText.opacity(0.8))
+                Spacer(minLength: 4)
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(holdsSelection ? accent : NordicTheme.secondaryText.opacity(0.8))
+            }
+            .padding(.horizontal, NordicTheme.Spacing.s + 2)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: NordicTheme.Radius.control, style: .continuous)
+                    .fill(holdsSelection ? accent.opacity(0.14) : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, NordicTheme.Spacing.l - 4)
+        .padding(.bottom, NordicTheme.Spacing.xs - 2)
+        .accessibilityLabel(SidebarLayout.headerAccessibilityLabel(group, collapsed: collapsed))
+        .accessibilityAddTraits(holdsSelection ? [.isSelected, .isButton] : .isButton)
+        .accessibilityIdentifier(AccessibilityID.sidebarLibraryGroup)
+    }
+
+    private func sidebarIcon(_ section: NavigationSection) -> LadaIconKind {
+        switch section {
+        case .overview: return .overview
+        case .containers: return .containers
+        case .stacks: return .stacks
+        case .images: return .images
+        case .imageLibrary: return .imageLibrary
+        case .vmLibrary: return .vmLibrary
+        case .dockerfileEditor: return .dockerfileEditor
+        case .networks: return .networks
+        case .volumes: return .volumes
+        case .machines: return .machines
+        case .virtualMachines: return .virtualMachines
+        case .nodeGraph: return .nodeGraph
+        case .registries: return .registries
+        case .activity: return .activity
+        case .settings: return .settings
+        }
+    }
+
+    /// Badges count live resources only.
+    private func sidebarBadge(_ section: NavigationSection) -> String? {
+        switch section {
+        case .containers: return containerBadge
+        case .images: return appState.images.isEmpty ? nil : "\(appState.images.count)"
+        case .networks: return appState.networks.isEmpty ? nil : "\(appState.networks.count)"
+        case .volumes: return appState.volumes.isEmpty ? nil : "\(appState.volumes.count)"
+        case .machines: return appState.machines.isEmpty ? nil : "\(appState.machines.count)"
+        case .virtualMachines: return virtualMachineBadge
+        case .registries: return appState.registries.isEmpty ? nil : "\(appState.registries.count)"
+        default: return nil
+        }
+    }
+
+    private func sidebarRow(for section: NavigationSection) -> some View {
         SidebarNavRow(
             title: section.rawValue,
-            icon: icon,
-            badge: badge,
+            icon: sidebarIcon(section),
+            badge: sidebarBadge(section),
             isSelected: appState.selectedSection == section,
             accent: NordicTheme.accent(for: appState.preferences.accentThemeChoice)
         ) {
             appState.selectedSection = section
         }
-        .accessibilityIdentifier("lada.sidebar.\(section.id)")
+        .accessibilityIdentifier(AccessibilityID.sidebarRow(section))
     }
 
     private var sidebarFooter: some View {
@@ -338,6 +408,8 @@ public struct MainWindowView: View {
             ImagesView(appState: appState)
         case .imageLibrary:
             ImageLibraryView(appState: appState)
+        case .vmLibrary:
+            VMLibraryPage(appState: appState)
         case .dockerfileEditor:
             DockerfileEditorView(appState: appState)
         case .networks:

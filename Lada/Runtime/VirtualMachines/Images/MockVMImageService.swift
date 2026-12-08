@@ -33,14 +33,25 @@ final class MockVMImageService: VMImageService {
         self.catalog = catalog
     }
 
-    /// One Linux entry (mock only) and Apple's built-in older releases.
+    /// Every Linux distribution, resolved with a file name and size (mock data, so the Mock Sandbox
+    /// and screenshots show the list as it looks online), and Apple's built-in older releases.
     static let sampleCatalog: [VMImageCatalogEntry] = [
-        VMImageCatalogEntry(
-            id: "ubuntu-26.04-desktop", kind: .linux, displayName: "Ubuntu 26.04 LTS Desktop", version: "26.04", build: nil,
-            // swiftlint:disable:next force_unwrapping
-            downloadURL: URL(string: "https://cdimage.ubuntu.com/ubuntu/releases/26.04/release/ubuntu-26.04-desktop-arm64.iso")!,
-            fileName: "ubuntu-26.04-desktop-arm64.iso", sizeBytes: nil, checksum: .sha256(String(repeating: "0", count: 64)))
+        mockLinux("ubuntu-26.04-desktop", "Ubuntu 26.04 LTS Desktop", "26.04", "ubuntu-26.04-desktop-arm64.iso", 6_340_000_000),
+        mockLinux("ubuntu-26.04-server", "Ubuntu 26.04 LTS Server", "26.04", "ubuntu-26.04-live-server-arm64.iso", 2_680_000_000),
+        mockLinux("ubuntu-24.04-server", "Ubuntu 24.04 LTS Server", "24.04.3", "ubuntu-24.04.3-live-server-arm64.iso", 2_870_000_000),
+        mockLinux("fedora-workstation-43", "Fedora Workstation 43", "43-1.6", "Fedora-Workstation-Live-43-1.6.aarch64.iso", 2_610_000_000),
+        mockLinux("debian-13-netinst", "Debian 13 (netinst)", "13.2.0", "debian-13.2.0-arm64-netinst.iso", 762_000_000)
     ] + MacOSRestoreCatalog.builtIn
+
+    private static func mockLinux(_ id: String, _ name: String, _ version: String, _ fileName: String, _ size: Int64) -> VMImageCatalogEntry {
+        let source = LinuxImageSource.all.first { $0.id == id }
+        // swiftlint:disable:next force_unwrapping
+        let folder = source?.folderURL ?? URL(string: "https://cdimage.ubuntu.com/")!
+        return VMImageCatalogEntry(
+            id: id, kind: .linux, displayName: name, version: version, build: nil,
+            downloadURL: folder.appendingPathComponent(fileName), fileName: fileName, sizeBytes: size,
+            checksum: .sha256(String(repeating: "0", count: 64)))
+    }
 
     func refreshCatalog() async {}
 
@@ -141,4 +152,10 @@ final class MockVMImageService: VMImageService {
     }
 
     func isMissing(_ entry: VMImageLibraryEntry) -> Bool { false }
+
+    var libraryFolder: URL { Self.folder }
+
+    func usedBytes() -> Int64 {
+        library.filter { $0.customPath == nil }.reduce(0) { $0 + ($1.sizeBytes ?? 0) }
+    }
 }
