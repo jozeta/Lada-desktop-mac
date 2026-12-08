@@ -73,9 +73,17 @@ final class ViewSnapshotTests: XCTestCase {
     func testSettingsSnapshots() async throws {
         _ = try outputDirectory()
         let state = await makeAppState()
-        for tab in ["general", "runtime", "resources", "appearance", "notifications", "diagnostics", "advanced", "about"] {
-            try snapshot(SettingsView(appState: state, initialTab: tab), name: "settings-\(tab)")
+        await seedVMImageLibrary(state)
+        for tab in ["general", "runtime", "resources", "vmImages", "appearance", "notifications", "diagnostics", "advanced", "about"] {
+            try snapshot(SettingsView(appState: state, initialTab: tab), name: "settings-\(tab == "vmImages" ? "vm-images" : tab)")
         }
+    }
+
+    /// A library in its everyday state (mock only): two downloaded images and a custom ISO.
+    private func seedVMImageLibrary(_ state: AppState) async {
+        _ = try? await state.vmImages.download(catalogID: "ubuntu-24.04-server")
+        _ = try? await state.vmImages.download(catalogID: "macos-15.6.1-24G90")
+        _ = try? await state.vmImages.addCustom(url: URL(fileURLWithPath: "/Users/demo/ISOs/alpine-3.21-aarch64.iso"))
     }
 
     /// Varied, realistic-looking samples (snapshot only) so curves, axis labels and the
@@ -110,6 +118,7 @@ final class ViewSnapshotTests: XCTestCase {
         _ = try outputDirectory()
         let state = await makeAppState()
         injectVariedTelemetry(into: state)
+        await seedVMImageLibrary(state)
         for section in NavigationSection.allCases {
             state.selectedSection = section
             let slug = section.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")
@@ -123,10 +132,38 @@ final class ViewSnapshotTests: XCTestCase {
         state.selectedSection = .virtualMachines
         state.selectedVirtualMachineID = state.virtualMachines.machines.first { $0.kind == .linux }?.id
         try snapshot(MainWindowView(appState: state), name: "main-vm-linux-detail", size: CGSize(width: 1400, height: 900))
-        try snapshot(CreateVMSheet(appState: state, onCancel: {}, onCreate: { _, _ in }), name: "sheet-create-vm", size: CGSize(width: 620, height: 760))
+        try createVMSheetSnapshots(state)
+        // The sidebar with the Library group folded, the open page inside it.
+        let collapsed = state.preferences.sidebarLibraryCollapsed
+        defer { state.preferences.sidebarLibraryCollapsed = collapsed }
+        state.selectedSection = .vmLibrary
+        state.preferences.sidebarLibraryCollapsed = false
+        try snapshot(MainWindowView(appState: state), name: "main-sidebar-library-expanded", size: CGSize(width: 1400, height: 900))
+        state.preferences.sidebarLibraryCollapsed = true
+        try snapshot(MainWindowView(appState: state), name: "main-sidebar-library-collapsed", size: CGSize(width: 1400, height: 900))
         // The update prompt with the mock updater's sample release, downloaded and verified.
         await state.updates.check(userInitiated: true)
         try snapshot(UpdatePromptView(updates: state.updates), name: "sheet-update-ready", size: CGSize(width: 520, height: 520))
+    }
+
+    /// The New Virtual Machine wizard, one PNG per step (a Linux VM from the mock's Ubuntu image),
+    /// plus the System step for macOS with Apple's restore images.
+    private func createVMSheetSnapshots(_ state: AppState) throws {
+        var model = VMWizardModel()
+        model.name = "ubuntu-desktop"
+        model.image = .catalog("ubuntu-26.04-desktop")
+        let size = CGSize(width: 780, height: 640)
+        for step in VMWizardModel.Step.allCases {
+            model.goTo(step)
+            try snapshot(CreateVMSheet(appState: state, model: model, onCancel: {}, onCreate: { _, _ in }),
+                         name: "sheet-create-vm-\(step.title.lowercased())", size: size)
+        }
+        var mac = VMWizardModel()
+        mac.kind = .macOS
+        mac.name = "sequoia-test"
+        mac.image = .catalog("macos-15.6.1-24G90")
+        try snapshot(CreateVMSheet(appState: state, model: mac, onCancel: {}, onCreate: { _, _ in }),
+                     name: "sheet-create-vm-system-macos", size: size)
     }
 
     /// The README screenshots (Mock Sandbox data), written as `readme-<name>-<appearance>.png`.
@@ -177,6 +214,15 @@ final class ViewSnapshotTests: XCTestCase {
         state.selectedSection = .virtualMachines
         state.selectedVirtualMachineID = state.virtualMachines.machines.first { $0.kind == .linux }?.id
         try snapshot(MainWindowView(appState: state), name: "readme-virtual-machines", size: size)
+
+        await seedVMImageLibrary(state)
+        var wizard = VMWizardModel()
+        wizard.name = "ubuntu-desktop"
+        wizard.image = .catalog("ubuntu-26.04-desktop")
+        try snapshot(CreateVMSheet(appState: state, model: wizard, onCancel: {}, onCreate: { _, _ in }),
+                     name: "readme-vm-wizard", size: CGSize(width: 780, height: 640))
+        state.selectedSection = .vmLibrary
+        try snapshot(MainWindowView(appState: state), name: "readme-vm-library", size: size)
         XCTAssertEqual(state.hostCapabilities?.processorCount, state.hostEnvironment.processorCount, "snapshots must not probe the real Mac")
         XCTAssertEqual(state.hostCapabilities?.physicalMemoryBytes, state.hostEnvironment.physicalMemoryBytes, "snapshots must not probe the real Mac")
     }

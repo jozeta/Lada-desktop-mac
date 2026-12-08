@@ -16,7 +16,7 @@ public struct LadaApp: App {
                 }
         }
         .windowStyle(.titleBar)
-        .windowToolbarStyle(.unified(showsTitle: true))
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
@@ -62,13 +62,15 @@ public struct LadaApp: App {
                     .keyboardShortcut("3", modifiers: [.command])
                 Button("Image Library (Docker Hub)") { appState.selectedSection = .imageLibrary }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button("VM Library") { appState.selectedSection = .vmLibrary }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("Dockerfile Editor") { appState.selectedSection = .dockerfileEditor }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                 Button("Networks") { appState.selectedSection = .networks }
                     .keyboardShortcut("5", modifiers: [.command])
                 Button("Volumes") { appState.selectedSection = .volumes }
                     .keyboardShortcut("6", modifiers: [.command])
-                Button("Machines") { appState.selectedSection = .machines }
+                Button("Container Machines") { appState.selectedSection = .machines }
                     .keyboardShortcut("7", modifiers: [.command])
                 Button("Virtual Machines") { appState.selectedSection = .virtualMachines }
                     .keyboardShortcut("m", modifiers: [.command, .shift])

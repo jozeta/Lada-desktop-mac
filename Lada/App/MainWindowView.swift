@@ -7,6 +7,7 @@ public struct MainWindowView: View {
     @State private var isDockerfileDropTargeted: Bool = false
     @StateObject private var search = UniversalSearchPanel()
     @State private var searchAnchor = ScreenAnchor()
+    @Environment(\.openWindow) private var openWindow
 
     public init(appState: AppState) {
         self.appState = appState
@@ -16,7 +17,7 @@ public struct MainWindowView: View {
         ZStack {
             NavigationSplitView {
                 sidebarView
-                    .navigationSplitViewColumnWidth(min: 205, ideal: 225, max: 260)
+                    .navigationSplitViewColumnWidth(min: 220, ideal: 230, max: 260)
                     .onDrop(of: [.fileURL, .utf8PlainText], isTargeted: $isDockerfileDropTargeted) { providers in
                         handleWindowDrop(providers: providers)
                     }
@@ -43,6 +44,8 @@ public struct MainWindowView: View {
                 }
                 // One backdrop behind every section, so glass panels frost the same tint everywhere.
                 .nordicPageBackground()
+                // On the detail column, so these items sit at the right end of the top bar.
+                .toolbar { trailingToolbarContent }
                 .onDrop(of: [.fileURL, .utf8PlainText], isTargeted: $isDockerfileDropTargeted) { providers in
                     handleWindowDrop(providers: providers)
                 }
@@ -63,7 +66,9 @@ public struct MainWindowView: View {
             }
         }
         .toolbar {
-            globalToolbarContent
+            ToolbarItem(placement: .navigation) {
+                brandHeader
+            }
         }
         .sheet(isPresented: $appState.showSetupWizard) {
             SetupWizardView(appState: appState)
@@ -104,6 +109,7 @@ public struct MainWindowView: View {
             handleWindowDrop(providers: providers)
         }
         .task {
+            appState.openVMDisplay = { [openWindow] id in openWindow(id: VMDisplayWindow.windowID, value: id) }
             await appState.performInitialBootstrap()
         }
     }
@@ -192,45 +198,21 @@ public struct MainWindowView: View {
 
     private var sidebarView: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                LadaIcon(.appIdentity, size: 22)
-                    .foregroundStyle(NordicTheme.accent(for: appState.preferences.accentThemeChoice))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Låda")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(NordicTheme.primaryText)
-                    Text("Apple Container Studio")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(NordicTheme.secondaryText)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-
             // Nordic navigation (same style as Settings) instead of the system's translucent
             // sidebar list. Badges only count live resources.
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    sidebarGroup("Workloads")
-                    sidebarRow(for: .overview, icon: .overview, badge: nil)
-                    sidebarRow(for: .containers, icon: .containers, badge: containerBadge)
-                    sidebarRow(for: .stacks, icon: .stacks, badge: nil)
-                    sidebarRow(for: .images, icon: .images, badge: appState.images.isEmpty ? nil : "\(appState.images.count)")
-                    sidebarRow(for: .imageLibrary, icon: .imageLibrary, badge: nil)
-                    sidebarRow(for: .dockerfileEditor, icon: .dockerfileEditor, badge: nil)
-
-                    sidebarGroup("Infrastructure")
-                    sidebarRow(for: .networks, icon: .networks, badge: appState.networks.isEmpty ? nil : "\(appState.networks.count)")
-                    sidebarRow(for: .volumes, icon: .volumes, badge: appState.volumes.isEmpty ? nil : "\(appState.volumes.count)")
-                    sidebarRow(for: .machines, icon: .machines, badge: appState.machines.isEmpty ? nil : "\(appState.machines.count)")
-                    sidebarRow(for: .virtualMachines, icon: .virtualMachines, badge: virtualMachineBadge)
-                    sidebarRow(for: .nodeGraph, icon: .nodeGraph, badge: nil)
-                    sidebarRow(for: .registries, icon: .registries, badge: appState.registries.isEmpty ? nil : "\(appState.registries.count)")
-
-                    sidebarGroup("System")
-                    sidebarRow(for: .activity, icon: .activity, badge: nil)
-                    sidebarRow(for: .settings, icon: .settings, badge: nil)
+                    ForEach(SidebarLayout.groups, id: \.title) { group in
+                        if group.collapsible {
+                            collapsibleSidebarGroup(group)
+                        } else {
+                            sidebarGroup(group.title)
+                        }
+                        ForEach(SidebarLayout.visibleSections(of: group, collapsed: isCollapsed(group)), id: \.self) { section in
+                            sidebarRow(for: section)
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+                    }
                 }
                 .padding(.horizontal, NordicTheme.Spacing.s)
                 .padding(.bottom, NordicTheme.Spacing.m)
@@ -269,17 +251,95 @@ public struct MainWindowView: View {
             .padding(.bottom, NordicTheme.Spacing.xs)
     }
 
-    private func sidebarRow(for section: NavigationSection, icon: LadaIconKind, badge: String?) -> some View {
+    /// Only the Library group folds away; its state is kept in preferences.
+    private func isCollapsed(_ group: SidebarGroup) -> Bool {
+        group.collapsible && appState.preferences.sidebarLibraryCollapsed
+    }
+
+    /// A group heading that folds its rows away (chevron down when open, right when folded). Folded
+    /// with the open page inside, it shows the selected style so it's clear where that page lives.
+    private func collapsibleSidebarGroup(_ group: SidebarGroup) -> some View {
+        let collapsed = isCollapsed(group)
+        let holdsSelection = SidebarLayout.headerShowsSelection(group, collapsed: collapsed, selected: appState.selectedSection)
+        let accent = NordicTheme.accent(for: appState.preferences.accentThemeChoice)
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                appState.preferences.objectWillChange.send()
+                appState.preferences.sidebarLibraryCollapsed.toggle()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(group.title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .tracking(0.5)
+                    .textCase(.uppercase)
+                    .foregroundStyle(holdsSelection ? accent : NordicTheme.secondaryText.opacity(0.8))
+                Spacer(minLength: 4)
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(holdsSelection ? accent : NordicTheme.secondaryText.opacity(0.8))
+            }
+            .padding(.horizontal, NordicTheme.Spacing.s + 2)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: NordicTheme.Radius.control, style: .continuous)
+                    .fill(holdsSelection ? accent.opacity(0.14) : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, NordicTheme.Spacing.l - 4)
+        .padding(.bottom, NordicTheme.Spacing.xs - 2)
+        .accessibilityLabel(SidebarLayout.headerAccessibilityLabel(group, collapsed: collapsed))
+        .accessibilityAddTraits(holdsSelection ? [.isSelected, .isButton] : .isButton)
+        .accessibilityIdentifier(AccessibilityID.sidebarLibraryGroup)
+    }
+
+    private func sidebarIcon(_ section: NavigationSection) -> LadaIconKind {
+        switch section {
+        case .overview: return .overview
+        case .containers: return .containers
+        case .stacks: return .stacks
+        case .images: return .images
+        case .imageLibrary: return .imageLibrary
+        case .vmLibrary: return .vmLibrary
+        case .dockerfileEditor: return .dockerfileEditor
+        case .networks: return .networks
+        case .volumes: return .volumes
+        case .machines: return .machines
+        case .virtualMachines: return .virtualMachines
+        case .nodeGraph: return .nodeGraph
+        case .registries: return .registries
+        case .activity: return .activity
+        case .settings: return .settings
+        }
+    }
+
+    /// Badges count live resources only.
+    private func sidebarBadge(_ section: NavigationSection) -> String? {
+        switch section {
+        case .containers: return containerBadge
+        case .images: return appState.images.isEmpty ? nil : "\(appState.images.count)"
+        case .networks: return appState.networks.isEmpty ? nil : "\(appState.networks.count)"
+        case .volumes: return appState.volumes.isEmpty ? nil : "\(appState.volumes.count)"
+        case .machines: return appState.machines.isEmpty ? nil : "\(appState.machines.count)"
+        case .virtualMachines: return virtualMachineBadge
+        case .registries: return appState.registries.isEmpty ? nil : "\(appState.registries.count)"
+        default: return nil
+        }
+    }
+
+    private func sidebarRow(for section: NavigationSection) -> some View {
         SidebarNavRow(
             title: section.rawValue,
-            icon: icon,
-            badge: badge,
+            icon: sidebarIcon(section),
+            badge: sidebarBadge(section),
             isSelected: appState.selectedSection == section,
             accent: NordicTheme.accent(for: appState.preferences.accentThemeChoice)
         ) {
             appState.selectedSection = section
         }
-        .accessibilityIdentifier("lada.sidebar.\(section.id)")
+        .accessibilityIdentifier(AccessibilityID.sidebarRow(section))
     }
 
     private var sidebarFooter: some View {
@@ -337,6 +397,8 @@ public struct MainWindowView: View {
             ImagesView(appState: appState)
         case .imageLibrary:
             ImageLibraryView(appState: appState)
+        case .vmLibrary:
+            VMLibraryPage(appState: appState)
         case .dockerfileEditor:
             DockerfileEditorView(appState: appState)
         case .networks:
@@ -359,8 +421,40 @@ public struct MainWindowView: View {
     }
 
     @ToolbarContentBuilder
-    private var globalToolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
+    private var trailingToolbarContent: some ToolbarContent {
+        // Pushes the items after it to the right end of the top bar. `ToolbarSpacer` comes with the
+        // macOS 26 SDK (Swift 6.2); older toolchains and systems rely on the detail column's
+        // `.automatic` placement, which already sits at the trailing end there.
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.flexible)
+        }
+        #endif
+
+        ToolbarItemGroup(placement: .automatic) {
+            Button {
+                Task { await appState.userRefresh() }
+            } label: {
+                if appState.isUserRefreshing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+            }
+            .disabled(appState.isUserRefreshing)
+            .help("Refresh everything, including the open page's logs and files (⌘R)")
+            .accessibilityIdentifier(AccessibilityID.refreshButton)
+
+            Button {
+                appState.selectedSection = .settings
+            } label: {
+                Label("Settings", systemImage: "gearshape")
+            }
+            .help("Open Settings (⌘,)")
+        }
+
+        // Last, so the search field ends the top bar at its right edge.
+        ToolbarItem(placement: .automatic) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(isSearchFocused ? NordicTheme.accent(for: appState.preferences.accentThemeChoice) : NordicTheme.secondaryText)
@@ -373,7 +467,7 @@ public struct MainWindowView: View {
                     .onKeyPress(.upArrow) { search.moveSelection(by: -1); return .handled }
                     .onKeyPress(.escape) { clearSearch(); return .handled }
                     .accessibilityIdentifier(AccessibilityID.globalSearchField)
-                    .help("Search containers, stacks, images, machines, volumes, networks, registries, Image Library presets and pages")
+                    .help("Search containers, stacks, images, container machines, volumes, networks, registries, Image Library presets and pages")
                 if !appState.globalSearchQuery.isEmpty {
                     Button(action: clearSearch) {
                         Image(systemName: "xmark.circle.fill")
@@ -407,28 +501,27 @@ public struct MainWindowView: View {
                 }
             }
         }
+    }
 
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button {
-                Task { await appState.userRefresh() }
-            } label: {
-                if appState.isUserRefreshing {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
+    /// The app's icon and name at the left end of the top bar.
+    private var brandHeader: some View {
+        HStack(spacing: 8) {
+            LadaIcon(.appIdentity, size: 20)
+                .foregroundStyle(NordicTheme.accent(for: appState.preferences.accentThemeChoice))
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Låda")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(NordicTheme.primaryText)
+                Text("Apple Container Studio")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(NordicTheme.secondaryText)
             }
-            .disabled(appState.isUserRefreshing)
-            .help("Refresh everything, including the open page's logs and files (⌘R)")
-            .accessibilityIdentifier(AccessibilityID.refreshButton)
-
-            Button {
-                appState.selectedSection = .settings
-            } label: {
-                Label("Settings", systemImage: "gearshape")
-            }
-            .help("Open Settings (⌘,)")
         }
+        .padding(.horizontal, 4)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Låda, Apple Container Studio")
+        .accessibilityIdentifier(AccessibilityID.brandHeader)
     }
 
     private func updateSearch(_ query: String) {
@@ -530,6 +623,7 @@ private struct SidebarNavRow: View {
                 Text(title)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(NordicTheme.primaryText)
+                    .lineLimit(1)
                 Spacer(minLength: 4)
                 if let badge {
                     Text(verbatim: badge)

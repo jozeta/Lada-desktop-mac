@@ -396,21 +396,21 @@ struct MachineDetailView: View {
     }
 
     private func start() async {
-        await appState.performOperation(category: "Machines", title: "Start Machine \(machine.name)", redactedCommand: "container machine run -n \(machine.name) true") {
+        await appState.performOperation(category: "Container Machines", title: "Start Machine \(machine.name)", redactedCommand: "container machine run -n \(machine.name) true") {
             try await appState.runtimeService.startMachine(id: machine.id)
             return "Started machine '\(machine.name)'."
         }
     }
 
     private func stop() async {
-        await appState.performOperation(category: "Machines", title: "Stop Machine \(machine.name)", redactedCommand: "container machine stop \(machine.name)") {
+        await appState.performOperation(category: "Container Machines", title: "Stop Machine \(machine.name)", redactedCommand: "container machine stop \(machine.name)") {
             try await appState.runtimeService.stopMachine(id: machine.id)
             return "Stopped machine '\(machine.name)'."
         }
     }
 
     private func setDefault() async {
-        await appState.performOperation(category: "Machines", title: "Set Default Machine \(machine.name)", redactedCommand: "container machine set-default \(machine.name)") {
+        await appState.performOperation(category: "Container Machines", title: "Set Default Machine \(machine.name)", redactedCommand: "container machine set-default \(machine.name)") {
             try await appState.runtimeService.setDefaultMachine(id: machine.id)
             return "'\(machine.name)' is now the default machine."
         }
@@ -418,7 +418,7 @@ struct MachineDetailView: View {
 
     private func apply(_ request: MachineUpdateRequest, restart: Bool) async {
         await appState.performOperation(
-            category: "Machines",
+            category: "Container Machines",
             title: "Reconfigure Machine \(machine.name)",
             redactedCommand: SecretRedactor.formatCommandPreview(executable: "container", arguments: request.buildCLIArguments())
         ) {

@@ -35,7 +35,46 @@ final class UniversalSearchTests: XCTestCase {
         XCTAssertEqual(UniversalSearch.results(for: "dockerfile", in: inputs()).first?.destination, .section(.dockerfileEditor))
         let machine = UniversalSearch.results(for: "192.168.64.96", in: inputs()).first
         XCTAssertEqual(machine?.destination, .machine("devbox"))
-        XCTAssertEqual(machine?.location, "Machines · 192.168.64.96 · /home/zeta")
+        XCTAssertEqual(machine?.location, "Container Machines · 192.168.64.96 · /home/zeta")
+        XCTAssertEqual(machine?.kind.rawValue, "Container Machine")
+    }
+
+    func testContainerMachinesPageName() {
+        XCTAssertEqual(NavigationSection.machines.rawValue, "Container Machines")
+        let page = UniversalSearch.results(for: "container mach", in: UniversalSearch.Inputs()).first
+        XCTAssertEqual(page?.destination, .section(.machines))
+        XCTAssertEqual(page?.title, "Container Machines")
+    }
+
+    func testOldStoredMachinesValueStillNamesThePage() {
+        XCTAssertEqual(NavigationSection(storedValue: "Machines"), .machines)
+        XCTAssertEqual(NavigationSection(storedValue: "Container Machines"), .machines)
+        XCTAssertEqual(NavigationSection(storedValue: "VM Library"), .vmLibrary)
+        XCTAssertNil(NavigationSection(storedValue: "Nowhere"))
+    }
+
+    @MainActor
+    func testStoredMachinesLandingSectionStillLandsOnThePage() {
+        let key = "lada.defaultLandingSection"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set("Machines", forKey: key)
+        let preferences = AppPreferences()
+        XCTAssertEqual(preferences.defaultLandingSection, .machines)
+        // The Settings picker binds to the stored string, so it is rewritten to the current name.
+        XCTAssertEqual(preferences.defaultLandingSectionRaw, "Container Machines")
+        XCTAssertEqual(AppState(preferences: preferences, injectedService: MockContainerRuntimeService()).selectedSection, .machines)
+    }
+
+    @MainActor
+    func testResultsPanelOpensUnderTheFieldEndingAtItsRightEdge() {
+        // The field sits at the right end of the top bar, so the wider panel grows to the left.
+        let field = NSRect(x: 900, y: 700, width: 280, height: 28)
+        let topLeft = UniversalSearchPanel.panelTopLeft(under: field)
+        XCTAssertEqual(topLeft.x + UniversalSearchPanel.width, field.maxX)
+        XCTAssertEqual(topLeft.y, field.minY - 6)
     }
 
     func testEmptyQueryFindsNothing() {

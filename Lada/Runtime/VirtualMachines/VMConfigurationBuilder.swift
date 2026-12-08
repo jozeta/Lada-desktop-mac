@@ -60,7 +60,8 @@ public enum VMConfigurationBuilder {
         if config.kind == .macOS && config.diskGB < macOSMinimumDiskGB { return "macOS needs a disk of at least \(macOSMinimumDiskGB) GB." }
         if config.kind == .linux && config.diskGB < linuxMinimumDiskGB { return "Give the disk at least \(linuxMinimumDiskGB) GB." }
         if config.displayWidth < 640 || config.displayHeight < 480 { return "Use a display of at least 640 × 480." }
-        if config.kind == .linux {
+        // A VM waiting for its image gets the installer attached when the download finishes.
+        if config.kind == .linux && config.pendingImageID == nil {
             guard let installer = config.installerPath, !installer.isEmpty else { return "Choose the Linux installer ISO." }
             if !installer.hasPrefix("/") { return "Choose the installer ISO with the file picker." }
         }

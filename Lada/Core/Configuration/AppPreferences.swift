@@ -97,10 +97,11 @@ public enum NavigationSection: String, Codable, CaseIterable, Identifiable, Send
     case stacks = "Compose Stacks"
     case images = "Images"
     case imageLibrary = "Image Library"
+    case vmLibrary = "VM Library"
     case dockerfileEditor = "Dockerfile Editor"
     case networks = "Networks"
     case volumes = "Volumes"
-    case machines = "Machines"
+    case machines = "Container Machines"
     case virtualMachines = "Virtual Machines"
     case nodeGraph = "Node Graph"
     case registries = "Registries"
@@ -108,6 +109,15 @@ public enum NavigationSection: String, Codable, CaseIterable, Identifiable, Send
     case settings = "Settings"
 
     public var id: String { rawValue }
+
+    /// Raw values that earlier versions saved (the Container Machines page was called "Machines").
+    private static let legacyRawValues: [String: NavigationSection] = ["Machines": .machines]
+
+    /// Reads a saved section, including names from earlier versions.
+    public init?(storedValue: String) {
+        guard let section = NavigationSection(rawValue: storedValue) ?? Self.legacyRawValues[storedValue] else { return nil }
+        self = section
+    }
 }
 
 @MainActor
@@ -139,11 +149,17 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("lada.scannerImageReference") public var scannerImageReference: String = ImageScanCommands.defaultScanner
     /// Scan without updating the vulnerability database first (`--skip-db-update`).
     @AppStorage("lada.scannerOffline") public var scannerOffline: Bool = false
+    /// The sidebar's Library group (Image Library, Compose Stacks, VM Library) is folded away.
+    @AppStorage("lada.sidebar.libraryCollapsed") public var sidebarLibraryCollapsed: Bool = false
     /// Where the update settings live (tests pass their own suite).
     private let updateStore: UserDefaults
 
     public init(updateStore: UserDefaults = .standard) {
         self.updateStore = updateStore
+        // The Settings picker binds to the saved string, so a name from an earlier version is rewritten.
+        if let section = NavigationSection(storedValue: defaultLandingSectionRaw), section.rawValue != defaultLandingSectionRaw {
+            defaultLandingSectionRaw = section.rawValue
+        }
     }
 
     /// Ask GitHub for a newer Låda each time it starts (on unless turned off).
@@ -184,7 +200,7 @@ public final class AppPreferences: ObservableObject {
     }
 
     public var defaultLandingSection: NavigationSection {
-        get { NavigationSection(rawValue: defaultLandingSectionRaw) ?? .overview }
+        get { NavigationSection(storedValue: defaultLandingSectionRaw) ?? .overview }
         set { defaultLandingSectionRaw = newValue.rawValue; objectWillChange.send() }
     }
 

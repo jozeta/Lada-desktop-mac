@@ -178,6 +178,21 @@ public final class AppState: ObservableObject {
     /// Linux and macOS virtual machines on Apple's Virtualization framework (in-process; not the
     /// `container` CLI). Observable: views reading `machines` update on their own.
     public let virtualMachines: any VirtualMachineService
+    /// Installer images for VMs: catalog, library and downloads (owned here so VMs can wait on them).
+    public let vmImages: any VMImageService
+    /// Opens a VM's display window; set by the main window (only views can open windows).
+    var openVMDisplay: ((UUID) -> Void)?
+    /// Creates VMs from installer images, including ones still downloading.
+    lazy var vmCreation: VMCreationCoordinator = {
+        let coordinator = VMCreationCoordinator(vms: virtualMachines, images: vmImages) { [weak self] id in
+            self?.openVMDisplay?(id)
+        }
+        coordinator.onFailure = { [weak self] name, error in
+            self?.recordActivity(category: "Virtual Machines", title: "Set Up VM \(name)",
+                                 detail: VMImageErrors.message(for: error), outcome: .failure)
+        }
+        return coordinator
+    }()
     @Published public var selectedVirtualMachineID: UUID?
 
     /// Låda's own updates from GitHub Releases (`MockUpdateService` with the mock runtime injected).
@@ -202,7 +217,8 @@ public final class AppState: ObservableObject {
         healthService: RuntimeHealthService = RuntimeHealthService(),
         credentialStore: CredentialStore = KeychainCredentialStore(),
         restartPolicyStore: RestartPolicyStore? = nil,
-        virtualMachineService: (any VirtualMachineService)? = nil
+        virtualMachineService: (any VirtualMachineService)? = nil,
+        vmImageService: (any VMImageService)? = nil
     ) {
         self.credentialStore = credentialStore
         let resolvedPreferences = preferences ?? AppPreferences()
@@ -237,6 +253,8 @@ public final class AppState: ObservableObject {
             isStartupCheckEnabled: { resolvedPreferences.checkForUpdatesAtStartup },
             confirmQuit: { true }
         )
+        self.vmImages = vmImageService
+            ?? (injectedService is MockContainerRuntimeService ? MockVMImageService() : LiveVMImageService())
 
         let initialService = injectedService ?? liveService
         let detectedHost = initialService.detectHostEnvironment()
@@ -296,9 +314,13 @@ public final class AppState: ObservableObject {
         if let problem = restartPolicyStore.loadProblem {
             recordActivity(category: "Containers", title: "Restart Policies Reset", detail: problem, outcome: .warning)
         }
+        if let problem = (vmImages as? LiveVMImageService)?.loadProblem {
+            recordActivity(category: "Virtual Machines", title: "VM Image Library Rebuilt", detail: problem, outcome: .warning)
+        }
         await refreshAll(isUserInitiated: false)
         await autoStartContainersAtLaunch()
         virtualMachines.refresh()
+        vmCreation.resumePendingAtLaunch()
         if !preferences.hasCompletedFirstLaunchSetup || !installation.isInstalled || !hostEnvironment.isAppleSilicon || !hostEnvironment.isSupportedMacOS {
             if !preferences.hasCompletedFirstLaunchSetup {
                 showSetupWizard = true

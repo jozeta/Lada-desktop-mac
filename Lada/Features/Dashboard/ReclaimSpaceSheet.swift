@@ -68,7 +68,7 @@ struct ReclaimSpaceSheet: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(NordicTheme.statusAmber)
                 }
-                Text("Exactly the items listed are deleted, one by one, for good; anything that stopped being unused in the meantime is skipped. Machines and the builder are never touched. A stopped container still holds its image, volumes and networks, so those are kept this time; run Reclaim space again afterwards to free them too.")
+                Text("Exactly the items listed are deleted, one by one, for good; anything that stopped being unused in the meantime is skipped. Container machines and the builder are never touched. A stopped container still holds its image, volumes and networks, so those are kept this time; run Reclaim space again afterwards to free them too.")
                     .font(.system(size: 11))
                     .foregroundStyle(NordicTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)

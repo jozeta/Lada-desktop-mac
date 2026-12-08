@@ -6,7 +6,7 @@ public struct UniversalSearchResult: Identifiable, Equatable, Sendable {
         case container = "Container"
         case stack = "Stack"
         case image = "Image"
-        case machine = "Machine"
+        case machine = "Container Machine"
         case volume = "Volume"
         case network = "Network"
         case registry = "Registry"
@@ -89,7 +89,7 @@ public enum UniversalSearch {
         }
         for m in inputs.machines {
             add(.machine, title: m.id,
-                location: "Machines" + (m.ipAddress.map { " · \($0)" } ?? "") + (m.homeDirectory.map { " · \($0)" } ?? ""),
+                location: "Container Machines" + (m.ipAddress.map { " · \($0)" } ?? "") + (m.homeDirectory.map { " · \($0)" } ?? ""),
                 detail: m.status.displayTitle + (m.isDefault ? " · default" : ""),
                 destination: .machine(m.id),
                 also: [m.imageReference ?? "", m.containerID ?? ""])

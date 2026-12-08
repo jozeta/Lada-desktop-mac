@@ -30,6 +30,12 @@ final class UniversalSearchPanel: ObservableObject {
 
     var isVisible: Bool { panel.isVisible }
 
+    /// The panel opens just under the field with its right edge on the field's: the field ends
+    /// the top bar, so the wider panel grows to the left and stays inside the window.
+    static func panelTopLeft(under field: NSRect) -> NSPoint {
+        NSPoint(x: field.maxX - width, y: field.minY - 6)
+    }
+
     func update(query: String, inputs: UniversalSearch.Inputs, anchor: ScreenAnchor) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let frame = anchor.screenFrame, let window = anchor.window else { hide(); return }
@@ -41,7 +47,7 @@ final class UniversalSearchPanel: ObservableObject {
         }
         let rows = CGFloat(max(1, min(results.count, Self.maxVisibleRows)))
         panel.show(
-            topLeft: NSPoint(x: frame.minX, y: frame.minY - 6),
+            topLeft: Self.panelTopLeft(under: frame),
             size: NSSize(width: Self.width, height: rows * Self.rowHeight + Self.chromeHeight),
             parent: window
         )
@@ -80,7 +86,7 @@ private struct UniversalSearchResultsView: View {
             .padding(.bottom, 6)
 
             if model.results.isEmpty {
-                Text("Search finds containers, stacks, images, machines, volumes, networks, registries, Image Library presets and pages.")
+                Text("Search finds containers, stacks, images, container machines, volumes, networks, registries, Image Library presets and pages.")
                     .font(.system(size: 12))
                     .foregroundStyle(NordicTheme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
