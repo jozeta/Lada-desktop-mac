@@ -829,9 +829,15 @@ public final class AppState: ObservableObject {
 
     /// Re-measures what the VM bundles take on disk (off the main actor; file metadata only).
     public func refreshVMDiskUsage() async {
+        vmDiskProbeCount += 1
+        let mine = vmDiskProbeCount
         let bundles = virtualMachines.machines.map(\.bundleURL)
-        assignIfChanged(\.vmBundleDiskBytes, await vmBundleDiskProbe(bundles))
+        let bytes = await vmBundleDiskProbe(bundles)
+        // A newer measurement (after a VM was added or deleted) started meanwhile: it wins.
+        guard mine == vmDiskProbeCount else { return }
+        assignIfChanged(\.vmBundleDiskBytes, bytes)
     }
+    private var vmDiskProbeCount = 0
 
     /// Marks that Låda just changed the runtime, so refreshes already in flight drop their lists.
     func noteRuntimeChanged() {
@@ -850,10 +856,27 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// The lists a change can touch, outside the refresh guard (see `refreshAfterChange`).
+    /// After a change to the runtime itself (container system start, stop, restart, kernel
+    /// install): waits for a refresh in flight, as a user refresh does, then refreshes everything,
+    /// so the status, setup checks and lists all follow. Never called from inside a refresh.
+    public func refreshAfterRuntimeChange() async {
+        noteRuntimeChanged()
+        for _ in 0..<50 where isRefreshing {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        if isRefreshing {
+            await refreshInventoryLists()
+        } else {
+            await refreshAll(isUserInitiated: false)
+        }
+    }
+
+    /// The lists a change can touch and the system status, outside the refresh guard (see
+    /// `refreshAfterChange`).
     private func refreshInventoryLists() async {
         let changesAtStart = runtimeChangeCount
         let active = runtimeService
+        async let statusTask = try? active.getSystemStatus()
         async let containersTask = try? active.listContainers(includeStopped: true)
         async let imagesTask = try? active.listImages()
         async let networksTask = try? active.listNetworks()
@@ -864,8 +887,9 @@ public final class AppState: ObservableObject {
         async let builderTask = try? active.getBuilderStatus()
         let lists = (await containersTask, await imagesTask, await networksTask,
                      await volumesTask, await machinesTask, await registriesTask)
-        let (df, builder) = (await dfTask, await builderTask)
+        let (df, builder, status) = (await dfTask, await builderTask, await statusTask)
         guard changesAtStart == runtimeChangeCount else { return }
+        if let status { assignIfChanged(\.systemStatus, status) }
         if let c = lists.0 { assignIfChanged(\.containers, c) }
         if let i = lists.1 { assignIfChanged(\.images, i) }
         if let n = lists.2 { assignIfChanged(\.networks, n) }
@@ -955,15 +979,15 @@ public final class AppState: ObservableObject {
             let listedRegistries = await registriesTask
             let listedDiskUsage = await dfTask
             let listedDNS = await dnsTask
-            // Lists read before a change Låda made may still hold what it removed; the refresh
-            // that change triggers assigns fresh ones. A runtime that just came back up is still
-            // handled here, or its outage recovery would be missed.
-            guard changesAtStart == runtimeChangeCount || runtimeCameUp else {
-                _ = (await propsTask, await builderTask, await statsTask)
-                return
+            // Lists read before a change Låda made may still hold what it removed: they are
+            // dropped, and the refresh that change triggers assigns fresh ones. The rest (disk
+            // space, properties, stats, ports) still updates. A runtime that just came back up
+            // still gets its container list, or its outage recovery would be missed.
+            let listsCurrent = changesAtStart == runtimeChangeCount
+            if listsCurrent {
+                lastInventoryComplete = listedContainers != nil && listedNetworks != nil && listedMachines != nil
             }
-            lastInventoryComplete = listedContainers != nil && listedNetworks != nil && listedMachines != nil
-            if let c = listedContainers {
+            if let c = listedContainers, listsCurrent || runtimeCameUp {
                 if runtimeCameUp || supervisionSuspended {
                     // An outage Låda didn't cause: the runtime went down on its own.
                     let unplanned = runtimeCameUp && !supervisionSuspended
@@ -976,18 +1000,22 @@ public final class AppState: ObservableObject {
                     assignIfChanged(\.containers, c)
                 }
             }
-            if let i = listedImages { assignIfChanged(\.images, i) }
-            if let n = listedNetworks { assignIfChanged(\.networks, n) }
-            if let v = listedVolumes { assignIfChanged(\.volumes, v) }
-            if let m = listedMachines { assignIfChanged(\.machines, m) }
-            if let r = listedRegistries { assignIfChanged(\.registries, r) }
-            if let df = listedDiskUsage { assignIfChanged(\.diskUsage, df) }
+            // Checked again: outage recovery above may itself have changed the runtime.
+            let otherListsCurrent = changesAtStart == runtimeChangeCount
+            if otherListsCurrent {
+                if let i = listedImages { assignIfChanged(\.images, i) }
+                if let n = listedNetworks { assignIfChanged(\.networks, n) }
+                if let v = listedVolumes { assignIfChanged(\.volumes, v) }
+                if let m = listedMachines { assignIfChanged(\.machines, m) }
+                if let r = listedRegistries { assignIfChanged(\.registries, r) }
+                if let df = listedDiskUsage { assignIfChanged(\.diskUsage, df) }
+                if let dns = listedDNS { assignIfChanged(\.dnsDomains, dns) }
+            }
             let dataRoot = installation.appRootPath ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/com.apple.container")
             assignIfChanged(\.hostDiskSpace, DiskSpaceSnapshot.read(path: dataRoot))
             assignIfChanged(\.containerDisks, Self.readContainerDisks(ids: containers.map(\.id), dataRoot: dataRoot, hostAvailable: hostDiskSpace?.availableBytes ?? 0))
             if let p = await propsTask { assignIfChanged(\.systemProperties, p) }
-            if let b = await builderTask { assignIfChanged(\.builderStatus, b) }
-            if let dns = listedDNS { assignIfChanged(\.dnsDomains, dns) }
+            if let b = await builderTask, otherListsCurrent { assignIfChanged(\.builderStatus, b) }
             if let stats = await statsTask {
                 ingestStatsSnapshot(stats)
             }
@@ -1247,7 +1275,8 @@ public final class AppState: ObservableObject {
         await performOperation(
             category: "Runtime",
             title: "Restart Container Services",
-            redactedCommand: "container system stop && container system start"
+            redactedCommand: "container system stop && container system start",
+            changesRuntime: true
         ) {
             supervisionSuspended = true
             defer { supervisionSuspended = false }
@@ -1260,11 +1289,22 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// `container system start` (Dashboard, Settings, Setup, error fixes).
+    public func startContainerSystem(enableKernelInstall: Bool = true) async {
+        await performOperation(category: "Runtime", title: "Start Container System",
+                               redactedCommand: "container system start\(enableKernelInstall ? " --enable-kernel-install" : "")",
+                               changesRuntime: true) {
+            try await self.runtimeService.startSystemService(enableKernelInstall: enableKernelInstall)
+            return "Started Apple container API server."
+        }
+    }
+
     /// `container system stop` from Settings. Containers stop with the system; that is not a
     /// crash, and they are not restarted when the system comes back.
     public func stopContainerSystem() async {
         supervisionSuspended = true
-        await performOperation(category: "Runtime", title: "Stop Container System", redactedCommand: "container system stop") {
+        await performOperation(category: "Runtime", title: "Stop Container System", redactedCommand: "container system stop",
+                               changesRuntime: true) {
             try await self.runtimeService.stopSystemService()
             return "Stopped Apple container API server."
         }
@@ -1278,6 +1318,7 @@ public final class AppState: ObservableObject {
         title: String,
         redactedCommand: String? = nil,
         refreshAfter: Bool = true,
+        changesRuntime: Bool = false,
         operation: () async throws -> String
     ) async {
         let start = Date()
@@ -1326,7 +1367,9 @@ public final class AppState: ObservableObject {
         }
         // After a failure too: a batch that failed part-way, or a command that failed after it
         // changed something, has still changed what the lists should show.
-        if refreshAfter {
+        if changesRuntime {
+            await refreshAfterRuntimeChange()
+        } else if refreshAfter {
             await refreshAfterChange()
         }
     }

@@ -26,7 +26,7 @@ public struct MainWindowView: View {
                     if let error = appState.activeError {
                         NordicErrorBanner(
                             error: error,
-                            onRetry: error.isRetryable ? { Task { await appState.refreshAll() } } : nil,
+                            onRetry: error.isRetryable ? { Task { await appState.userRefresh() } } : nil,
                             onDismiss: { appState.activeError = nil },
                             onFix: { fix in Task { await appState.perform(fix) } }
                         )

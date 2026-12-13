@@ -6,6 +6,20 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.26.1] - 2026-12-13
+
+### Fixed
+
+- Starting, stopping or restarting the container system (and installing the recommended kernel)
+  updates the Dashboard, Settings, the menu-bar popover and every list at once, even while a
+  background refresh is running
+- Refresh buttons (menu-bar popover, Setup's Re-run Checks, an error's Retry) and the simulation
+  switch no longer do nothing when a background refresh is running
+- A container restart by a restart policy no longer puts back a container list older than a
+  change you made meanwhile; VM Overview's disk space shows the newest measurement
+- A refresh that started before a change now keeps updating disk space, properties, stats and
+  ports, and drops only its lists
+
 ## [1.26.0] - 2026-12-13
 
 ### Added

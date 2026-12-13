@@ -62,7 +62,7 @@ public struct MenuBarPopoverView: View {
                     }
                     Spacer()
                     Button {
-                        Task { await appState.refreshAll(isUserInitiated: true) }
+                        Task { await appState.userRefresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 10))

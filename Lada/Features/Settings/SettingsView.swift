@@ -272,16 +272,7 @@ public struct SettingsView: View {
                         }
                     } else {
                         Button("Start Container System") {
-                            Task {
-                                await appState.performOperation(
-                                    category: "Runtime",
-                                    title: "Start Container System",
-                                    redactedCommand: "container system start --enable-kernel-install"
-                                ) {
-                                    try await appState.runtimeService.startSystemService(enableKernelInstall: true)
-                                    return "Started Apple container API server."
-                                }
-                            }
+                            Task { await appState.startContainerSystem() }
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(NordicTheme.accent(for: prefs.accentThemeChoice))
@@ -536,7 +527,7 @@ public struct SettingsView: View {
                     .nordicInfo("Logs every command Låda runs, with secrets removed, for troubleshooting.")
                 Toggle("Enable Simulation Mode When `container` CLI Is Not Installed", isOn: $prefs.useSimulationWhenCLIMissing)
                     .onChange(of: prefs.useSimulationWhenCLIMissing) { _, _ in
-                        Task { await appState.refreshAfterChange() }
+                        Task { await appState.userRefresh() }
                     }
                     .nordicInfo("Without the CLI, Låda shows a simulated runtime so you can explore the app. Nothing is created on your Mac.")
             }

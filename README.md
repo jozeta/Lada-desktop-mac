@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.26.0** · [Changelog](CHANGELOG.md)
+**Version: 1.26.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.26.0
+## What's new in 1.26.1
 
-This section covers 1.17.0 to 1.26.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.26.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Fixes (1.26.1):** starting or stopping the container system updates the Dashboard, Settings, the menu-bar popover and every list at once, and the Refresh and Retry buttons always refresh.
 - **Activity is an audit log (1.26.0):** Activity is now saved on this Mac and kept across launches (30, 90 or 365 days or forever; 90 by default) instead of being cleared. Each entry is linked to the one before, so **Verify Log** shows whether anything was changed or removed. The page has search, period, category and result filters, and **Export** saves the shown entries as JSON Lines or CSV with secrets removed. See [Activity](#12-activity-audit-log).
 - **Fixes (1.25.3):** a deleted image leaves the Images list at once (before, it could stay until the next full refresh, and deleting it again failed); every change Låda makes refreshes the lists when it's done, and an older background refresh can no longer put back what was removed. The sidebar's Infrastructure group now comes before Library, and **Duplicate…** is also in the Virtual Machines list's and VM Overview's right-click menus.
 

@@ -100,7 +100,7 @@ public struct SetupWizardView: View {
                 Button {
                     Task {
                         isChecking = true
-                        await appState.refreshAll(isUserInitiated: true)
+                        await appState.userRefresh()
                         isChecking = false
                     }
                 } label: {
@@ -120,7 +120,7 @@ public struct SetupWizardView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(NordicTheme.secondaryText)
                         .onChange(of: appState.preferences.useSimulationWhenCLIMissing) { _, _ in
-                            Task { await appState.refreshAfterChange() }
+                            Task { await appState.userRefresh() }
                         }
                 }
 
@@ -262,16 +262,7 @@ public struct SetupWizardView: View {
         case .installCLI:
             Task { await fetchReleaseAndDownload() }
         case .startSystemService:
-            Task {
-                await appState.performOperation(
-                    category: "Runtime",
-                    title: "Start Container System",
-                    redactedCommand: "container system start --enable-kernel-install"
-                ) {
-                    try await appState.runtimeService.startSystemService(enableKernelInstall: true)
-                    return "Container API server started and verified."
-                }
-            }
+            Task { await appState.startContainerSystem() }
         case .restartSystemService:
             Task { await appState.restartContainerServices() }
         case .installDefaultKernel:
@@ -279,7 +270,8 @@ public struct SetupWizardView: View {
                 await appState.performOperation(
                     category: "Runtime",
                     title: "Install Recommended Kernel",
-                    redactedCommand: "container system kernel set --recommended"
+                    redactedCommand: "container system kernel set --recommended",
+                    changesRuntime: true
                 ) {
                     try await appState.runtimeService.installRecommendedKernel()
                     return "Recommended guest Linux kernel installed."
@@ -288,7 +280,7 @@ public struct SetupWizardView: View {
         case .openReleasePage:
             NSWorkspace.shared.open(RuntimeHealthService.officialReleasesURL)
         case .recheck, .none:
-            Task { await appState.refreshAll(isUserInitiated: true) }
+            Task { await appState.userRefresh() }
         }
     }
 

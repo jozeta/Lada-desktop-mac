@@ -38,10 +38,8 @@ struct VMDuplicatePromptModifier: ViewModifier {
     @ObservedObject var appState: AppState
     @Binding var id: UUID?
     @State private var name = ""
-
-    private var vmName: String {
-        id.flatMap { appState.virtualMachines.machine($0)?.name } ?? "VM"
-    }
+    /// Kept while the alert closes, so its title doesn't fall back to a placeholder.
+    @State private var vmName = ""
 
     func body(content: Content) -> some View {
         content
@@ -60,6 +58,7 @@ struct VMDuplicatePromptModifier: ViewModifier {
             }
             .onChange(of: id) { _, newID in
                 guard let newID, let vm = appState.virtualMachines.machine(newID) else { return }
+                vmName = vm.name
                 name = VMDuplicate.suggestedName(for: vm.name, existingNames: appState.virtualMachines.machines.map(\.name))
             }
     }

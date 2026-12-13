@@ -169,11 +169,7 @@ extension AppState {
         case .setDefaultDNSDomain(let name):
             setDefaultDNSDomain(name)
         case .startRuntime:
-            await performOperation(category: "Runtime", title: "Start Container System",
-                                   redactedCommand: "container system start --enable-kernel-install") {
-                try await self.runtimeService.startSystemService(enableKernelInstall: true)
-                return "Started Apple container API server."
-            }
+            await startContainerSystem()
         case .startBuilder:
             await startBuilderFromCard()
         case .pullImage(let reference):

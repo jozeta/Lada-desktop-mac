@@ -90,4 +90,61 @@ final class RefreshAfterChangeTests: XCTestCase {
         XCTAssertFalse(state.containers.contains { $0.id == doomed },
                        "the poll's older snapshot put the deleted container back")
     }
+
+    func testStoppingTheContainerSystemDuringAPollShowsItStopped() async {
+        let (state, mock) = await makeState()
+        XCTAssertEqual(state.systemStatus.state, .running)
+        let gate = ListGate()
+        mock.afterListSnapshot = { name in if name == "listContainers" { await gate.enter() } }
+
+        let poll = Task { await state.refreshFastWorkloadState() }
+        await gate.waitUntilEntered()
+
+        let stop = Task { await state.stopContainerSystem() }
+        await waitForOperation("stopSystemService", in: mock)
+        await gate.release()
+        await poll.value
+        await stop.value
+
+        XCTAssertEqual(state.systemStatus.state, .stopped, "every window still shows the system running")
+    }
+
+    func testSupervisorListDoesNotOverwriteALaterChange() async throws {
+        let (state, mock) = await makeState()
+        let doomed = try XCTUnwrap(state.containers.first { $0.state != .running }?.id)
+        let gate = ListGate()
+        mock.afterListSnapshot = { name in if name == "listContainers" { await gate.enter() } }
+
+        let supervisor = Task { await state.refreshContainerListForSupervisor() }
+        await gate.waitUntilEntered()
+        let delete = Task { await state.deleteContainers(ids: [doomed]) }
+        await waitForOperation("deleteContainer:\(doomed):force=false", in: mock)
+        await delete.value
+        await gate.release()
+        await supervisor.value
+
+        XCTAssertFalse(state.containers.contains { $0.id == doomed })
+    }
+
+    func testAnOlderVMDiskMeasurementFinishingLastIsDropped() async {
+        let (state, _) = await makeState()
+        let gate = ListGate()
+        let calls = ProbeCounter()
+        state.vmBundleDiskProbe = { _ in
+            let call = await calls.next()
+            if call == 1 { await gate.enter(); return 111 }
+            return 222
+        }
+        let older = Task { await state.refreshVMDiskUsage() }
+        await gate.waitUntilEntered()
+        await state.refreshVMDiskUsage()
+        await gate.release()
+        await older.value
+        XCTAssertEqual(state.vmBundleDiskBytes, 222)
+    }
+}
+
+private actor ProbeCounter {
+    private var count = 0
+    func next() -> Int { count += 1; return count }
 }

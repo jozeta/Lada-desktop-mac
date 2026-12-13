@@ -215,16 +215,7 @@ public struct DashboardView: View {
 
             if appState.installation.isInstalled && appState.systemStatus.state != .running {
                 Button("Start Container System") {
-                    Task {
-                        await appState.performOperation(
-                            category: "Runtime",
-                            title: "Start Container System",
-                            redactedCommand: "container system start"
-                        ) {
-                            try await appState.runtimeService.startSystemService(enableKernelInstall: true)
-                            return "Container API server started."
-                        }
-                    }
+                    Task { await appState.startContainerSystem() }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)

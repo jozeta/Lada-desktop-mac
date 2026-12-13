@@ -220,7 +220,9 @@ extension AppState {
         }
         supervisedStartsInFlight.remove(id)
         noteRuntimeChanged()
-        if let fresh = try? await runtimeService.listContainers(includeStopped: true) {
+        let changesBeforeList = runtimeChangeCount
+        if let fresh = try? await runtimeService.listContainers(includeStopped: true),
+           changesBeforeList == runtimeChangeCount {
             assignIfChanged(\.containers, fresh)
         }
         // Unchanged list (the start failed, or it died again at once): `containers` didn't
