@@ -329,6 +329,27 @@ final class VMSnapshotStoreTests: XCTestCase {
 
     // MARK: Clone to a new VM
 
+    /// A snapshot taken during a Quick Install: its clone has no seed, and a revert after the
+    /// installation finished (seed deleted) boots without one.
+    func testQuickInstallSeedNeverOutlivesItsVolume() throws {
+        var (bundle, config) = try makeBundle()
+        config.quickInstallSeed = true
+        try bundle.writeConfig(config)
+        try Data("seed".utf8).write(to: bundle.quickInstallSeedURL)
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "installing", note: "", date: Date())
+        let result = try store.cloneToNewVM(snapshot.id, name: "clone", root: root, newMacMachineIdentifier: { Data("id".utf8) })
+        let clone = VMBundle(url: VMBundle.url(for: result.id, in: root))
+        XCTAssertFalse(try clone.readConfig().quickInstallSeed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: clone.quickInstallSeedURL.path))
+
+        _ = try store.revert(to: snapshot.id)
+        XCTAssertTrue(try bundle.readConfig().quickInstallSeed, "the seed is still there: the installation goes on")
+        try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
+        _ = try store.revert(to: snapshot.id)
+        XCTAssertFalse(try bundle.readConfig().quickInstallSeed)
+    }
+
     func testCloneMakesAValidBundleWithItsOwnIdentityAndNoState() throws {
         let (bundle, config) = try makeBundle()
         try Data("state".utf8).write(to: bundle.saveFileURL)

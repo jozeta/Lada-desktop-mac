@@ -80,5 +80,6 @@ public struct QuickInstallSupport: Equatable, Sendable {
 
 /// Stand-ins for the mock runtime (tests, snapshots): never this Mac's key.
 enum QuickInstallSample {
+    static let hostDefaults = QuickInstallHostDefaults(timeZone: "Europe/Stockholm", locale: "sv_SE.UTF-8", keyboard: "se")
     static let publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExhZGFTYW1wbGVLZXlOb3RBUmVhbEtleUZvckRlbW8 lada@sample" // secret-scan:allow
 }

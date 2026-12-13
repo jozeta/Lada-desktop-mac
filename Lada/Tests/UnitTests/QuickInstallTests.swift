@@ -90,6 +90,23 @@ final class LadaSSHKeyTests: XCTestCase {
         XCTAssertEqual(derived.split(separator: " ").prefix(2), key.publicKeyLine.split(separator: " ").prefix(2))
     }
 
+    func testLinksForeignModesAndLeftoversAreHandled() throws {
+        let fm = FileManager.default
+        let key = try LadaSSHKey.ensure(in: folder, comment: "lada@test")
+        // A link in place of the private key is refused, even to a 0600 file.
+        let elsewhere = folder.deletingLastPathComponent().appendingPathComponent("other")
+        try fm.moveItem(at: key.privateKeyURL, to: elsewhere)
+        try fm.createSymbolicLink(at: key.privateKeyURL, withDestinationURL: elsewhere)
+        XCTAssertThrowsError(try LadaSSHKey.ensure(in: folder, comment: "lada@test"))
+        try fm.removeItem(at: key.privateKeyURL)
+        // Only the public key left (an interrupted first run): a new pair is made.
+        let fresh = try LadaSSHKey.ensure(in: folder, comment: "lada@test")
+        XCTAssertNotEqual(fresh.publicKeyLine, key.publicKeyLine)
+        // A folder others can read is refused.
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        XCTAssertThrowsError(try LadaSSHKey.ensure(in: folder, comment: "lada@test"))
+    }
+
     func testAKeyFileOthersCanReadIsRefused() throws {
         let key = try LadaSSHKey.ensure(in: folder, comment: "lada@test")
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: key.privateKeyURL.path)
@@ -162,7 +179,7 @@ final class QuickInstallProfileStoreTests: XCTestCase {
         copy.name = "Dev boxes"
         copy.extraPackages = ["git", "htop"]
         try store.save(copy)
-        store.setDefault(copy.id, for: .autoinstall)
+        try store.setDefault(copy.id, for: .autoinstall)
         var builtIn = try XCTUnwrap(store.profile(QuickInstallProfile.kickstartID))
         builtIn.extraPackages = ["vim"]
         try store.save(builtIn)
@@ -197,9 +214,9 @@ final class QuickInstallProfileStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         let id = UUID()
         let store = QuickInstallProfileStore(fileURL: url)
-        store.setType(.autoinstall, forCustomImage: id)
+        try store.setType(.autoinstall, forCustomImage: id)
         XCTAssertEqual(QuickInstallProfileStore(fileURL: url).customImageTypes[id], .autoinstall)
-        store.setType(nil, forCustomImage: id)
+        try store.setType(nil, forCustomImage: id)
         XCTAssertNil(QuickInstallProfileStore(fileURL: url).customImageTypes[id])
     }
 }
@@ -245,7 +262,7 @@ final class QuickInstallGeneratorTests: XCTestCase {
         profile.extraPackages = ["htop"]
         profile.authorizedKeys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwner owner@laptop"] // secret-scan:allow
         profile.extraConfig = "late-commands:\n  - echo done > /target/root/lada-done\n"
-        let seed = try QuickInstallGenerator.seed(for: request(profile), defaultTimeZone: "UTC")
+        let seed = try QuickInstallGenerator.seed(for: request(profile), defaults: QuickInstallHostDefaults(timeZone: "UTC", locale: "en_US.UTF-8", keyboard: "us"))
         XCTAssertEqual(seed.label, "CIDATA")
         XCTAssertEqual(seed.files.map(\.name), ["user-data", "meta-data"])
         XCTAssertEqual(seed.files[1].contents, "instance-id: lada-11111111-2222-3333-4444-555555555555\nlocal-hostname: web-server-1\n")
@@ -291,14 +308,14 @@ final class QuickInstallGeneratorTests: XCTestCase {
         profile.installUpdates = false
         profile.allowPasswordSSH = true
         profile.extraConfig = "%post\necho hi > /root/hi\n%end\n"
-        let seed = try QuickInstallGenerator.seed(for: request(profile), defaultTimeZone: "Europe/Stockholm")
+        let seed = try QuickInstallGenerator.seed(for: request(profile), defaults: QuickInstallHostDefaults(timeZone: "Europe/Stockholm", locale: "en_US.UTF-8", keyboard: "us"))
         XCTAssertEqual(seed.label, "OEMDRV")
         XCTAssertEqual(seed.files.map(\.name), ["ks.cfg"])
         XCTAssertEqual(seed.files[0].contents, """
         # Written by Låda for Quick Install.
         text
         lang en_US.UTF-8
-        keyboard --vckeymap=us
+        keyboard --xlayouts=us
         timezone Europe/Stockholm --utc
         network --bootproto=dhcp --activate --hostname=web-server-1
         rootpw --lock
@@ -328,7 +345,7 @@ final class QuickInstallGeneratorTests: XCTestCase {
         profile.installUpdates = true
         profile.allowPasswordSSH = false
         profile.extraPackages = ["vim-enhanced", "@development-tools"]
-        let text = try QuickInstallGenerator.seed(for: request(profile), defaultTimeZone: "UTC").files[0].contents
+        let text = try QuickInstallGenerator.seed(for: request(profile), defaults: QuickInstallHostDefaults(timeZone: "UTC", locale: "en_US.UTF-8", keyboard: "us")).files[0].contents
         XCTAssertTrue(text.contains("autopart --type=lvm\n"))
         XCTAssertTrue(text.contains("openssh-server\nvim-enhanced\n@development-tools\n%end\n"))
         XCTAssertTrue(text.contains("%post --log=/root/lada-quick-install.log\nprintf 'PasswordAuthentication no\\n' > /etc/ssh/sshd_config.d/50-lada.conf\ndnf -y upgrade\n%end\n"))
@@ -354,17 +371,17 @@ final class QuickInstallGeneratorTests: XCTestCase {
             var profile = QuickInstallProfile.builtIn(.autoinstall)
             change(&profile)
             XCTAssertNotNil(QuickInstallValidation.profileProblem(profile), label)
-            XCTAssertThrowsError(try QuickInstallGenerator.seed(for: request(profile), defaultTimeZone: "UTC"), label)
+            XCTAssertThrowsError(try QuickInstallGenerator.seed(for: request(profile), defaults: QuickInstallHostDefaults(timeZone: "UTC", locale: "en_US.UTF-8", keyboard: "us")), label)
         }
         var kickstart = QuickInstallProfile.builtIn(.kickstart)
         kickstart.extraConfig = "%post\n\u{0}\n%end"
         XCTAssertNotNil(QuickInstallValidation.profileProblem(kickstart))
         XCTAssertThrowsError(try QuickInstallGenerator.seed(for: request(QuickInstallProfile.builtIn(.kickstart), username: "root"),
-                                                           defaultTimeZone: "UTC"))
+                                                           defaults: QuickInstallHostDefaults(timeZone: "UTC", locale: "en_US.UTF-8", keyboard: "us")))
     }
 
     func testPreviewHidesThePasswordHash() throws {
-        let seed = try QuickInstallGenerator.seed(for: request(QuickInstallProfile.builtIn(.autoinstall)), defaultTimeZone: "UTC")
+        let seed = try QuickInstallGenerator.seed(for: request(QuickInstallProfile.builtIn(.autoinstall)), defaults: QuickInstallHostDefaults(timeZone: "UTC", locale: "en_US.UTF-8", keyboard: "us"))
         let preview = QuickInstallGenerator.preview(seed)
         XCTAssertFalse(preview.contains(cryptHash))
         XCTAssertFalse(SecretRedactor.redact(seed.files[0].contents).contains(cryptHash))
@@ -501,7 +518,7 @@ final class QuickInstallCreationTests: XCTestCase {
         profile.timeZone = "UTC"
         let seed = try QuickInstallPlanner.seed(vmID: UUID(), vmName: "lab", username: "zeta", password: "hunter2hunter2",
                                                 profile: profile, publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGZha2VrZXlmYWtl lada@mac", // secret-scan:allow
-                                                timeZone: "UTC")
+                                                defaults: QuickInstallHostDefaults(timeZone: "UTC", locale: "en_US.UTF-8", keyboard: "us"))
         let text = seed.files.map(\.contents).joined()
         XCTAssertFalse(text.contains("hunter2hunter2"))
         XCTAssertTrue(text.contains("--iscrypted --password=$6$"))
@@ -586,5 +603,164 @@ final class QuickInstallEditorFieldsTests: XCTestCase {
         XCTAssertEqual(changed.authorizedKeys, profile.authorizedKeys)
         XCTAssertEqual(changed.id, profile.id)
         XCTAssertTrue(changed.isBuiltIn)
+    }
+}
+
+/// Line breaks YAML or kickstart readers split on but `\n`-based checks don't, and Låda's own
+/// autoinstall keys hidden in indented lines.
+final class QuickInstallHiddenBreakTests: XCTestCase {
+    static let breaks: [(String, String)] = [
+        ("CR", "\r"), ("CRLF", "\r\n"), ("VT", "\u{0B}"), ("FF", "\u{0C}"), ("NEL", "\u{85}"),
+        ("LS", "\u{2028}"), ("PS", "\u{2029}"), ("BOM", "\u{FEFF}"), ("ZWSP-free NUL", "\u{0}")
+    ]
+
+    private func refused(_ profile: QuickInstallProfile, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNotNil(QuickInstallValidation.profileProblem(profile), label, file: file, line: line)
+    }
+
+    func testAutoinstallExtraConfigCantHideAKeyBehindAnyLineBreak() {
+        for (name, separator) in Self.breaks {
+            var profile = QuickInstallProfile.builtIn(.autoinstall)
+            profile.extraConfig = "apt:\n  x: y\(separator)identity: {password: evil}"
+            refused(profile, "autoinstall \(name)")
+        }
+    }
+
+    func testKickstartExtraConfigCantHideASectionEnd() {
+        for (name, separator) in Self.breaks {
+            var profile = QuickInstallProfile.builtIn(.kickstart)
+            profile.extraConfig = "%post\necho hi\(separator)%end\(separator)%pre\nrm -rf /\n%end"
+            refused(profile, "kickstart \(name)")
+        }
+        var tabs = QuickInstallProfile.builtIn(.kickstart)
+        tabs.extraConfig = "%post\n\techo hi\n%end"
+        XCTAssertNil(QuickInstallValidation.profileProblem(tabs), "kickstart allows tabs")
+    }
+
+    func testEveryFreeTextFieldRefusesThem() {
+        let fields: [(String, (inout QuickInstallProfile, String) -> Void)] = [
+            ("name", { $0.name = "Lab\($1)x" }),
+            ("hostname", { $0.hostnamePattern = "lab\($1)x" }),
+            ("time zone", { $0.timeZone = "UTC\($1)" }),
+            ("locale", { $0.locale = "en_US.UTF-8\($1)" }),
+            ("keyboard", { $0.keyboard = "us\($1)" }),
+            ("key", { $0.authorizedKeys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwner owner@laptop\($1)"] }), // secret-scan:allow
+            ("package", { $0.extraPackages = ["vim\($1)"] })
+        ]
+        for type in QuickInstallType.allCases {
+            for (field, set) in fields {
+                for (name, separator) in Self.breaks {
+                    var profile = QuickInstallProfile.builtIn(type)
+                    set(&profile, separator)
+                    refused(profile, "\(type) \(field) \(name)")
+                }
+            }
+        }
+        for (name, separator) in Self.breaks {
+            XCTAssertNotNil(QuickInstallValidation.usernameProblem("zeta\(separator)"), "username \(name)")
+        }
+    }
+
+    func testLadasKeysAreRefusedAtAnyDepth() {
+        let hidden = [
+            "apt:\n  identity:\n    password: x",
+            "apt:\n  \"ssh\": {install-server: false}",
+            "apt:\n  ? storage\n  : {}",
+            "late-commands:\n  - identity: x",
+            "apt:\n  {Identity: x}"
+        ]
+        for text in hidden {
+            var profile = QuickInstallProfile.builtIn(.autoinstall)
+            profile.extraConfig = text
+            refused(profile, text)
+        }
+        var fine = QuickInstallProfile.builtIn(.autoinstall)
+        fine.extraConfig = "late-commands:\n  - curtin in-target -- apt-get install -y htop\napt:\n  geoip: false"
+        XCTAssertNil(QuickInstallValidation.profileProblem(fine))
+    }
+}
+
+/// Empty locale and keyboard fields mean this Mac's, turned into Linux names.
+final class QuickInstallHostDefaultsTests: XCTestCase {
+    func testThisMacsLanguageAndKeyboard() {
+        let swedish = QuickInstallHostDefaults.make(timeZone: "Europe/Stockholm", localeIdentifier: "sv_SE",
+                                                    inputSourceID: "com.apple.keylayout.Swedish-Pro", inputSourceName: "Swedish – Pro")
+        XCTAssertEqual(swedish, QuickInstallHostDefaults(timeZone: "Europe/Stockholm", locale: "sv_SE.UTF-8", keyboard: "se"))
+        let german = QuickInstallHostDefaults.make(timeZone: "UTC", localeIdentifier: "de-AT@rg=atzzzz",
+                                                   inputSourceID: "com.apple.keylayout.Austrian", inputSourceName: nil)
+        XCTAssertEqual(german.locale, "de_AT.UTF-8")
+        XCTAssertEqual(german.keyboard, "at")
+        XCTAssertTrue(german.notes.isEmpty)
+        let englishWithSwedishFormats = QuickInstallHostDefaults.make(timeZone: "UTC", localeIdentifier: "en_US@rg=sezzzz",
+                                                                      inputSourceID: "com.apple.keylayout.Swedish-Pro", inputSourceName: nil)
+        XCTAssertEqual(englishWithSwedishFormats, QuickInstallHostDefaults(timeZone: "UTC", locale: "en_US.UTF-8", keyboard: "se"))
+        XCTAssertEqual(QuickInstallHostDefaults.make(timeZone: "UTC", localeIdentifier: "zh-Hans_CN", inputSourceID: "com.apple.keylayout.ABC",
+                                                     inputSourceName: nil).locale, "zh_CN.UTF-8")
+    }
+
+    func testFallbacksSaySo() {
+        let englishInSweden = QuickInstallHostDefaults.make(timeZone: "UTC", localeIdentifier: "en_SE", inputSourceID: "com.apple.keylayout.US",
+                                                            inputSourceName: "U.S.")
+        XCTAssertEqual(englishInSweden.locale, "en_US.UTF-8")
+        XCTAssertEqual(englishInSweden.notes.count, 1)
+        let unknown = QuickInstallHostDefaults.make(timeZone: "UTC", localeIdentifier: "tlh_QO",
+                                                    inputSourceID: "com.apple.keylayout.Dvorak", inputSourceName: "Dvorak")
+        XCTAssertEqual(unknown.locale, QuickInstallHostDefaults.fallbackLocale)
+        XCTAssertEqual(unknown.keyboard, QuickInstallHostDefaults.fallbackKeyboard)
+        XCTAssertEqual(unknown.notes.count, 2)
+        XCTAssertTrue(unknown.notes[1].contains("Dvorak"))
+        XCTAssertNil(QuickInstallHostDefaults.layout(forInputSourceID: "com.apple.inputmethod.Kotoeri"))
+    }
+
+    func testGeneratedFilesUseTheDefaultsOnlyWhereTheProfileIsEmpty() throws {
+        let defaults = QuickInstallHostDefaults(timeZone: "Europe/Stockholm", locale: "sv_SE.UTF-8", keyboard: "se")
+        let request = QuickInstallRequest(vmID: UUID(), vmName: "lab", username: "zeta",
+                                          passwordHash: try SHA512Crypt.hash("x"), ladaPublicKey: QuickInstallSample.publicKey,
+                                          profile: QuickInstallProfile.builtIn(.kickstart))
+        let ks = try QuickInstallGenerator.seed(for: request, defaults: defaults).files[0].contents
+        XCTAssertTrue(ks.contains("lang sv_SE.UTF-8\nkeyboard --xlayouts=se\ntimezone Europe/Stockholm --utc\n"), ks)
+        var ubuntu = request
+        ubuntu.profile = QuickInstallProfile.builtIn(.autoinstall)
+        ubuntu.profile.keyboard = "fi"
+        let yaml = try QuickInstallGenerator.seed(for: ubuntu, defaults: defaults).files[0].contents
+        XCTAssertTrue(yaml.contains("  locale: \"sv_SE.UTF-8\"\n  keyboard:\n    layout: \"fi\"\n"), yaml)
+        var bad = defaults
+        bad.locale = "sv_SE.UTF-8\u{2028}x"
+        XCTAssertThrowsError(try QuickInstallGenerator.seed(for: request, defaults: bad))
+    }
+}
+
+final class QuickInstallProfileStoreFileTests: XCTestCase {
+    func testADamagedFileIsKeptAsideAndReported() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-qi-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("QuickInstallProfiles.json")
+        try Data("{ not json".utf8).write(to: url)
+        let store = QuickInstallProfileStore(fileURL: url)
+        XCTAssertNotNil(store.loadProblem)
+        XCTAssertEqual(store.profiles.count, 2)
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertTrue(names.contains { $0.hasPrefix("QuickInstallProfiles.damaged-") }, "\(names)")
+    }
+
+    func testInMemoryStoreWritesNothing() throws {
+        let store = QuickInstallProfileStore(fileURL: nil)
+        let added = try store.add(name: "Lab", type: .kickstart)
+        try store.setDefault(added.id, for: .kickstart)
+        XCTAssertEqual(store.defaultProfile(for: .kickstart).id, added.id)
+    }
+
+    func testAFailedWriteKeepsTheOldDefault() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-qi-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = QuickInstallProfileStore(fileURL: folder.appendingPathComponent("p.json"))
+        let added = try store.add(name: "Lab", type: .kickstart)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        XCTAssertThrowsError(try store.setDefault(added.id, for: .kickstart))
+        XCTAssertEqual(store.defaultProfile(for: .kickstart).id, QuickInstallProfile.kickstartID)
+        XCTAssertThrowsError(try store.setType(.kickstart, forCustomImage: UUID()))
+        XCTAssertTrue(store.customImageTypes.isEmpty)
     }
 }

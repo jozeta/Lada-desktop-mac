@@ -8,15 +8,16 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.33.1** · [Changelog](CHANGELOG.md)
+**Version: 1.33.2** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.33.1
+## What's new in 1.33.2
 
-This section covers 1.17.0 to 1.33.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.33.2; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
 - **Fixes (1.33.1):** intentionally vulnerable images need an internal network from every Create path, compose files with internal networks are honoured or refused, and activity log edge cases (failed first write, 1.31 forks, unreadable records) are handled.
+- **Fixes (1.33.2):** Quick Install refuses hidden line breaks and invisible characters in every profile field, uses this Mac's language and keyboard when a profile leaves them empty (and says when it falls back), and handles snapshots, the SSH key and profile saving more carefully.
 - **Quick Install (1.33.0):** new Linux VMs can install themselves: enter a username and password in the wizard and the rest comes from a Quick Install profile (Ubuntu Server's autoinstall; kickstart for Fedora Server, Rocky Linux and AlmaLinux). The password is stored only as a SHA-512 crypt hash on a private volume that is deleted when the installation finishes, and Låda's own SSH key and the SSH server are set up too. **Settings → Quick Install** edits the profiles (add, duplicate, reset, delete, a default per type) with a preview of the generated file. Images that can't install unattended are greyed out with the reason. See [Quick Install](#quick-install).
 - **Fixes (1.32.3):** Activity log retention never makes Verify report a false change, and Verify now tells retention from the oldest entries being removed by hand.
 - **Fixes (1.32.1):** Verify follows the activity log's chain and never calls a log with a future-dated file intact, a log started again is reported, a second Quit while Låda waits for a VM snapshot is ignored, and the internal network note matches what container 1.7.1 does.
@@ -149,21 +150,21 @@ Quick Install sets up a new Linux VM without questions: the installer reads a co
 | Custom ISO | When given a type | **Settings → VM Images → Quick Install for Custom ISOs**: Off (default), Ubuntu autoinstall or Kickstart. |
 
 - **What happens:** when the VM is created Låda hashes the password (SHA-512 crypt, `$6$`, random salt; the password itself is never stored, logged or shown), writes the files with `hdiutil makehybrid` into `QuickInstallSeed.iso` in the VM's folder (mode 0600) and attaches it read-only next to the installer. The installer creates the user (with sudo: `wheel` on kickstart, Ubuntu's default groups), installs the SSH server with Låda's key and the profile's keys, partitions the whole disk and powers the VM off when it's done. Låda then detaches the installer and deletes the volume; **Finish Installation** on the VM's page does the same by hand (for example after an install that stopped half-way). Deleting the VM deletes the volume rather than moving it to the Trash, and Duplicate doesn't copy it.
-- **Låda's SSH key:** an Ed25519 key pair made the first time Quick Install runs, in `~/Library/Application Support/Lada/SSH/` (`id_ed25519`, mode 0600, in a 0700 folder, and `id_ed25519.pub`). Its public key is always authorized for the new user, so `ssh -i ~/Library/Application\ Support/Lada/SSH/id_ed25519 <user>@<address>` works once the VM runs.
+- **Låda's SSH key:** an Ed25519 key pair made the first time Quick Install runs, in `~/Library/Application Support/Lada/SSH/` (`id_ed25519`, mode 0600, in a 0700 folder, and `id_ed25519.pub`). Its public key is always authorized for the new user, so `ssh -i ~/Library/Application\ Support/Lada/SSH/id_ed25519 <user>@<address>` works once the VM runs. The private key has no passphrase and, like the rest of Application Support, is in Time Machine backups. Låda refuses to use the key when a key file is a link, belongs to another user, or the file or folder can be read by others.
 - **Settings → Quick Install:** the profiles by type, **Ubuntu (autoinstall)** and **Fedora, Rocky and AlmaLinux (kickstart)** built in, and your own. **Add Profile** (a new autoinstall or kickstart profile), **Duplicate**, **Make Default** (used for new VMs of that type unless you pick another in the wizard), **Reset** (built-ins, back to Låda's settings) and **Delete** (your own). **Show Generated File** previews the file for a VM named my-vm with the password hash hidden. Editing a profile never changes VMs already created. Stored in `~/Library/Application Support/Lada/QuickInstallProfiles.json` (mode 0600).
 
 | Profile setting | Default | What it does |
 |---|---|---|
 | Hostname | `{name}` | The guest's host name; `{name}` is the VM's name in lowercase letters, digits and hyphens |
 | Time zone | empty: this Mac's | An IANA time zone such as Europe/Stockholm |
-| Locale | empty: en_US.UTF-8 | The system language |
-| Keyboard | empty: us | The console keyboard layout |
+| Locale | empty: this Mac's | The system language, such as sv_SE.UTF-8 (this Mac's language and region; en_US.UTF-8, with a note in the wizard and Settings, when Linux has none for them) |
+| Keyboard | empty: this Mac's | The keyboard layout as an X11 name, such as se (from this Mac's current keyboard layout; us, with a note, when Låda knows no Linux name for it) |
 | Disk | LVM (whole disk) | LVM or plain partitions; the whole VM disk is used either way |
 | Packages | none | Extra packages (kickstart: also `@group` names), separated by spaces |
 | Install updates during setup | on | Ubuntu: `updates: all` (off: security only); kickstart: `dnf -y upgrade` after installing |
 | Allow password login over SSH | off | Keys always work; off turns password login over SSH off |
 | Authorized SSH keys | none | One public key per line, added next to Låda's key |
-| Extra config | empty | Autoinstall keys (YAML, under `autoinstall:`, such as `late-commands:`) or kickstart lines (such as a `%post` … `%end` section) appended to the file. Keys Låda writes itself, unknown keys, tabs and unclosed kickstart sections are refused with the reason |
+| Extra config | empty | Autoinstall keys (YAML, under `autoinstall:`, such as `late-commands:`) or kickstart lines (such as a `%post` … `%end` section) appended to the file. Keys Låda writes itself (at any indentation), unknown keys, tabs (autoinstall), line breaks other than a plain new line (carriage returns, Unicode line separators) and invisible characters, and unclosed kickstart sections are refused with the reason. Every other text field refuses line breaks and invisible characters too |
 
 #### VM snapshots
 

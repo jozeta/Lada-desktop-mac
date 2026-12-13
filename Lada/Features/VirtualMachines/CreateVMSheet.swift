@@ -129,7 +129,7 @@ struct CreateVMSheet: View {
                 seed = try QuickInstallPlanner.seed(vmID: config.id, vmName: config.name, username: model.quickInstall.username,
                                                     password: model.quickInstall.password, profile: quickInstallProfile(type),
                                                     publicKey: try appState.quickInstallPublicKey(),
-                                                    timeZone: TimeZone.current.identifier)
+                                                    defaults: appState.quickInstallHostDefaults())
             } catch {
                 quickInstallFailure = "Quick Install: \(error.localizedDescription)"
                 return
@@ -243,7 +243,11 @@ struct CreateVMSheet: View {
             let store = appState.quickInstallProfiles
             VMQuickInstallFields(draft: $model.quickInstall, support: support,
                                  profiles: support.type.map { store.profiles(of: $0) } ?? [],
-                                 defaultProfileID: support.type.map { store.defaultProfile(for: $0).id })
+                                 defaultProfileID: support.type.map { store.defaultProfile(for: $0).id },
+                                 notes: support.type.map { type in
+                                     let profile = quickInstallProfile(type)
+                                     return profile.locale == nil || profile.keyboard == nil ? appState.quickInstallHostDefaults().notes : []
+                                 } ?? [])
         }
     }
 

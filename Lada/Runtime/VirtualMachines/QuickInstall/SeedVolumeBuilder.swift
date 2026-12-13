@@ -77,9 +77,9 @@ public final class MockSeedVolumeBuilder: SeedVolumeBuilding, @unchecked Sendabl
 /// Turns what the wizard collected into a seed: the password is hashed here and goes no further.
 public enum QuickInstallPlanner {
     public static func seed(vmID: UUID, vmName: String, username: String, password: String, profile: QuickInstallProfile,
-                            publicKey: String, timeZone: String) throws -> QuickInstallSeed {
+                            publicKey: String, defaults: QuickInstallHostDefaults) throws -> QuickInstallSeed {
         let request = QuickInstallRequest(vmID: vmID, vmName: vmName, username: username,
                                           passwordHash: try SHA512Crypt.hash(password), ladaPublicKey: publicKey, profile: profile)
-        return try QuickInstallGenerator.seed(for: request, defaultTimeZone: timeZone)
+        return try QuickInstallGenerator.seed(for: request, defaults: defaults)
     }
 }

@@ -410,6 +410,28 @@ final class LiveVirtualMachineFileTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    /// The Quick Install volume is deleted on disk: by Finish Installation and before a duplicate.
+    func testQuickInstallSeedIsDeletedOnDisk() async throws {
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
+        var config = VMConfigTests.linux()
+        config.quickInstallSeed = true
+        try await service.create(config)
+        let bundle = VMBundle(url: VMBundle.url(for: config.id, in: root))
+        try Data("seed".utf8).write(to: bundle.quickInstallSeedURL)
+
+        let copyID = try await service.duplicate(id: config.id, newName: "copy")
+        let copy = VMBundle(url: try XCTUnwrap(service.machine(copyID)).bundleURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.quickInstallSeedURL.path))
+        XCTAssertFalse(try copy.readConfig().quickInstallSeed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path), "the original keeps its seed")
+
+        try await service.detachInstaller(id: config.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path))
+        let after = try bundle.readConfig()
+        XCTAssertFalse(after.quickInstallSeed)
+        XCTAssertNil(after.installerPath)
+    }
+
     func testRefreshWithDuplicateIDsDoesNotTrap() async throws {
         let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
         let config = VMConfigTests.linux()

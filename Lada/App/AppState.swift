@@ -216,6 +216,9 @@ public final class AppState: ObservableObject {
     let seedVolumeBuilder: any SeedVolumeBuilding
     /// Låda's SSH public key line, made once (`LadaSSHKey`); a fixed sample under the mock runtime.
     let quickInstallPublicKey: () throws -> String
+    /// This Mac's time zone, locale and keyboard for Quick Install profiles that leave them empty
+    /// (a fixed sample under the mock runtime).
+    let quickInstallHostDefaults: @MainActor () -> QuickInstallHostDefaults
     /// Opens a VM's display window; set by the main window (only views can open windows).
     var openVMDisplay: ((UUID) -> Void)?
     /// Creates VMs from installer images, including ones still downloading.
@@ -339,14 +342,15 @@ public final class AppState: ObservableObject {
             ?? (injectedService is MockContainerRuntimeService ? MockVMImageService() : LiveVMImageService())
         // Tests and snapshots never read or write the user's profiles or SSH key.
         if injectedService is MockContainerRuntimeService {
-            self.quickInstallProfiles = QuickInstallProfileStore(
-                fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("lada-quick-install-\(UUID().uuidString).json"))
+            self.quickInstallProfiles = QuickInstallProfileStore(fileURL: nil)
             self.seedVolumeBuilder = MockSeedVolumeBuilder()
             self.quickInstallPublicKey = { QuickInstallSample.publicKey }
+            self.quickInstallHostDefaults = { QuickInstallSample.hostDefaults }
         } else {
             self.quickInstallProfiles = QuickInstallProfileStore()
             self.seedVolumeBuilder = LiveSeedVolumeBuilder()
             self.quickInstallPublicKey = { try LadaSSHKey.ensure().publicKeyLine }
+            self.quickInstallHostDefaults = { QuickInstallHostDefaults.current() }
         }
 
         let initialService = injectedService ?? liveService

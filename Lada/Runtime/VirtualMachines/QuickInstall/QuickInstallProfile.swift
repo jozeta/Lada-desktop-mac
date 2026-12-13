@@ -89,16 +89,32 @@ public final class QuickInstallProfileStore {
     public private(set) var profiles: [QuickInstallProfile]
     public private(set) var defaults: [QuickInstallType: UUID]
     public private(set) var customImageTypes: [UUID: QuickInstallType]
-    @ObservationIgnored private let fileURL: URL
+    @ObservationIgnored private let fileURL: URL?
+    /// Why the stored profiles couldn't be read (the file was kept aside), or nil.
+    public private(set) var loadProblem: String?
 
     public static var defaultFileURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Lada/QuickInstallProfiles.json")
     }
 
-    public init(fileURL: URL = QuickInstallProfileStore.defaultFileURL) {
+    /// `fileURL` nil keeps everything in memory (the mock runtime: tests, snapshots).
+    public init(fileURL: URL? = QuickInstallProfileStore.defaultFileURL) {
         self.fileURL = fileURL
-        let stored = (try? Data(contentsOf: fileURL)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+        var stored: Stored?
+        var problem: String?
+        if let fileURL, let data = try? Data(contentsOf: fileURL) {
+            do {
+                stored = try JSONDecoder().decode(Stored.self, from: data)
+            } catch {
+                // Kept aside, never overwritten: the custom profiles in it can be recovered by hand.
+                let aside = fileURL.deletingPathExtension()
+                    .appendingPathExtension("damaged-\(Int(Date().timeIntervalSince1970)).json")
+                try? FileManager.default.moveItem(at: fileURL, to: aside)
+                problem = "Låda couldn't read its Quick Install profiles and kept the file as \(aside.lastPathComponent); the built-in profiles are shown."
+            }
+        }
+        self.loadProblem = problem
         var profiles = stored?.profiles ?? []
         // Built-ins are always there, first, in their fixed order.
         for type in QuickInstallType.allCases.reversed() where !profiles.contains(where: { $0.id == QuickInstallProfile.builtIn(type).id }) {
@@ -179,19 +195,22 @@ public final class QuickInstallProfileStore {
         try write()
     }
 
-    public func setDefault(_ id: UUID, for type: QuickInstallType) {
+    public func setDefault(_ id: UUID, for type: QuickInstallType) throws {
         guard profile(id)?.type == type else { return }
+        let previous = defaults[type]
         defaults[type] = id
-        try? write()
+        do { try write() } catch { defaults[type] = previous; throw error }
     }
 
     /// Enables Quick Install for a custom ISO (nil turns it off again).
-    public func setType(_ type: QuickInstallType?, forCustomImage id: UUID) {
+    public func setType(_ type: QuickInstallType?, forCustomImage id: UUID) throws {
+        let previous = customImageTypes[id]
         customImageTypes[id] = type
-        try? write()
+        do { try write() } catch { customImageTypes[id] = previous; throw error }
     }
 
     private func write() throws {
+        guard let fileURL else { return }
         let stored = Stored(profiles: profiles, defaults: defaults, customImageTypes: customImageTypes)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

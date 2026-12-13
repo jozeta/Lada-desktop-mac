@@ -35,7 +35,30 @@ public enum QuickInstallValidation {
         value.range(of: "^\(pattern)$", options: .regularExpression) != nil && !value.contains("\n")
     }
 
+    /// Line breaks other than `\n` (CR, VT, FF, NEL, U+2028, U+2029, …), U+FEFF and other control
+    /// characters: YAML and kickstart readers may start a new line on them where Låda's checks,
+    /// which split on `\n` only, don't. `allowTab`: kickstart extra config may use tabs.
+    static func hiddenCharacterProblem(_ text: String, field: String, allowTab: Bool = false) -> String? {
+        for character in text where character != "\n" {
+            if character.isNewline {
+                return "\(field) has a line break other than a plain new line (such as a carriage return or a Unicode line separator)."
+            }
+        }
+        for scalar in text.unicodeScalars where scalar != "\n" && !(allowTab && scalar == "\t") {
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .unassigned, .privateUse:
+                return scalar == "\t"
+                    ? "\(field) has a tab; YAML is indented with spaces."
+                    : "\(field) has an invisible or control character (U+\(String(format: "%04X", scalar.value)))."
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
     public static func usernameProblem(_ username: String) -> String? {
+        if let problem = hiddenCharacterProblem(username, field: "The username") { return problem }
         if username.isEmpty { return "Enter a username." }
         if username == "root" { return "Choose a username other than root." }
         guard matches(username, "[a-z_][a-z0-9_-]{0,31}") else {
@@ -86,6 +109,17 @@ public enum QuickInstallValidation {
 
     /// Why a profile can't be saved or used, or nil.
     public static func profileProblem(_ profile: QuickInstallProfile) -> String? {
+        let texts: [(String, String)] = [(profile.name, "The profile name"), (profile.hostnamePattern, "The hostname"),
+                                         (profile.timeZone ?? "", "The time zone"), (profile.locale ?? "", "The locale"),
+                                         (profile.keyboard ?? "", "The keyboard layout")]
+            + profile.authorizedKeys.map { ($0, "An authorized SSH key") }
+            + profile.extraPackages.map { ($0, "A package name") }
+        for (text, field) in texts {
+            if let problem = hiddenCharacterProblem(text, field: field) { return problem }
+        }
+        if let problem = hiddenCharacterProblem(profile.extraConfig, field: "The extra config", allowTab: profile.type == .kickstart) {
+            return problem
+        }
         if profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Give the profile a name." }
         if profile.name.count > 64 || profile.name.contains("\n") { return "Keep the profile name to one line of up to 64 characters." }
         do { _ = try hostname(pattern: profile.hostnamePattern, vmName: "vm") } catch { return error.localizedDescription }
@@ -107,14 +141,23 @@ public enum QuickInstallValidation {
         return extraConfigProblem(profile.extraConfig, type: profile.type)
     }
 
+    /// One of Låda's own autoinstall keys at the start of a line's content (plain, quoted, explicit
+    /// `? key` or a list item `- key:`), or nil.
+    static func generatedKey(in content: String) -> String? {
+        var rest = Substring(content)
+        while let first = rest.first, ["-", "?", " ", "{", "[", "\"", "'"].contains(first) { rest = rest.dropFirst() }
+        let key = rest.prefix { $0.isLetter || $0 == "-" || $0 == "_" }
+        let after = rest.dropFirst(key.count).drop { $0 == "\"" || $0 == "'" || $0 == " " }
+        guard generatedAutoinstallKeys.contains(String(key).lowercased()), after.first == ":" || after.isEmpty && content.hasPrefix("?") else {
+            return nil
+        }
+        return String(key)
+    }
+
     /// Autoinstall: YAML mapping keys under `autoinstall:` (no tabs, no documents, no keys Låda
     /// writes). Kickstart: plain lines, sections closed with %end.
     static func extraConfigProblem(_ text: String, type: QuickInstallType) -> String? {
-        if text.unicodeScalars.contains(where: { $0.value < 0x20 && $0 != "\n" && ($0 != "\t" || type == .autoinstall) || $0.value == 0x7f }) {
-            return type == .autoinstall
-                ? "The extra config has tabs or control characters; YAML is indented with spaces."
-                : "The extra config has control characters."
-        }
+        if let problem = hiddenCharacterProblem(text, field: "The extra config", allowTab: type == .kickstart) { return problem }
         let lines = text.components(separatedBy: "\n")
         switch type {
         case .autoinstall:
@@ -126,6 +169,11 @@ public enum QuickInstallValidation {
                 if line.hasPrefix("---") || line.hasPrefix("...") { return "The extra config can't start a new YAML document." }
                 if line.first == " " {
                     if !sawKey { return "The extra config starts indented; start with an autoinstall key such as late-commands:." }
+                    // Låda's own keys are refused at every depth, so no YAML trick (a flow
+                    // mapping, a quoted or explicit key) can put one next to Låda's.
+                    if let key = generatedKey(in: trimmed) {
+                        return "Låda writes “\(key)” itself; it can't appear in the extra config, even indented."
+                    }
                     continue
                 }
                 guard let match = line.range(of: "^[a-z][a-z-]*:( .*)?$", options: .regularExpression) else {
@@ -157,8 +205,8 @@ public enum QuickInstallValidation {
 
 /// Writes the files Quick Install puts on its seed volume. Pure: same input, same output.
 public enum QuickInstallGenerator {
-    /// `defaultTimeZone`: this Mac's, used when the profile has none.
-    public static func seed(for request: QuickInstallRequest, defaultTimeZone: String) throws -> QuickInstallSeed {
+    /// `defaults`: this Mac's time zone, locale and keyboard, used where the profile has none.
+    public static func seed(for request: QuickInstallRequest, defaults: QuickInstallHostDefaults) throws -> QuickInstallSeed {
         let profile = request.profile
         if let problem = QuickInstallValidation.usernameProblem(request.username) { throw QuickInstallProblem(problem) }
         if let problem = QuickInstallValidation.profileProblem(profile) { throw QuickInstallProblem(problem) }
@@ -169,7 +217,15 @@ public enum QuickInstallGenerator {
             throw QuickInstallProblem("Låda's SSH public key is damaged.")
         }
         let hostname = try QuickInstallValidation.hostname(pattern: profile.hostnamePattern, vmName: request.vmName)
-        let zone = profile.timeZone ?? defaultTimeZone
+        let zone = profile.timeZone ?? defaults.timeZone
+        var resolved = profile
+        resolved.locale = profile.locale ?? defaults.locale
+        resolved.keyboard = profile.keyboard ?? defaults.keyboard
+        if let problem = QuickInstallValidation.profileProblem(resolved) {
+            throw QuickInstallProblem("This Mac's language or keyboard can't be used (\(problem)); set them in the profile.")
+        }
+        var request = request
+        request.profile = resolved
         guard QuickInstallValidation.matches(zone, "[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}") else {
             throw QuickInstallProblem("This Mac's time zone “\(zone)” can't be used; set one in the profile.")
         }
@@ -201,9 +257,9 @@ public enum QuickInstallGenerator {
             "autoinstall:",
             "  version: 1",
             "  shutdown: poweroff",
-            "  locale: \"\(profile.locale ?? "en_US.UTF-8")\"",
+            "  locale: \"\(profile.locale ?? QuickInstallHostDefaults.fallbackLocale)\"",
             "  keyboard:",
-            "    layout: \"\(profile.keyboard ?? "us")\"",
+            "    layout: \"\(profile.keyboard ?? QuickInstallHostDefaults.fallbackKeyboard)\"",
             "  timezone: \"\(zone)\"",
             "  identity:",
             "    hostname: \"\(hostname)\"",
@@ -237,8 +293,9 @@ public enum QuickInstallGenerator {
         var lines = [
             "# Written by Låda for Quick Install.",
             "text",
-            "lang \(profile.locale ?? "en_US.UTF-8")",
-            "keyboard --vckeymap=\(profile.keyboard ?? "us")",
+            "lang \(profile.locale ?? QuickInstallHostDefaults.fallbackLocale)",
+            // An X11 layout: Anaconda derives the console keymap from it.
+            "keyboard --xlayouts=\(profile.keyboard ?? QuickInstallHostDefaults.fallbackKeyboard)",
             "timezone \(zone) --utc",
             "network --bootproto=dhcp --activate --hostname=\(hostname)",
             "rootpw --lock",

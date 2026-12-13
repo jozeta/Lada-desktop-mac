@@ -6,6 +6,31 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.33.2] - 2026-12-13
+
+### Fixed
+
+- Quick Install refuses hidden line breaks: carriage returns, vertical tabs, form feeds, NEL,
+  Unicode line and paragraph separators, byte order marks and other invisible characters in the
+  extra config and every text field of a profile (and the username). YAML and kickstart readers
+  start a new line on some of them, so they could have put a second `identity:` or `ssh:` after
+  Låda's or hidden a `%end`. Låda's own autoinstall keys are also refused in indented lines
+- Quick Install uses this Mac's language and keyboard when a profile leaves them empty (for
+  example sv_SE.UTF-8 and se), instead of en_US.UTF-8 and us; when Linux has no locale or layout
+  for them, the wizard and Settings say which fallback is used. Kickstart files set the layout
+  with `--xlayouts`, which Anaconda turns into the console keymap
+- A VM cloned from a snapshot taken during a Quick Install, or reverted to one after the
+  installation finished, no longer looks for a Quick Install volume it doesn't have
+- Låda's SSH key is created exclusively (never through a link or over another Låda's new key),
+  and a key file that is a link, belongs to another user, or a key folder others can read is
+  refused. A public key left without its private key is replaced
+- Settings → Quick Install: Make Default and the custom ISO types say when they can't be saved
+  instead of losing the change at the next launch; an unreadable profiles file is kept aside and
+  reported instead of being overwritten; picking another profile asks before unsaved changes are
+  dropped; every editor control has an accessibility identifier. Duplicate fails rather than
+  keep a Quick Install volume it couldn't delete, and the Mock Sandbox no longer leaves profile
+  files in the temporary folder
+
 ## [1.33.1] - 2026-12-13
 
 ### Fixed

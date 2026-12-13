@@ -67,6 +67,8 @@ struct QuickInstallSettingsView: View {
     @State private var showPreview: Bool
     @State private var failure: String?
     @State private var pendingDelete: QuickInstallProfile?
+    /// A profile picked while the open one has unsaved changes (asks before they're dropped).
+    @State private var pendingSwitch: UUID?
 
     init(appState: AppState, selectedID: UUID = QuickInstallProfile.ubuntuID, showPreview: Bool = false) {
         self.appState = appState
@@ -83,6 +85,7 @@ struct QuickInstallSettingsView: View {
     private var edited: QuickInstallProfile? { selected.map { fields.applied(to: $0) } }
     private var problem: String? { edited.flatMap { QuickInstallValidation.profileProblem($0) } }
     private var hasChanges: Bool { edited != selected }
+    private var hostDefaults: QuickInstallHostDefaults { appState.quickInstallHostDefaults() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -99,7 +102,7 @@ struct QuickInstallSettingsView: View {
                     profileList
                     if selected != nil { editor } else { Spacer() }
                 }
-                if let failure {
+                if let failure = failure ?? store.loadProblem {
                     VMFieldNote(text: failure, tone: .problem)
                 }
             }
@@ -118,6 +121,23 @@ struct QuickInstallSettingsView: View {
         } message: { _ in
             Text("VMs already created keep the settings they were made with.")
         }
+        .confirmationDialog("Discard the changes to “\(selected?.name ?? "")”?",
+                            isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } }),
+                            titleVisibility: .visible, presenting: pendingSwitch) { id in
+            Button("Discard Changes", role: .destructive) {
+                pendingSwitch = nil
+                loadedID = nil
+                selectedID = id
+                load(id)
+            }
+        } message: { _ in
+            Text("They haven't been saved.")
+        }
+    }
+
+    private func select(_ id: UUID) {
+        guard id != selectedID else { return }
+        if hasChanges { pendingSwitch = id } else { selectedID = id }
     }
 
     private func load(_ id: UUID) {
@@ -164,7 +184,7 @@ struct QuickInstallSettingsView: View {
     private func profileRow(_ profile: QuickInstallProfile, isDefault: Bool) -> some View {
         let current = profile.id == selectedID
         return Button {
-            selectedID = profile.id
+            select(profile.id)
         } label: {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -196,13 +216,16 @@ struct QuickInstallSettingsView: View {
         if let selected {
             VStack(alignment: .leading, spacing: 10) {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    textRow("Name", text: $fields.name, prompt: "Profile name")
+                    textRow("Name", text: $fields.name, prompt: "Profile name", id: AccessibilityID.quickInstallName)
                     textRow("Hostname", text: $fields.hostnamePattern, prompt: "{name}",
-                            hint: "{name} is the VM's name in letters, digits and hyphens.")
-                    textRow("Time zone", text: $fields.timeZone, prompt: TimeZone.current.identifier,
-                            hint: "Empty: this Mac's time zone when the VM is created.")
-                    textRow("Locale", text: $fields.locale, prompt: "en_US.UTF-8")
-                    textRow("Keyboard", text: $fields.keyboard, prompt: "us")
+                            hint: "{name} is the VM's name in letters, digits and hyphens.", id: AccessibilityID.quickInstallHostname)
+                    textRow("Time zone", text: $fields.timeZone, prompt: hostDefaults.timeZone,
+                            hint: "Empty: this Mac's time zone when the VM is created (now \(hostDefaults.timeZone)).",
+                            id: AccessibilityID.quickInstallTimeZone)
+                    textRow("Locale", text: $fields.locale, prompt: hostDefaults.locale,
+                            hint: "Empty: this Mac's language (now \(hostDefaults.locale)).", id: AccessibilityID.quickInstallLocale)
+                    textRow("Keyboard", text: $fields.keyboard, prompt: hostDefaults.keyboard,
+                            hint: "Empty: this Mac's keyboard layout (now \(hostDefaults.keyboard)).", id: AccessibilityID.quickInstallKeyboard)
                     GridRow {
                         Text("Disk").font(.system(size: 12))
                         Picker("Disk", selection: $fields.diskLayout) {
@@ -210,19 +233,27 @@ struct QuickInstallSettingsView: View {
                         }
                         .labelsHidden()
                         .fixedSize()
+                        .accessibilityIdentifier(AccessibilityID.quickInstallDisk)
                     }
                     textRow("Packages", text: $fields.extraPackages, prompt: "git htop",
-                            hint: selected.type == .kickstart ? "Package or @group names, separated by spaces." : "Package names, separated by spaces.")
+                            hint: selected.type == .kickstart ? "Package or @group names, separated by spaces." : "Package names, separated by spaces.",
+                            id: AccessibilityID.quickInstallPackages)
+                }
+                ForEach(hostDefaults.notes, id: \.self) { note in
+                    VMFieldNote(text: note, tone: .info)
                 }
                 Toggle("Install updates during setup", isOn: $fields.installUpdates).toggleStyle(.checkbox)
+                    .accessibilityIdentifier(AccessibilityID.quickInstallUpdates)
                 Toggle("Allow password login over SSH (Låda's key and the keys below always work)", isOn: $fields.allowPasswordSSH)
                     .toggleStyle(.checkbox)
+                    .accessibilityIdentifier(AccessibilityID.quickInstallPasswordSSH)
                 textBlock("Authorized SSH keys", text: $fields.authorizedKeys, height: 54,
-                          hint: "One public key per line. Låda's own key is always added.")
+                          hint: "One public key per line. Låda's own key is always added.", id: AccessibilityID.quickInstallKeys)
                 textBlock("Extra config", text: $fields.extraConfig, height: 90,
                           hint: selected.type == .autoinstall
                             ? "Autoinstall keys (YAML, spaces only) added under autoinstall:, such as late-commands:. Låda's own keys can't be set here."
-                            : "Kickstart lines appended to ks.cfg, such as a %post … %end section.")
+                            : "Kickstart lines appended to ks.cfg, such as a %post … %end section.",
+                          id: AccessibilityID.quickInstallExtraConfig)
                 if let problem {
                     VMFieldNote(text: problem, tone: .problem)
                 }
@@ -232,21 +263,24 @@ struct QuickInstallSettingsView: View {
         }
     }
 
-    private func textRow(_ title: String, text: Binding<String>, prompt: String, hint: String? = nil) -> some View {
+    private func textRow(_ title: String, text: Binding<String>, prompt: String, hint: String? = nil, id: String) -> some View {
         GridRow {
             Text(title).font(.system(size: 12))
             VStack(alignment: .leading, spacing: 2) {
                 TextField(prompt, text: text)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 320)
+                    .accessibilityIdentifier(id)
                 if let hint {
                     Text(hint).font(.system(size: 10.5)).foregroundStyle(NordicTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 320, alignment: .leading)
                 }
             }
         }
     }
 
-    private func textBlock(_ title: String, text: Binding<String>, height: CGFloat, hint: String) -> some View {
+    private func textBlock(_ title: String, text: Binding<String>, height: CGFloat, hint: String, id: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.system(size: 12))
             TextEditor(text: text)
@@ -257,6 +291,7 @@ struct QuickInstallSettingsView: View {
                 .background(NordicTheme.codeSurface)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .accessibilityLabel(title)
+                .accessibilityIdentifier(id)
             Text(hint).font(.system(size: 10.5)).foregroundStyle(NordicTheme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -272,6 +307,7 @@ struct QuickInstallSettingsView: View {
                     .accessibilityIdentifier(AccessibilityID.quickInstallSave)
                 Button("Revert") { fields = QuickInstallEditorFields(profile) }
                     .disabled(!hasChanges)
+                    .accessibilityIdentifier(AccessibilityID.quickInstallRevert)
                 Spacer()
                 Button(showPreview ? "Hide Generated File" : "Show Generated File") { showPreview.toggle() }
                     .disabled(problem != nil)
@@ -280,7 +316,7 @@ struct QuickInstallSettingsView: View {
             HStack(spacing: 8) {
                 Button("Duplicate") { run { selectedID = try store.duplicate(profile.id).id } }
                     .accessibilityIdentifier(AccessibilityID.quickInstallDuplicate)
-                Button("Make Default") { store.setDefault(profile.id, for: profile.type) }
+                Button("Make Default") { run { try store.setDefault(profile.id, for: profile.type) } }
                     .disabled(isDefault)
                     .help("New VMs whose installer reads \(profile.type.title) use this profile unless you pick another.")
                     .accessibilityIdentifier(AccessibilityID.quickInstallMakeDefault)
@@ -309,7 +345,7 @@ struct QuickInstallSettingsView: View {
             let request = QuickInstallRequest(vmID: UUID(uuidString: "00000000-0000-4000-8000-000000000000") ?? UUID(), vmName: "my-vm",
                                               username: "user", passwordHash: "$6$previewsalt$" + String(repeating: "x", count: 86),
                                               ladaPublicKey: QuickInstallSample.publicKey, profile: profile)
-            text = QuickInstallGenerator.preview(try QuickInstallGenerator.seed(for: request, defaultTimeZone: TimeZone.current.identifier))
+            text = QuickInstallGenerator.preview(try QuickInstallGenerator.seed(for: request, defaults: hostDefaults))
         } catch {
             text = error.localizedDescription
         }
@@ -347,6 +383,7 @@ struct QuickInstallSettingsView: View {
 /// reads (off by default, as Låda can't know).
 struct QuickInstallCustomImagesCard: View {
     @ObservedObject var appState: AppState
+    @State private var failure: String?
 
     var body: some View {
         let custom = appState.vmImages.library.filter { $0.kind == .linux && $0.catalogID == nil }
@@ -366,7 +403,10 @@ struct QuickInstallCustomImagesCard: View {
                         Text(entry.displayName).font(.system(size: 12.5)).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Picker("Quick Install type", selection: Binding(get: { store.customImageTypes[entry.id] },
-                                                                         set: { store.setType($0, forCustomImage: entry.id) })) {
+                                                                         set: { type in
+                            failure = nil
+                            do { try store.setType(type, forCustomImage: entry.id) } catch { failure = error.localizedDescription }
+                        })) {
                             Text("Off").tag(QuickInstallType?.none)
                             ForEach(QuickInstallType.allCases) { Text($0.title).tag(Optional($0)) }
                         }
@@ -376,6 +416,9 @@ struct QuickInstallCustomImagesCard: View {
                     }
                     .frame(minHeight: 32)
                 }
+            }
+            if let failure {
+                VMFieldNote(text: failure, tone: .problem)
             }
         }
         .padding(14)

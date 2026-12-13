@@ -7,6 +7,8 @@ struct VMQuickInstallFields: View {
     let support: QuickInstallSupport
     let profiles: [QuickInstallProfile]
     let defaultProfileID: UUID?
+    /// Where this Mac's language or keyboard falls back to en_US.UTF-8 / us, and why.
+    var notes: [String] = []
 
     private var supported: Bool { support.type != nil }
 
@@ -70,6 +72,7 @@ struct VMQuickInstallFields: View {
                 VMFieldNote(text: "The password is stored only as a SHA-512 crypt hash, on a volume in the VM's folder that is deleted when the installation finishes.",
                             tone: .info)
                 if let note = support.note { VMFieldNote(text: note, tone: .info) }
+                ForEach(notes, id: \.self) { VMFieldNote(text: $0, tone: .info) }
             }
         }
     }

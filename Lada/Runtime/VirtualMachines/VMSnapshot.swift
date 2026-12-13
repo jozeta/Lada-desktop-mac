@@ -549,6 +549,9 @@ public struct VMSnapshotStore: Sendable {
             config.name = current.name
             config.startAtLaunch = current.startAtLaunch
         }
+        // A snapshot taken during a Quick Install expects a seed volume that is gone once the
+        // installation finished: the VM then boots without it.
+        if config.quickInstallSeed, !fm.fileExists(atPath: bundle.quickInstallSeedURL.path) { config.quickInstallSeed = false }
         try Self.encoder.encode(config).write(to: stagedConfigURL, options: .atomic)
 
         // Commit: same volume, so each rename is atomic. The marker tells a later scan (and Start)
@@ -642,6 +645,8 @@ public struct VMSnapshotStore: Sendable {
         config.diskAllocation = .sparse
         config.startAtLaunch = false
         config.pendingImageID = nil
+        // The seed volume is never copied (it names the original VM and holds its password hash).
+        config.quickInstallSeed = false
         let target = VMBundle(url: VMBundle.url(for: config.id, in: root))
         var usedFullCopy = false
         do {

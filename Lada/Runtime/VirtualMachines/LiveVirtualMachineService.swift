@@ -530,9 +530,12 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             // The saved state is tied to the original's identity; the copy gets its own network
             // address and machine identity, and none of the original's snapshots (they hold its
             // saved states).
-            for url in [target.saveFileURL, target.macAddressURL, target.machineIdentifierURL, target.snapshotsFolderURL,
-                        target.quickInstallSeedURL] {
+            for url in [target.saveFileURL, target.macAddressURL, target.machineIdentifierURL, target.snapshotsFolderURL] {
                 try? FileManager.default.removeItem(at: url)
+            }
+            // Must go: it names the original and holds its password hash (a failure stops the copy).
+            if FileManager.default.fileExists(atPath: target.quickInstallSeedURL.path) {
+                try FileManager.default.removeItem(at: target.quickInstallSeedURL)
             }
             if copy.kind == .macOS, !vm.needsInstall {
                 try VZMacMachineIdentifier().dataRepresentation.write(to: target.machineIdentifierURL, options: .atomic)
@@ -549,7 +552,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     public func delete(id: UUID) async throws {
         let vm = try existing(id)
         guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
-        // The Quick Install volume holds a password hash: it is deleted, never kept in the Trash.
+        // The Quick Install volume is deleted, not trashed with the rest (the installed disk
+        // holds the same password hash in /etc/shadow, so the Trash still has it there).
         let seed = VMBundle(url: vm.bundleURL).quickInstallSeedURL
         if FileManager.default.fileExists(atPath: seed.path) { try FileManager.default.removeItem(at: seed) }
         // To the Trash, so a mistaken delete can be undone in Finder.

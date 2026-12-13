@@ -35,33 +35,74 @@ struct LadaSSHKey: Equatable {
         let fm = FileManager.default
         let privateURL = folder.appendingPathComponent("id_ed25519")
         let publicURL = folder.appendingPathComponent("id_ed25519.pub")
-        if fm.fileExists(atPath: privateURL.path) {
-            let mode = (try fm.attributesOfItem(atPath: privateURL.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0o777
-            guard mode & 0o077 == 0 else {
-                throw KeyProblem(errorDescription: "Låda's SSH key \(privateURL.path) can be read by others. Set it to 0600 (chmod 600) and try again.")
-            }
-            let line = try String(contentsOf: publicURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.hasPrefix("ssh-ed25519 ") else {
-                throw KeyProblem(errorDescription: "Låda's SSH public key \(publicURL.path) is damaged. Delete both key files to make a new pair.")
-            }
-            return LadaSSHKey(privateKeyURL: privateURL, publicKeyURL: publicURL, publicKeyLine: line)
+        if fm.fileExists(atPath: folder.path) || (try? fm.destinationOfSymbolicLink(atPath: folder.path)) != nil {
+            try checkOwnedByMe(folder, type: .typeDirectory, privateMode: true)
+        }
+        if (try? fm.attributesOfItem(atPath: privateURL.path)) != nil {
+            return try load(privateURL: privateURL, publicURL: publicURL)
         }
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        try checkOwnedByMe(folder, type: .typeDirectory, privateMode: true)
         let key = Curve25519.Signing.PrivateKey()
         let cleanComment = comment.replacingOccurrences(of: "[^A-Za-z0-9@._-]", with: "-", options: .regularExpression)
         let publicBlob = Self.publicBlob(key.publicKey.rawRepresentation)
         let line = "ssh-ed25519 \(publicBlob.base64EncodedString()) \(cleanComment)"
         let pem = try Self.openSSHPrivateKey(key, publicBlob: publicBlob, comment: cleanComment)
-        // Created 0600 before any key byte is written.
-        guard fm.createFile(atPath: privateURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-            throw KeyProblem(errorDescription: "Låda couldn't write its SSH key to \(folder.path).")
+        // A public key without its private key is left from an interrupted first run.
+        if (try? fm.attributesOfItem(atPath: publicURL.path)) != nil { try fm.removeItem(at: publicURL) }
+        // The public key first, so a key pair found by another Låda is always complete. Both are
+        // created exclusively (never through a link, never over a file another Låda just made).
+        do {
+            try writeExclusively(Data((line + "\n").utf8), to: publicURL, mode: 0o644)
+        } catch let error as POSIXError where error.code == .EEXIST {
+            throw KeyProblem(errorDescription: "Another Låda is making its SSH key right now. Try again.")
         }
-        try Data(pem.utf8).write(to: privateURL)
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: privateURL.path)
-        try Data((line + "\n").utf8).write(to: publicURL)
-        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: publicURL.path)
+        do {
+            try writeExclusively(Data(pem.utf8), to: privateURL, mode: 0o600)
+        } catch let error as POSIXError where error.code == .EEXIST {
+            return try load(privateURL: privateURL, publicURL: publicURL)
+        }
         return LadaSSHKey(privateKeyURL: privateURL, publicKeyURL: publicURL, publicKeyLine: line)
+    }
+
+    private static func load(privateURL: URL, publicURL: URL) throws -> LadaSSHKey {
+        try checkOwnedByMe(privateURL, type: .typeRegular, privateMode: true)
+        try checkOwnedByMe(publicURL, type: .typeRegular, privateMode: false)
+        let line = try String(contentsOf: publicURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix("ssh-ed25519 ") else {
+            throw KeyProblem(errorDescription: "Låda's SSH public key \(publicURL.path) is damaged. Delete both key files to make a new pair.")
+        }
+        return LadaSSHKey(privateKeyURL: privateURL, publicKeyURL: publicURL, publicKeyLine: line)
+    }
+
+    /// A real file or folder (not a link) owned by this user; `privateMode`: no group or other access.
+    private static func checkOwnedByMe(_ url: URL, type: FileAttributeType, privateMode: Bool) throws {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == type else {
+            throw KeyProblem(errorDescription: "\(url.path) isn't a plain \(type == .typeDirectory ? "folder" : "file") (a link?). Låda won't use it for its SSH key.")
+        }
+        guard (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else {
+            throw KeyProblem(errorDescription: "\(url.path) belongs to another user. Låda won't use it for its SSH key.")
+        }
+        let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0o777
+        if privateMode, mode & 0o077 != 0 {
+            throw KeyProblem(errorDescription: "\(url.path), part of Låda's SSH key, can be read by others. Set it to \(type == .typeDirectory ? "0700 (chmod 700)" : "0600 (chmod 600)") and try again.")
+        }
+    }
+
+    /// `O_CREAT | O_EXCL | O_NOFOLLOW`: fails when anything (a file or a link) is already there.
+    private static func writeExclusively(_ data: Data, to url: URL, mode: mode_t) throws {
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try handle.write(contentsOf: data)
+        try handle.close()
+        guard fchmodSafe(url, mode) else { throw KeyProblem(errorDescription: "Låda couldn't set the mode of \(url.path).") }
+    }
+
+    private static func fchmodSafe(_ url: URL, _ mode: mode_t) -> Bool {
+        (try? FileManager.default.setAttributes([.posixPermissions: Int(mode)], ofItemAtPath: url.path)) != nil
     }
 
     // MARK: OpenSSH encoding (PROTOCOL.key, RFC 8709)
