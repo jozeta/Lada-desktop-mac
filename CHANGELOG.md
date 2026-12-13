@@ -6,6 +6,16 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.32.3] - 2026-12-13
+
+### Fixed
+
+- Activity log retention never makes Verify report a false change: when the clock was set ahead
+  and back, a later file can point into a month that retention deletes, which left two starts
+  in the chain. Låda now records where retention cuts the chain (`activity-pruned`), and Verify
+  accepts exactly those gaps. It now also reports the oldest file, or the first lines of the
+  log, removed by hand rather than by retention
+
 ## [1.32.2] - 2026-12-13
 
 ### Fixed

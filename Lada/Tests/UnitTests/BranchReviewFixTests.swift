@@ -464,6 +464,125 @@ final class ActivityFutureMonthTests: XCTestCase {
     }
 }
 
+// MARK: - Retention cuts are recorded, so Verify tells them from entries removed by hand
+
+final class ActivityRetentionCutTests: XCTestCase {
+    private var folder: URL!
+    // 12:00 UTC on 2026-11-15, 2026-12-10, 2027-01-20, 2027-02-10 and 2027-02-15.
+    private let nov = Date(timeIntervalSince1970: 1_794_744_000)
+    private let dec = Date(timeIntervalSince1970: 1_796_904_000)
+    private let jan = Date(timeIntervalSince1970: 1_800_446_400)
+    private let feb = Date(timeIntervalSince1970: 1_802_260_800)
+    private let later = Date(timeIntervalSince1970: 1_802_692_800)
+
+    override func setUp() {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-activity-\(UUID().uuidString)")
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func log(at date: Date) -> ActivityAuditLog {
+        ActivityAuditLog(storage: FileActivityLogStorage(folder: folder), user: "a", version: "1", home: "/Users/a",
+                         clock: { date })
+    }
+
+    private func record(_ title: String, at date: Date) async {
+        let log = log(at: date)
+        log.append(ActivityEvent(timestamp: date, category: "Images", title: title, detail: ""))
+        await log.flush()
+    }
+
+    /// The re-review's sim.py: Nov n1 n2, Dec d1 d2, clock ahead → Feb e1 e2, clock back → Dec d3,
+    /// then Jan j1. Retention deletes Nov and Dec, which both later files point into.
+    func testPruningAMonthThatALaterFilePointsIntoStaysIntact() async throws {
+        await record("n1", at: nov)
+        await record("n2", at: nov)
+        await record("d1", at: dec)
+        await record("d2", at: dec)
+        await record("e1", at: feb)
+        await record("e2", at: feb)
+        await record("d3", at: dec)
+        await record("j1", at: jan)
+        XCTAssertEqual(try FileActivityLogStorage(folder: folder).months(), ["2026-11", "2026-12", "2027-01", "2027-02"])
+        let before = await log(at: later).verify()
+        XCTAssertEqual(before, .intact(entries: 8))
+
+        let deleted = await log(at: later).prune(retention: .days30, now: later)
+        XCTAssertEqual(deleted, ["2026-11", "2026-12"])
+        let after = await log(at: later).verify()
+        XCTAssertEqual(after, .intact(entries: 3))
+
+        await record("f1", at: later)
+        let next = await log(at: later).verify()
+        XCTAssertEqual(next, .intact(entries: 4))
+    }
+
+    func testDeletingTheOldestFileByHandIsReported() async throws {
+        await record("n1", at: nov)
+        await record("n2", at: nov)
+        await record("d1", at: dec)
+        try FileActivityLogStorage(folder: folder).deleteMonth("2026-11")
+        let result = await log(at: dec).verify()
+        guard case .broken(let file, let line, _) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(file, "activity-2026-12.jsonl")
+        XCTAssertEqual(line, 1)
+    }
+
+    func testDeletingTheFirstLinesByHandIsReported() async throws {
+        await record("n1", at: nov)
+        await record("n2", at: nov)
+        await record("n3", at: nov)
+        let url = folder.appendingPathComponent("activity-2026-11.jsonl")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        try (lines.dropFirst(2).joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        let result = await log(at: nov).verify()
+        guard case .broken = result else { return XCTFail("\(result)") }
+    }
+
+    func testRemovingTheEndOfASegmentAfterARetentionCutIsReported() async throws {
+        await record("n1", at: nov)
+        await record("d1", at: dec)
+        await record("d2", at: dec)
+        await record("e1", at: feb)
+        await record("e2", at: feb)
+        await record("d3", at: dec)
+        await record("j1", at: jan)
+        _ = await log(at: later).prune(retention: .days30, now: later)
+        // e2 ends its part of the chain (d3, after it, went with December): remove e2 by hand.
+        let url = folder.appendingPathComponent("activity-2027-02.jsonl")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        try (lines.dropLast().joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        let result = await log(at: later).verify()
+        guard case .broken = result else { return XCTFail("\(result)") }
+    }
+
+    func testPruningEverythingThenWritingStaysIntact() async {
+        await record("n1", at: nov)
+        await record("n2", at: nov)
+        _ = await log(at: later).prune(retention: .days30, now: later)
+        await record("after", at: later)
+        let result = await log(at: later).verify()
+        XCTAssertEqual(result, .intact(entries: 1))
+    }
+
+    func testALogPrunedBeforeTheRecordExistedStillVerifies() async throws {
+        await record("n1", at: nov)
+        await record("d1", at: dec)
+        await record("d2", at: dec)
+        // Pruned by an older Låda: the file is gone and there is no record of the cut.
+        let storage = FileActivityLogStorage(folder: folder)
+        try storage.deleteMonth("2026-11")
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("activity-pruned"))
+        let result = await log(at: dec).verify()
+        XCTAssertEqual(result, .intact(entries: 2))
+        await record("d3", at: dec)
+        let next = await log(at: dec).verify()
+        XCTAssertEqual(next, .intact(entries: 3))
+    }
+}
+
 // MARK: - I5: another Låda instance in the middle of a revert
 
 final class RevertStagingLockTests: XCTestCase {
