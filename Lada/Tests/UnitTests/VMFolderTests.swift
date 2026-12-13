@@ -149,6 +149,62 @@ final class VMFolderStoreTests: XCTestCase {
         XCTAssertNotNil(damaged.loadProblem)
     }
 
+    func testADamagedFileIsMovedAsideNotOverwritten() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lada-folders-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = VMFolderStore(url: dir.appendingPathComponent("VMFolders.json"))
+        try Data("{ damaged".utf8).write(to: store.url)
+
+        let model = VMFolderModel(store: store)
+        let aside = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            .filter { $0.hasPrefix("VMFolders.damaged-") && $0.hasSuffix(".json") }
+        XCTAssertEqual(aside.count, 1)
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent(aside[0]), encoding: .utf8), "{ damaged")
+        XCTAssertTrue(model.loadProblem?.contains(aside[0]) ?? false, model.loadProblem ?? "no problem")
+        _ = model.addFolder(named: "Lab")
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent(aside[0]), encoding: .utf8), "{ damaged")
+    }
+
+    func testAHandEditedFileWithDuplicatesIsCleanedOnLoad() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lada-folders-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = VMFolderStore(url: dir.appendingPathComponent("VMFolders.json"))
+        let vm = UUID(), other = UUID(), folderID = UUID()
+        try store.save(VMFolderLayout(folders: [
+            VMFolder(id: folderID, name: "Lab", vmIDs: [vm, vm, other]),
+            VMFolder(id: folderID, name: "Copy", vmIDs: []),
+            VMFolder(name: "Web", vmIDs: [vm])
+        ], topLevelOrder: [other, other]))
+        let layout = store.load().layout
+        XCTAssertEqual(layout.folders.map(\.name), ["Lab", "Web"])
+        XCTAssertEqual(layout.folders[0].vmIDs, [vm, other])
+        XCTAssertEqual(layout.folders[1].vmIDs, [])
+        XCTAssertEqual(layout.topLevelOrder, [])
+    }
+
+    func testOnlyKnownVMsCanBeMoved() throws {
+        let model = VMFolderModel(store: nil)
+        let known = UUID()
+        model.knownVMs = { [known] }
+        let lab = try XCTUnwrap(model.addFolder(named: "Lab"))
+        model.move(UUID(), to: lab.id)
+        model.move(UUID(), to: nil)
+        XCTAssertEqual(model.layout.folders[0].vmIDs, [])
+        XCTAssertEqual(model.layout.topLevelOrder, [])
+        model.move(known, to: lab.id, before: UUID())
+        XCTAssertEqual(model.layout.folders[0].vmIDs, [known])
+    }
+
+    func testANoOpChangeClearsAnEarlierRefusal() throws {
+        let model = VMFolderModel(store: nil)
+        let lab = try XCTUnwrap(model.addFolder(named: "Lab"))
+        XCTAssertNil(model.addFolder(named: "lab"))
+        XCTAssertNotNil(model.problem)
+        XCTAssertTrue(model.rename(lab.id, to: "Lab"))
+        XCTAssertNil(model.problem)
+    }
+
     func testTheMockKeepsFoldersInMemory() {
         let model = VMFolderModel(store: nil)
         XCTAssertNotNil(model.addFolder(named: "Lab"))
@@ -160,5 +216,38 @@ final class VMFolderStoreTests: XCTestCase {
     func testTheMockRuntimeGetsInMemoryFolders() {
         let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
         XCTAssertNil(state.vmFolders.store)
+    }
+
+    func testFoldersLoseAVMOnlyWhenLadaDeletesIt() async throws {
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        let vms = state.virtualMachines
+        let first = try XCTUnwrap(vms.machines.first)
+        let second = try XCTUnwrap(vms.machines.last)
+        let lab = try XCTUnwrap(state.vmFolders.addFolder(named: "Lab"))
+        state.vmFolders.move(first.id, to: lab.id)
+        state.vmFolders.move(second.id, to: lab.id)
+        // A foreign id (another Låda's drag, a stale drop) is refused.
+        state.vmFolders.move(UUID(), to: lab.id)
+        XCTAssertEqual(state.vmFolders.layout.folders[0].vmIDs, [first.id, second.id])
+
+        // Gone from the list without a Låda delete (a scan that couldn't read the folder): kept.
+        if second.state.isActive { try await vms.forceStop(id: second.id) }
+        try await vms.delete(id: second.id)
+        XCTAssertEqual(state.vmFolders.layout.folders[0].vmIDs, [first.id, second.id])
+
+        if first.state.isActive { try await vms.forceStop(id: first.id) }
+        try await state.deleteVirtualMachine(id: first.id)
+        XCTAssertEqual(state.vmFolders.layout.folders[0].vmIDs, [second.id])
+    }
+
+    func testADuplicateJoinsItsOriginalsFolder() async throws {
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        let vms = state.virtualMachines
+        let original = try XCTUnwrap(vms.machines.first { $0.kind == .linux })
+        if original.state.isActive { try await vms.forceStop(id: original.id) }
+        let lab = try XCTUnwrap(state.vmFolders.addFolder(named: "Lab"))
+        state.vmFolders.move(original.id, to: lab.id)
+        let copy = try await state.duplicateVirtualMachine(id: original.id, newName: "copy")
+        XCTAssertEqual(state.vmFolders.layout.folders[0].vmIDs, [original.id, copy])
     }
 }

@@ -342,6 +342,7 @@ public final class AppState: ObservableObject {
             self?.objectWillChange.send()
         }
 
+        vmFolders.knownVMs = { [weak self] in Set(self?.virtualMachines.machines.map(\.id) ?? []) }
         virtualMachines.onNetworkLost = { [weak self] id, message in
             let name = self?.virtualMachines.machine(id)?.name ?? "VM"
             self?.recordActivity(category: "Virtual Machines", title: "VM \(name) Lost Its Network", detail: message, outcome: .failure)

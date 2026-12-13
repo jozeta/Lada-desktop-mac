@@ -48,8 +48,7 @@ struct VMDetailView: View {
         .confirmationDialog("Move “\(vm.name)” to the Trash?", isPresented: $showDeleteConfirm) {
             Button("Move to Trash", role: .destructive) {
                 Task { await VMActions.run(appState, "Delete VM \(vm.name)") {
-                    try await service.delete(id: vm.id)
-                    appState.vmFolders.forget([vm.id])
+                    try await appState.deleteVirtualMachine(id: vm.id)
                     return "Moved “\(vm.name)” to the Trash."
                 } }
             }

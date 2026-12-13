@@ -134,6 +134,20 @@ public struct VMFolderLayout: Codable, Equatable, Sendable {
         return (grouped, placed + rest)
     }
 
+    /// A hand-edited file made consistent: one folder per id, each VM once and in one folder
+    /// (the first that lists it), the top level without duplicates or VMs that are in a folder.
+    public func sanitized() -> VMFolderLayout {
+        var seenFolders: Set<UUID> = []
+        var seenVMs: Set<UUID> = []
+        var clean: [VMFolder] = []
+        for var folder in folders where seenFolders.insert(folder.id).inserted {
+            folder.vmIDs = folder.vmIDs.filter { seenVMs.insert($0).inserted }
+            clean.append(folder)
+        }
+        let top = topLevelOrder.filter { seenVMs.insert($0).inserted }
+        return VMFolderLayout(folders: clean, topLevelOrder: top)
+    }
+
     /// "3 VMs · 1 running", "1 VM" or "Empty" for a folder row.
     public static func countText(total: Int, running: Int) -> String {
         guard total > 0 else { return "Empty" }
@@ -154,13 +168,26 @@ public struct VMFolderStore: Sendable {
         VMBundle.defaultRoot().deletingLastPathComponent().appendingPathComponent("VMFolders.json")
     }
 
-    /// A missing file is no folders; a damaged one is no folders plus a problem in plain words.
-    public func load() -> (layout: VMFolderLayout, problem: String?) {
+    /// A missing file is no folders. A damaged one is moved aside to
+    /// `VMFolders.damaged-<time>.json` (so the next save can't overwrite it) and the list starts
+    /// without folders, with a problem in plain words that says where the file went.
+    public func load(now: Date = Date()) -> (layout: VMFolderLayout, problem: String?) {
         guard FileManager.default.fileExists(atPath: url.path) else { return (VMFolderLayout(), nil) }
         do {
-            return (try JSONDecoder().decode(VMFolderLayout.self, from: Data(contentsOf: url)), nil)
+            return (try JSONDecoder().decode(VMFolderLayout.self, from: Data(contentsOf: url)).sanitized(), nil)
         } catch {
-            return (VMFolderLayout(), "The VM folders (\(url.lastPathComponent)) couldn't be read, so the list starts without folders: \(error.localizedDescription)")
+            let reason = error.localizedDescription
+            let stamp = now.formatted(Date.VerbatimFormatStyle(
+                format: "\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)\(second: .twoDigits)",
+                timeZone: .current, calendar: Calendar(identifier: .gregorian)))
+            let aside = url.deletingLastPathComponent().appendingPathComponent("VMFolders.damaged-\(stamp).json")
+            let shown = aside.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+            do {
+                try FileManager.default.moveItem(at: url, to: aside)
+                return (VMFolderLayout(), "The VM folders (\(url.lastPathComponent)) couldn't be read (\(reason)), so the list starts without folders. The damaged file was kept as \(shown).")
+            } catch {
+                return (VMFolderLayout(), "The VM folders (\(url.lastPathComponent)) couldn't be read (\(reason)) or moved aside (\(error.localizedDescription)), so the list starts without folders and the file is left as it is.")
+            }
         }
     }
 
@@ -184,6 +211,8 @@ public final class VMFolderModel {
     public let loadProblem: String?
     /// The last rename/add refusal or save failure, in plain words; nil after a change that worked.
     public private(set) var problem: String?
+    /// The VMs that exist now; moves of any other id are ignored. Nil accepts every id.
+    @ObservationIgnored public var knownVMs: (() -> Set<UUID>)?
 
     public init(store: VMFolderStore?) {
         self.store = store
@@ -200,7 +229,10 @@ public final class VMFolderModel {
             problem = error.localizedDescription
             return false
         }
-        guard updated != layout else { return true }
+        guard updated != layout else {
+            problem = nil
+            return true
+        }
         layout = updated
         do {
             try store?.save(updated)
@@ -231,8 +263,14 @@ public final class VMFolderModel {
         _ = change { $0.setCollapsed(id, collapsed) }
     }
 
+    /// Only VMs that exist are moved (a drop can carry any id); `before` and `looseOrder` are
+    /// limited to them too.
     public func move(_ vm: UUID, to folder: UUID?, before: UUID? = nil, looseOrder: [UUID] = []) {
-        _ = change { $0.move(vm, to: folder, before: before, looseOrder: looseOrder) }
+        let known = knownVMs?()
+        if let known, !known.contains(vm) { return }
+        let before = before.flatMap { id in known.map { $0.contains(id) ? id : nil } ?? id }
+        let order = known.map { set in looseOrder.filter { set.contains($0) } } ?? looseOrder
+        _ = change { $0.move(vm, to: folder, before: before, looseOrder: order) }
     }
 
     public func forget(_ vms: Set<UUID>) {

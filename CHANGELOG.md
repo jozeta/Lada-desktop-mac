@@ -6,6 +6,20 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.30.2] - 2026-12-13
+
+### Fixed
+
+- VM folders keep a VM's place when it is missing from one scan (an unreadable VM folder): a VM
+  leaves its folder only when Låda deletes it
+- A damaged `VMFolders.json` is kept as `VMFolders.damaged-<time>.json` (Activity says where)
+  instead of being overwritten by the next change
+- A drop or move only accepts VMs that exist; a hand-edited file with duplicate folders or a VM
+  in two folders is cleaned on load
+- A duplicated VM joins its original's folder; the first VM selected is one the list shows (not
+  one inside a collapsed folder); a refused folder name's message clears after a change that
+  works; the dragged VM type is declared as JSON
+
 ## [1.30.1] - 2026-12-13
 
 ### Fixed

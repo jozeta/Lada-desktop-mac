@@ -85,11 +85,9 @@ public struct VirtualMachinesView: View {
         .onChange(of: showCreateSheet) { _, shown in
             if !shown { createModel = VMWizardModel() }
         }
-        .onChange(of: machines.map(\.id)) { old, new in
-            selectFirstIfNeeded()
-            // A deleted VM leaves its folder.
-            folders.forget(Set(old).subtracting(new))
-        }
+        // Folders lose a VM only when Låda deletes it (`AppState.deleteVirtualMachine`): a VM
+        // missing from one scan (an unreadable folder) keeps its place.
+        .onChange(of: machines.map(\.id)) { _, _ in selectFirstIfNeeded() }
         .sheet(isPresented: $showCreateSheet) {
             CreateVMSheet(appState: appState, model: createModel, onCancel: { showCreateSheet = false }) { config, image, start in
                 showCreateSheet = false
@@ -115,7 +113,10 @@ public struct VirtualMachinesView: View {
     private func selectFirstIfNeeded() {
         let machines = service.machines
         if appState.selectedVirtualMachineID == nil || !machines.contains(where: { $0.id == appState.selectedVirtualMachineID }) {
-            appState.selectedVirtualMachineID = machines.first?.id
+            // The first VM the list shows: not one hidden in a collapsed folder.
+            let grouped = folders.layout.grouped(machines)
+            let visible = grouped.folders.filter { !$0.folder.collapsed }.flatMap(\.items) + grouped.loose
+            appState.selectedVirtualMachineID = (visible.first ?? machines.first)?.id
         }
     }
 

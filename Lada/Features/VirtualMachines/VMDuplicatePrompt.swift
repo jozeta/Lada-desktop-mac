@@ -26,7 +26,7 @@ enum VMDuplicate {
         let service = appState.virtualMachines
         let original = service.machine(id)?.name ?? "VM"
         await VMActions.run(appState, "Duplicate VM \(original)") {
-            let copy = try await service.duplicate(id: id, newName: name)
+            let copy = try await appState.duplicateVirtualMachine(id: id, newName: name)
             appState.selectedVirtualMachineID = copy
             return "Duplicated “\(original)” as “\(name)”."
         }
