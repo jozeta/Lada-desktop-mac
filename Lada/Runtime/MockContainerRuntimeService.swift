@@ -323,7 +323,9 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
 
     public func discoverRuntime(customExecutablePath: String? = nil) async throws -> RuntimeInstallation {
         try record("discoverRuntime")
-        return lock.withLock { simulatedInstallation }
+        let installation = lock.withLock { simulatedInstallation }
+        await afterListSnapshot?("discoverRuntime")
+        return installation
     }
 
     public func getCapabilities(installation: RuntimeInstallation, host: HostEnvironmentInfo) -> RuntimeCapabilities {

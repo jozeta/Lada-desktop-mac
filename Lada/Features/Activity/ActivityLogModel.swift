@@ -42,6 +42,8 @@ final class ActivityLogModel: ObservableObject {
     @Published private(set) var verification: ActivityLogVerification?
     @Published private(set) var isVerifying = false
     @Published private(set) var writeProblem: String?
+    /// Files, the folder or lines the latest load couldn't read.
+    @Published private(set) var readProblem: String?
 
     @Published var period: ActivityPeriod = .all
     @Published var customFrom = Calendar.current.startOfDay(for: Date().addingTimeInterval(-7 * 86_400))
@@ -81,10 +83,12 @@ final class ActivityLogModel: ObservableObject {
         let pages = entries.count / pageSize + 1
         let page = await log.page(filter: filter(), offset: 0, limit: pages * pageSize)
         let problem = await log.writeProblem()
+        let unreadable = await log.readProblem()
         guard mine == generation else { return }
         entries = page.entries
         hasMore = page.hasMore
         writeProblem = problem
+        readProblem = unreadable
         isLoading = false
     }
 
@@ -99,7 +103,9 @@ final class ActivityLogModel: ObservableObject {
         let mine = generation
         isLoading = true
         let page = await log.page(filter: filter(), offset: entries.count, limit: pageSize)
+        let unreadable = await log.readProblem()
         guard mine == generation else { return }
+        readProblem = unreadable
         entries += page.entries
         hasMore = page.hasMore
         isLoading = false
@@ -114,6 +120,9 @@ final class ActivityLogModel: ObservableObject {
 
     func export(_ format: ActivityExportFormat) async -> Data {
         await log.flush()
-        return await log.export(format, filter: filter())
+        let data = await log.export(format, filter: filter())
+        // An export that left out unreadable lines says so on the page.
+        readProblem = await log.readProblem()
+        return data
     }
 }

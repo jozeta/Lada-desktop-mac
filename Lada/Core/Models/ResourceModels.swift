@@ -429,6 +429,8 @@ public struct ActivityEvent: Identifiable, Codable, Sendable, Equatable {
     public var redactedCommand: String?
     public var outcome: ActivityOutcome
     public var durationMs: Int?
+    /// When the operation began; nil for a moment rather than an operation.
+    public var startedAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -439,7 +441,8 @@ public struct ActivityEvent: Identifiable, Codable, Sendable, Equatable {
         detail: String,
         redactedCommand: String? = nil,
         outcome: ActivityOutcome = .success,
-        durationMs: Int? = nil
+        durationMs: Int? = nil,
+        startedAt: Date? = nil
     ) {
         self.id = id
         self.correlationID = correlationID
@@ -450,5 +453,6 @@ public struct ActivityEvent: Identifiable, Codable, Sendable, Equatable {
         self.redactedCommand = redactedCommand
         self.outcome = outcome
         self.durationMs = durationMs
+        self.startedAt = startedAt
     }
 }

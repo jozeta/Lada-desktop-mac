@@ -6,6 +6,25 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.27.1] - 2026-12-13
+
+### Fixed
+
+- Activity log: a stop between saving an entry and updating `activity-head` no longer makes
+  Verify report the log as changed forever: the chain continues from the last saved line, a head
+  one entry behind is repaired, and the head is written atomically (a cut-off end is still
+  reported)
+- Activity log: two Låda processes on the same log keep one chain: entries are appended with
+  `O_APPEND` under a lock file, and the chain end is read from the file under the lock
+- Activity log: a damaged line hides only that line, not the whole month; the Activity page,
+  Load More and Export say which file couldn't be read, and Verify reports an unreadable file or
+  folder instead of "empty"
+- Activity entries store when the operation started (`startedAt`, CSV `started_at`) as well as
+  when it finished
+- Restart policies resume after the container system is started while a slow poll is running:
+  a change refresh no longer marks the system running ahead of the full refresh that clears the
+  suspension and runs outage recovery
+
 ## [1.27.0] - 2026-12-13
 
 ### Added

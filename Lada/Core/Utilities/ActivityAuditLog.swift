@@ -37,7 +37,11 @@ public enum ActivityRetention: String, CaseIterable, Identifiable, Sendable {
 public struct ActivityLogEntry: Codable, Equatable, Sendable, Identifiable {
     public let id: UUID
     public let correlationID: String
+    /// When the entry was finished and written.
     public let timestamp: Date
+    /// When the operation began (the same as `timestamp` for a moment). Missing in entries
+    /// written before 1.26.2.
+    public let startedAt: Date?
     public let category: String
     public let title: String
     public let detail: String
@@ -48,9 +52,28 @@ public struct ActivityLogEntry: Codable, Equatable, Sendable, Identifiable {
     public let version: String
     public let prev: String
 
+    public init(id: UUID, correlationID: String, timestamp: Date, startedAt: Date?, category: String, title: String,
+                detail: String, redactedCommand: String?, outcome: ActivityOutcome, durationMs: Int?, user: String,
+                version: String, prev: String) {
+        self.id = id
+        self.correlationID = correlationID
+        self.timestamp = timestamp
+        self.startedAt = startedAt
+        self.category = category
+        self.title = title
+        self.detail = detail
+        self.redactedCommand = redactedCommand
+        self.outcome = outcome
+        self.durationMs = durationMs
+        self.user = user
+        self.version = version
+        self.prev = prev
+    }
+
     public var event: ActivityEvent {
         ActivityEvent(id: id, correlationID: correlationID, timestamp: timestamp, category: category, title: title,
-                      detail: detail, redactedCommand: redactedCommand, outcome: outcome, durationMs: durationMs)
+                      detail: detail, redactedCommand: redactedCommand, outcome: outcome, durationMs: durationMs,
+                      startedAt: startedAt)
     }
 }
 
@@ -99,19 +122,22 @@ public enum ActivityLogVerification: Equatable, Sendable {
     case empty
     case intact(entries: Int)
     case broken(file: String, line: Int, reason: String)
+    /// A file or the folder couldn't be read, so the log can't be checked.
+    case unreadable(file: String, reason: String)
 
     public var message: String {
         switch self {
         case .empty: return "The log is empty: nothing to verify."
         case .intact(let count): return "The log is intact: all \(count) entr\(count == 1 ? "y follows" : "ies follow") the one before, and nothing is missing at the end."
         case .broken(let file, let line, let reason): return "The log was changed: \(file), line \(line): \(reason)"
+        case .unreadable(let file, let reason): return "The log can't be checked: \(file) couldn't be read (\(reason))."
         }
     }
 
     public var isIntact: Bool {
         switch self {
         case .empty, .intact: return true
-        case .broken: return false
+        case .broken, .unreadable: return false
         }
     }
 }
@@ -128,8 +154,14 @@ public enum ActivityExportFormat: String, CaseIterable, Sendable {
 public protocol ActivityLogStorage: AnyObject {
     /// "YYYY-MM", oldest first.
     func months() throws -> [String]
-    func lines(month: String) throws -> [String]
+    /// The month's lines as stored bytes, without their line breaks, so one damaged line can't
+    /// hide the others.
+    func lines(month: String) throws -> [Data]
+    /// The last line stored, in the newest month that has one.
+    func lastLine() throws -> Data?
     func append(line: String, month: String) throws
+    /// Runs `body` holding the log's lock, which other Låda processes on the same folder respect.
+    func withLock<T>(_ body: () throws -> T) throws -> T
     func deleteMonth(_ month: String) throws
     /// The hash of the last line written, kept apart so a cut-off end shows.
     func readHead() -> String?
@@ -142,6 +174,20 @@ public protocol ActivityLogStorage: AnyObject {
 
 public extension ActivityLogStorage {
     static func fileName(month: String) -> String { "activity-\(month).jsonl" }
+
+    func lastLine() throws -> Data? {
+        for month in try months().reversed() {
+            if let line = try lines(month: month).last { return line }
+        }
+        return nil
+    }
+}
+
+/// Splits stored bytes on line feeds; a missing final line feed still ends a line.
+func splitLines(_ data: Data) -> [Data] {
+    var lines = data.split(separator: 0x0A, omittingEmptySubsequences: false).map { Data($0) }
+    if lines.last?.isEmpty == true { lines.removeLast() }
+    return lines
 }
 
 /// `activity-YYYY-MM.jsonl` files in a private folder (0700, files 0600).
@@ -183,27 +229,61 @@ public final class FileActivityLogStorage: ActivityLogStorage {
             .sorted()
     }
 
-    public func lines(month: String) throws -> [String] {
+    public func lines(month: String) throws -> [Data] {
         let url = url(month)
         guard fileManager.fileExists(atPath: url.path) else { return [] }
-        let text = try String(contentsOf: url, encoding: .utf8)
-        var lines = text.components(separatedBy: "\n")
-        if lines.last == "" { lines.removeLast() }
-        return lines
+        return splitLines(try Data(contentsOf: url))
     }
 
+    /// Reads only the end of the newest file, unless its last line is longer than that.
+    public func lastLine() throws -> Data? {
+        for month in try months().reversed() {
+            let handle = try FileHandle(forReadingFrom: url(month))
+            defer { try? handle.close() }
+            let size = try handle.seekToEnd()
+            let start = size > 65_536 ? size - 65_536 : 0
+            try handle.seek(toOffset: start)
+            var tail = try handle.readToEnd() ?? Data()
+            if tail.last == 0x0A { tail.removeLast() }
+            if tail.isEmpty { continue }
+            if let newline = tail.lastIndex(of: 0x0A) { return Data(tail[tail.index(after: newline)...]) }
+            if start == 0 { return tail }
+            return try lines(month: month).last
+        }
+        return nil
+    }
+
+    private static func posixError() -> Error { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+
+    /// `O_APPEND`, so a write from another process can't land on top of this one.
     public func append(line: String, month: String) throws {
         try ensureFolder()
-        let url = url(month)
-        if !fileManager.fileExists(atPath: url.path) {
-            guard fileManager.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
+        let fd = open(url(month).path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Self.posixError() }
+        defer { close(fd) }
+        fchmod(fd, 0o600)
+        let bytes = Array((line + "\n").utf8)
+        var written = 0
+        while written < bytes.count {
+            let count = bytes[written...].withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw Self.posixError()
             }
+            written += count
         }
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
-        try handle.seekToEnd()
-        try handle.write(contentsOf: Data((line + "\n").utf8))
+    }
+
+    public func withLock<T>(_ body: () throws -> T) throws -> T {
+        try ensureFolder()
+        let fd = open(folder.appendingPathComponent(".lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Self.posixError() }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw Self.posixError() }
+        }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
     }
 
     public func deleteMonth(_ month: String) throws {
@@ -215,12 +295,20 @@ public final class FileActivityLogStorage: ActivityLogStorage {
         (try? String(contentsOf: headURL, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Written to a private temporary file and renamed over the head, so it is never half written.
     public func writeHead(_ hash: String) throws {
         try ensureFolder()
-        if !fileManager.fileExists(atPath: headURL.path) {
-            fileManager.createFile(atPath: headURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        let temp = folder.appendingPathComponent(".activity-head.\(getpid()).tmp")
+        try? fileManager.removeItem(at: temp)
+        guard fileManager.createFile(atPath: temp.path, contents: Data(hash.utf8),
+                                     attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
         }
-        try Data(hash.utf8).write(to: headURL)
+        guard rename(temp.path, headURL.path) == 0 else {
+            let error = Self.posixError()
+            try? fileManager.removeItem(at: temp)
+            throw error
+        }
     }
 
     public func deleteAll() throws {
@@ -238,8 +326,9 @@ public final class MemoryActivityLogStorage: ActivityLogStorage {
 
     public var location: URL? { nil }
     public func months() throws -> [String] { files.keys.sorted() }
-    public func lines(month: String) throws -> [String] { files[month] ?? [] }
+    public func lines(month: String) throws -> [Data] { (files[month] ?? []).map { Data($0.utf8) } }
     public func append(line: String, month: String) throws { files[month, default: []].append(line) }
+    public func withLock<T>(_ body: () throws -> T) throws -> T { try body() }
     public func deleteMonth(_ month: String) throws { files[month] = nil }
     public func readHead() -> String? { head }
     public func writeHead(_ hash: String) throws { head = hash }
@@ -256,10 +345,8 @@ public final class ActivityAuditLog: @unchecked Sendable {
     private let user: String
     private let version: String
     private let home: String
-    /// Hash of the last line, loaded on first use.
-    private var lastHash: String?
-    private var lastHashLoaded = false
     private var problem: String?
+    private var readIssue: String?
 
     public init(storage: ActivityLogStorage, user: String = NSUserName(), version: String = AppVersion.display,
                 home: String = NSHomeDirectory()) {
@@ -296,7 +383,11 @@ public final class ActivityAuditLog: @unchecked Sendable {
     }
 
     public static func hash(_ line: String) -> String {
-        SHA256.hash(data: Data(line.utf8)).map { String(format: "%02x", $0) }.joined()
+        hash(Data(line.utf8))
+    }
+
+    public static func hash(_ line: Data) -> String {
+        SHA256.hash(data: line).map { String(format: "%02x", $0) }.joined()
     }
 
     /// "YYYY-MM" of a moment, in UTC.
@@ -335,32 +426,34 @@ public final class ActivityAuditLog: @unchecked Sendable {
         queue.async { self.write(event) }
     }
 
-    private func loadLastHashIfNeeded() {
-        guard !lastHashLoaded else { return }
-        lastHashLoaded = true
-        if let head = storage.readHead(), !head.isEmpty {
-            lastHash = head
-        } else if let month = (try? storage.months())?.last, let line = (try? storage.lines(month: month))?.last {
-            lastHash = Self.hash(line)
-        }
+    /// What the next entry's `prev` is: read under the lock from what is stored, so another Låda
+    /// process's entries are followed. A head one entry behind the last line (Låda stopped between
+    /// writing the line and the head) is repaired by this write; a head that doesn't match for any
+    /// other reason (entries cut off the end) is kept, so the next entry shows the break.
+    private func chainTip() throws -> String {
+        let head = storage.readHead().flatMap { $0.isEmpty ? nil : $0 }
+        guard let last = try storage.lastLine() else { return head ?? "" }
+        let lastHash = Self.hash(last)
+        guard let head, head != lastHash else { return lastHash }
+        let lastPrev = (try? Self.decoder().decode(ActivityLogEntry.self, from: last))?.prev
+        return lastPrev == head ? lastHash : head
     }
 
     private func write(_ event: ActivityEvent) {
-        loadLastHashIfNeeded()
-        let entry = ActivityLogEntry(
-            id: event.id, correlationID: event.correlationID, timestamp: event.timestamp,
-            category: Self.scrub(event.category, home: home), title: Self.scrub(event.title, home: home),
-            detail: Self.scrub(event.detail, home: home),
-            redactedCommand: event.redactedCommand.map { Self.scrub($0, home: home) },
-            outcome: event.outcome, durationMs: event.durationMs, user: user, version: version,
-            prev: lastHash ?? "")
         do {
-            let data = try Self.encoder().encode(entry)
-            let line = String(decoding: data, as: UTF8.self)
-            try storage.append(line: line, month: Self.month(of: event.timestamp))
-            let hash = Self.hash(line)
-            lastHash = hash
-            try storage.writeHead(hash)
+            try storage.withLock {
+                let entry = ActivityLogEntry(
+                    id: event.id, correlationID: event.correlationID, timestamp: event.timestamp,
+                    startedAt: event.startedAt ?? event.timestamp,
+                    category: Self.scrub(event.category, home: home), title: Self.scrub(event.title, home: home),
+                    detail: Self.scrub(event.detail, home: home),
+                    redactedCommand: event.redactedCommand.map { Self.scrub($0, home: home) },
+                    outcome: event.outcome, durationMs: event.durationMs, user: user, version: version,
+                    prev: try chainTip())
+                let line = String(decoding: try Self.encoder().encode(entry), as: UTF8.self)
+                try storage.append(line: line, month: Self.month(of: event.timestamp))
+                try storage.writeHead(Self.hash(line))
+            }
             problem = nil
         } catch {
             problem = "Couldn't save to the activity log: \(error.localizedDescription)"
@@ -383,19 +476,49 @@ public final class ActivityAuditLog: @unchecked Sendable {
         await run { self.problem }
     }
 
+    /// What the latest page or export couldn't read (a file, the folder or damaged lines), if anything.
+    public func readProblem() async -> String? {
+        await run { self.readIssue }
+    }
+
     // MARK: Reading
 
     private func allEntriesNewestFirst(filter: ActivityLogFilter, limit: Int) -> [ActivityLogEntry] {
         let decoder = Self.decoder()
         var result: [ActivityLogEntry] = []
-        for month in ((try? storage.months()) ?? []).reversed() {
+        var issues: [String] = []
+        defer { readIssue = issues.isEmpty ? nil : issues.joined(separator: " ") }
+        let months: [String]
+        do {
+            months = try storage.months()
+        } catch {
+            issues.append("Couldn't read the activity log folder (\(error.localizedDescription)).")
+            return []
+        }
+        for month in months.reversed() {
             if let from = filter.from, let end = Self.endOfMonth(month), end <= from { break }
-            for line in ((try? storage.lines(month: month)) ?? []).reversed() {
-                guard let entry = try? decoder.decode(ActivityLogEntry.self, from: Data(line.utf8)),
-                      filter.matches(entry) else { continue }
-                result.append(entry)
-                if result.count >= limit { return result }
+            let file = FileActivityLogStorage.fileName(month: month)
+            let lines: [Data]
+            do {
+                lines = try storage.lines(month: month)
+            } catch {
+                issues.append("Couldn't read \(file) (\(error.localizedDescription)): its entries aren't shown.")
+                continue
             }
+            var damaged = 0
+            for line in lines.reversed() {
+                guard let entry = try? decoder.decode(ActivityLogEntry.self, from: line) else {
+                    damaged += 1
+                    continue
+                }
+                guard filter.matches(entry) else { continue }
+                result.append(entry)
+                if result.count >= limit { break }
+            }
+            if damaged > 0 {
+                issues.append("\(damaged) damaged line\(damaged == 1 ? "" : "s") in \(file) couldn't be read and \(damaged == 1 ? "isn't" : "aren't") shown.")
+            }
+            if result.count >= limit { break }
         }
         return result
     }
@@ -411,8 +534,9 @@ public final class ActivityAuditLog: @unchecked Sendable {
     }
 
     /// Walks every line: each must follow the one before (its `prev` is that line's SHA-256), and
-    /// the last must match the saved head. The oldest line kept may point at a month that
-    /// retention deleted.
+    /// the last must match the saved head, or be the one entry written after it (Låda stopped
+    /// before the head was updated; the next entry repairs it). The oldest line kept may point at
+    /// a month that retention deleted.
     public func verify() async -> ActivityLogVerification {
         await run { self.verifyNow() }
     }
@@ -423,10 +547,23 @@ public final class ActivityAuditLog: @unchecked Sendable {
         var count = 0
         var lastFile = ""
         var lastLine = 0
-        for month in (try? storage.months()) ?? [] {
+        var lastPrev: String?
+        let months: [String]
+        do {
+            months = try storage.months()
+        } catch {
+            return .unreadable(file: "the activity log folder", reason: error.localizedDescription)
+        }
+        for month in months {
             let file = FileActivityLogStorage.fileName(month: month)
-            for (index, line) in ((try? storage.lines(month: month)) ?? []).enumerated() {
-                guard let entry = try? decoder.decode(ActivityLogEntry.self, from: Data(line.utf8)) else {
+            let lines: [Data]
+            do {
+                lines = try storage.lines(month: month)
+            } catch {
+                return .unreadable(file: file, reason: error.localizedDescription)
+            }
+            for (index, line) in lines.enumerated() {
+                guard let entry = try? decoder.decode(ActivityLogEntry.self, from: line) else {
                     return .broken(file: file, line: index + 1, reason: "it isn't a readable entry (edited or damaged).")
                 }
                 if let previous, entry.prev != previous {
@@ -434,6 +571,7 @@ public final class ActivityAuditLog: @unchecked Sendable {
                                    reason: "it doesn't follow the entry before it: that entry was changed, or entries between them were removed.")
                 }
                 previous = Self.hash(line)
+                lastPrev = entry.prev
                 count += 1
                 lastFile = file
                 lastLine = index + 1
@@ -445,7 +583,7 @@ public final class ActivityAuditLog: @unchecked Sendable {
             }
             return .empty
         }
-        if let head = storage.readHead(), !head.isEmpty, head != previous {
+        if let head = storage.readHead(), !head.isEmpty, head != previous, head != lastPrev {
             return .broken(file: lastFile, line: lastLine,
                            reason: "it isn't the last entry written: it was changed, or entries after it were removed.")
         }
@@ -460,9 +598,11 @@ public final class ActivityAuditLog: @unchecked Sendable {
         let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
         return await run {
             var deleted: [String] = []
-            for month in (try? self.storage.months()) ?? [] {
-                guard let end = Self.endOfMonth(month), end <= cutoff else { continue }
-                if (try? self.storage.deleteMonth(month)) != nil { deleted.append(month) }
+            _ = try? self.storage.withLock {
+                for month in try self.storage.months() {
+                    guard let end = Self.endOfMonth(month), end <= cutoff else { continue }
+                    if (try? self.storage.deleteMonth(month)) != nil { deleted.append(month) }
+                }
             }
             return deleted
         }
@@ -472,9 +612,7 @@ public final class ActivityAuditLog: @unchecked Sendable {
     public func deleteAll() async throws {
         let failure: String? = await run {
             do {
-                try self.storage.deleteAll()
-                self.lastHash = nil
-                self.lastHashLoaded = true
+                try self.storage.withLock { try self.storage.deleteAll() }
                 return nil
             } catch {
                 return error.localizedDescription
@@ -497,7 +635,7 @@ public final class ActivityAuditLog: @unchecked Sendable {
     static func render(_ entries: [ActivityLogEntry], format: ActivityExportFormat, home: String) -> Data {
         let clean = entries.map { entry in
             ActivityLogEntry(id: entry.id, correlationID: entry.correlationID, timestamp: entry.timestamp,
-                             category: scrub(entry.category, home: home), title: scrub(entry.title, home: home),
+                             startedAt: entry.startedAt, category: scrub(entry.category, home: home), title: scrub(entry.title, home: home),
                              detail: scrub(entry.detail, home: home),
                              redactedCommand: entry.redactedCommand.map { scrub($0, home: home) },
                              outcome: entry.outcome, durationMs: entry.durationMs, user: entry.user,
@@ -509,11 +647,12 @@ public final class ActivityAuditLog: @unchecked Sendable {
             let lines = clean.compactMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
             return Data(lines.map { $0 + "\n" }.joined().utf8)
         case .csv:
-            let header = ["timestamp", "id", "correlation_id", "category", "title", "detail", "command",
+            let header = ["timestamp", "started_at", "id", "correlation_id", "category", "title", "detail", "command",
                           "outcome", "duration_ms", "user", "version"]
             var rows = [header.joined(separator: ",")]
             for entry in clean {
-                let cells = [entry.timestamp.formatted(dateStyle), entry.id.uuidString, entry.correlationID,
+                let cells = [entry.timestamp.formatted(dateStyle), entry.startedAt?.formatted(dateStyle) ?? "",
+                             entry.id.uuidString, entry.correlationID,
                              entry.category, entry.title, entry.detail, entry.redactedCommand ?? "",
                              entry.outcome.rawValue, entry.durationMs.map(String.init) ?? "", entry.user, entry.version]
                 rows.append(cells.map(csvCell).joined(separator: ","))

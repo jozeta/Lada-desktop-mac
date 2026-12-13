@@ -40,6 +40,7 @@ public struct ActivityView: View {
             filterBar
             if let verification = model.verification { banner(verification.message, ok: verification.isIntact) }
             if let problem = model.writeProblem ?? exportProblem { banner(problem, ok: false) }
+            if let problem = model.readProblem { banner(problem, ok: false) }
             content
         }
         .accessibilityIdentifier(AccessibilityID.activityPage)

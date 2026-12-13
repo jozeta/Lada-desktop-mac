@@ -649,13 +649,13 @@ public final class AppState: ObservableObject {
                     outcome.removed.append(item)
                     recordActivity(category: item.step.category, title: item.step.title, detail: "Deleted '\(item.label)'.",
                                    redactedCommand: "container " + item.step.arguments(targets: [item.target]).joined(separator: " "),
-                                   outcome: .success, durationMs: Int(Date().timeIntervalSince(started) * 1000))
+                                   outcome: .success, durationMs: Int(Date().timeIntervalSince(started) * 1000), startedAt: started)
                 } catch {
                     let reason = (error as? LadaError)?.explanation ?? error.localizedDescription
                     outcome.failed.append((item, reason))
                     recordActivity(category: item.step.category, title: item.step.title, detail: "'\(item.label)': \(reason)",
                                    redactedCommand: "container " + item.step.arguments(targets: [item.target]).joined(separator: " "),
-                                   outcome: .failure, durationMs: Int(Date().timeIntervalSince(started) * 1000))
+                                   outcome: .failure, durationMs: Int(Date().timeIntervalSince(started) * 1000), startedAt: started)
                 }
             }
         } else {
@@ -889,7 +889,11 @@ public final class AppState: ObservableObject {
                      await volumesTask, await machinesTask, await registriesTask)
         let (df, builder, status) = (await dfTask, await builderTask, await statusTask)
         guard changesAtStart == runtimeChangeCount else { return }
-        if let status { assignIfChanged(\.systemStatus, status) }
+        // Only towards stopped: the runtime coming up is left to refreshAll, which clears
+        // supervisionSuspended and runs outage recovery when it sees that change.
+        if let status, status.state != .running || systemStatus.state == .running {
+            assignIfChanged(\.systemStatus, status)
+        }
         if let c = lists.0 { assignIfChanged(\.containers, c) }
         if let i = lists.1 { assignIfChanged(\.images, i) }
         if let n = lists.2 { assignIfChanged(\.networks, n) }
@@ -1245,7 +1249,8 @@ public final class AppState: ObservableObject {
         detail: String,
         redactedCommand: String? = nil,
         outcome: ActivityOutcome = .success,
-        durationMs: Int? = nil
+        durationMs: Int? = nil,
+        startedAt: Date? = nil
     ) {
         let event = ActivityEvent(
             category: category,
@@ -1253,7 +1258,8 @@ public final class AppState: ObservableObject {
             detail: SecretRedactor.redact(detail),
             redactedCommand: redactedCommand.map { SecretRedactor.redact($0) },
             outcome: outcome,
-            durationMs: durationMs
+            durationMs: durationMs,
+            startedAt: startedAt
         )
         // A "running" note is only the live tail; the finished operation is its own entry.
         if outcome != .running { activityLog.append(event) }
@@ -1331,7 +1337,8 @@ public final class AppState: ObservableObject {
                 detail: detail,
                 redactedCommand: redactedCommand,
                 outcome: .success,
-                durationMs: elapsed
+                durationMs: elapsed,
+                startedAt: start
             )
         } catch let ladaErr as LadaError {
             let elapsed = Int(Date().timeIntervalSince(start) * 1000)
@@ -1342,7 +1349,8 @@ public final class AppState: ObservableObject {
                 detail: ladaErr.explanation,
                 redactedCommand: redactedCommand,
                 outcome: .failure,
-                durationMs: elapsed
+                durationMs: elapsed,
+                startedAt: start
             )
             if preferences.notifyContainerFailures {
                 sendUserNotification(title: "\(title) Failed", body: ladaErr.explanation)
@@ -1362,7 +1370,8 @@ public final class AppState: ObservableObject {
                 detail: wrapped.explanation,
                 redactedCommand: redactedCommand,
                 outcome: .failure,
-                durationMs: elapsed
+                durationMs: elapsed,
+                startedAt: start
             )
         }
         // After a failure too: a batch that failed part-way, or a command that failed after it

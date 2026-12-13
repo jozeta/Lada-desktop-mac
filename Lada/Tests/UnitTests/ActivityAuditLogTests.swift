@@ -91,7 +91,7 @@ final class ActivityAuditLogTests: XCTestCase {
 
         XCTAssertEqual(try storage.months(), ["2026-11", "2026-12"])
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
-        XCTAssertEqual(names, ["activity-2026-11.jsonl", "activity-2026-12.jsonl", "activity-head"])
+        XCTAssertEqual(names, [".lock", "activity-2026-11.jsonl", "activity-2026-12.jsonl", "activity-head"])
         let folderMode = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
         XCTAssertEqual(folderMode, 0o700)
         for name in names {
@@ -212,7 +212,7 @@ final class ActivityAuditLogTests: XCTestCase {
 
         let csv = String(decoding: await log.export(.csv, filter: ActivityLogFilter()), as: UTF8.self)
         let rows = csv.components(separatedBy: "\r\n")
-        XCTAssertEqual(rows[0], "timestamp,id,correlation_id,category,title,detail,command,outcome,duration_ms,user,version")
+        XCTAssertEqual(rows[0], "timestamp,started_at,id,correlation_id,category,title,detail,command,outcome,duration_ms,user,version")
         XCTAssertTrue(rows[1].hasPrefix("2026-12-13T10:00:00.000Z,"), rows[1])
         XCTAssertTrue(csv.contains(",'=SUM(A1),\"said \"\"hi\"\", then\nleft\","), csv)
         XCTAssertEqual(ActivityAuditLog.csvCell("+cmd"), "'+cmd")

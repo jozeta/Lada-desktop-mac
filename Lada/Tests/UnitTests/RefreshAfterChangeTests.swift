@@ -109,6 +109,26 @@ final class RefreshAfterChangeTests: XCTestCase {
         XCTAssertEqual(state.systemStatus.state, .stopped, "every window still shows the system running")
     }
 
+    func testStartingTheSystemWhileAPollIsHeldStillResumesRestartPolicies() async {
+        let (state, mock) = await makeState()
+        await state.stopContainerSystem()
+        XCTAssertTrue(state.supervisionSuspended)
+        let gate = ListGate()
+        mock.afterListSnapshot = { name in if name == "discoverRuntime" { await gate.enter() } }
+
+        // A poll that outlasts the start's 5 s wait (so the start falls back to the lists alone)
+        // and reads the system status only after the start.
+        let poll = Task { await state.refreshAll(isUserInitiated: false) }
+        await gate.waitUntilEntered()
+        await state.startContainerSystem(enableKernelInstall: false)
+        await gate.release()
+        await poll.value
+        await state.refreshAll(isUserInitiated: false)
+
+        XCTAssertEqual(state.systemStatus.state, .running)
+        XCTAssertFalse(state.supervisionSuspended, "restart policies stay off until Låda is relaunched")
+    }
+
     func testSupervisorListDoesNotOverwriteALaterChange() async throws {
         let (state, mock) = await makeState()
         let doomed = try XCTUnwrap(state.containers.first { $0.state != .running }?.id)
