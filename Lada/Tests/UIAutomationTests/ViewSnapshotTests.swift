@@ -108,9 +108,48 @@ final class ViewSnapshotTests: XCTestCase {
         _ = try outputDirectory()
         let state = await makeAppState()
         await seedVMImageLibrary(state)
+        await seedVMNetworks(state)
         for tab in ["general", "runtime", "resources", "vmImages", "appearance", "notifications", "diagnostics", "advanced", "about"] {
             try snapshot(SettingsView(appState: state, initialTab: tab), name: "settings-\(tab == "vmImages" ? "vm-images" : tab)")
         }
+    }
+
+    /// Two private VM networks (mock only), the shared one used by the stopped Linux VM.
+    @discardableResult
+    private func seedVMNetworks(_ state: AppState) async -> VMNetwork? {
+        let lab = try? state.vmNetworks.add(name: "lab", subnet: "192.168.70.0/24", internetAccess: true, containerSubnets: [])
+        _ = try? state.vmNetworks.add(name: "isolated", subnet: "10.20.0.0/24", internetAccess: false, containerSubnets: [])
+        let vms = state.virtualMachines
+        if let lab, let linux = vms.machines.first(where: { $0.kind == .linux }), var config = linux.config {
+            if linux.state.isActive { try? await vms.forceStop(id: linux.id) }
+            config.network = .privateNetwork(lab.id)
+            try? await vms.updateConfig(config)
+        }
+        return lab
+    }
+
+    /// Configure… for the running Linux VM (read-only), then stopped on the lab network (editable),
+    /// and the macOS VM with its saved state (only the name and Start when Låda opens).
+    func testVMConfigureSnapshots() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        let vms = state.virtualMachines
+        let size = CGSize(width: 680, height: 760)
+        let running = try XCTUnwrap(vms.machines.first { $0.kind == .linux })
+        try snapshot(VMConfigureSheet(appState: state, vm: running, config: try XCTUnwrap(running.config), onClose: {}),
+                     name: "sheet-vm-configure-running", size: size)
+        await seedVMNetworks(state)
+        let stopped = try XCTUnwrap(vms.machine(running.id))
+        try snapshot(VMConfigureSheet(appState: state, vm: stopped, config: try XCTUnwrap(stopped.config), onClose: {}),
+                     name: "sheet-vm-configure", size: size)
+        let mac = try XCTUnwrap(vms.machines.first { $0.kind == .macOS })
+        try snapshot(VMConfigureSheet(appState: state, vm: mac, config: try XCTUnwrap(mac.config), onClose: {}),
+                     name: "sheet-vm-configure-saved-state", size: size)
+        try snapshot(VMNetworksCard(appState: state).padding(20).nordicPageBackground(), name: "settings-vm-networks",
+                     size: CGSize(width: 820, height: 260))
+        state.selectedSection = .virtualMachines
+        state.selectedVirtualMachineID = running.id
+        try snapshot(MainWindowView(appState: state), name: "main-vm-configure-button", size: CGSize(width: 1400, height: 900))
     }
 
     /// A library in its everyday state (mock only): two downloaded images and a custom ISO.
@@ -276,18 +315,29 @@ final class ViewSnapshotTests: XCTestCase {
         var model = VMWizardModel()
         model.name = "ubuntu-desktop"
         model.image = .catalog("ubuntu-26.04-desktop")
+        if let lab = try? state.vmNetworks.add(name: "lab", subnet: "192.168.70.0/24", internetAccess: true, containerSubnets: []) {
+            model.options.networkMode = .privateNetwork
+            model.options.privateNetworkID = lab.id
+        }
+        model.options.serialLog = true
         let size = CGSize(width: 780, height: 640)
         for step in VMWizardModel.Step.allCases {
             model.goTo(step)
-            try snapshot(CreateVMSheet(appState: state, model: model, onCancel: {}, onCreate: { _, _ in }),
+            try snapshot(CreateVMSheet(appState: state, model: model, onCancel: {}, onCreate: { _, _, _ in }),
                          name: "sheet-create-vm-\(step.title.lowercased())", size: size)
         }
         var mac = VMWizardModel()
         mac.kind = .macOS
         mac.name = "sequoia-test"
         mac.image = .catalog("macos-15.6.1-24G90")
-        try snapshot(CreateVMSheet(appState: state, model: mac, onCancel: {}, onCreate: { _, _ in }),
+        try snapshot(CreateVMSheet(appState: state, model: mac, onCancel: {}, onCreate: { _, _, _ in }),
                      name: "sheet-create-vm-system-macos", size: size)
+        for step in VMWizardModel.Step.allCases where step != .system { mac.goTo(step) }
+        mac.goTo(.options)
+        mac.options.hiDPI = true
+        mac.options.choosePreset("2560 × 1600")
+        try snapshot(CreateVMSheet(appState: state, model: mac, onCancel: {}, onCreate: { _, _, _ in }),
+                     name: "sheet-create-vm-options-macos", size: CGSize(width: 780, height: 900))
     }
 
     /// The README screenshots (Mock Sandbox data), written as `readme-<name>-<appearance>.png`.
@@ -345,7 +395,7 @@ final class ViewSnapshotTests: XCTestCase {
         var wizard = VMWizardModel()
         wizard.name = "ubuntu-desktop"
         wizard.image = .catalog("ubuntu-26.04-desktop")
-        try snapshot(CreateVMSheet(appState: state, model: wizard, onCancel: {}, onCreate: { _, _ in }),
+        try snapshot(CreateVMSheet(appState: state, model: wizard, onCancel: {}, onCreate: { _, _, _ in }),
                      name: "readme-vm-wizard", size: CGSize(width: 780, height: 640))
         state.selectedSection = .vmLibrary
         try snapshot(MainWindowView(appState: state), name: "readme-vm-library", size: size)

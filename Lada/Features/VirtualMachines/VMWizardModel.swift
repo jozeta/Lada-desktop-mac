@@ -4,22 +4,21 @@ import Foundation
 /// rule can be tested. Memory is chosen in GB; `config` converts it to `memoryMB`.
 struct VMWizardModel: Equatable {
     enum Step: Int, CaseIterable, Comparable {
-        case system, resources, sharing, review
+        case system, resources, network, sharing, options, review
 
         var title: String {
             switch self {
             case .system: return "System"
             case .resources: return "Resources"
+            case .network: return "Network"
             case .sharing: return "Sharing"
+            case .options: return "Options"
             case .review: return "Review"
             }
         }
 
         static func < (lhs: Step, rhs: Step) -> Bool { lhs.rawValue < rhs.rawValue }
     }
-
-    static let displayOrder = ["1280 × 800", "1920 × 1200", "2560 × 1600"]
-    private static let displays: [String: (Int, Int)] = ["1280 × 800": (1280, 800), "1920 × 1200": (1920, 1200), "2560 × 1600": (2560, 1600)]
 
     private(set) var step: Step = .system
     /// The furthest step reached: every step before it is completed and can be clicked again.
@@ -42,10 +41,16 @@ struct VMWizardModel: Equatable {
     var cpus = 4
     var memoryGB = 4
     var diskGB = 64
-    var display = "1920 × 1200"
     var shares: [VMShare] = []
     var rosetta = false
     var clipboard = true
+    /// Network, display, audio, startup and advanced choices (shared with the VM Settings tab).
+    var options = VMOptionsForm()
+    /// Start a Linux VM once its installer is attached; not stored in the VM.
+    var startAfterCreate = true
+
+    /// macOS always installs as soon as its image is ready, so the option is Linux-only.
+    var effectiveStartAfterCreate: Bool { kind == .macOS || startAfterCreate }
 
     // MARK: Limits
 
@@ -72,7 +77,8 @@ struct VMWizardModel: Equatable {
     /// What keeps `step` from being finished, in plain words, or nil. Review reports the first
     /// problem of any step, so Create is only enabled when everything is valid. A Mac that can't
     /// run VMs reports its blocker on every step.
-    func problem(for step: Step, caps: HostCapabilities?, existingNames: Set<String>) -> String? {
+    func problem(for step: Step, caps: HostCapabilities?, existingNames: Set<String>,
+                 env: VMFormEnvironment = VMFormEnvironment()) -> String? {
         if let blocker = caps?.vmBlocker { return blocker }
         switch step {
         case .system:
@@ -88,6 +94,8 @@ struct VMWizardModel: Equatable {
             if memoryGB > maxMemory { return "This Mac allows at most \(maxMemory) GB of memory per virtual machine." }
             if diskGB < minimumDiskGB { return "Give the disk at least \(minimumDiskGB) GB." }
             return nil
+        case .network:
+            return options.networkProblem(env: env)
         case .sharing:
             if kind == .linux && rosetta && caps?.rosetta != .installed {
                 return "Install Rosetta in the This Mac panel first, or turn Rosetta off."
@@ -96,16 +104,19 @@ struct VMWizardModel: Equatable {
                 return "Shared folder “\(share.path)” isn't a full path."
             }
             return nil
+        case .options:
+            if let problem = options.optionsProblem(kind: kind, env: env) { return problem }
+            return VMBundle.diskSpaceProblem(sizeGB: diskGB, allocation: options.diskAllocation, availableBytes: env.availableBytes)
         case .review:
             for earlier in Step.allCases where earlier != .review {
-                if let problem = problem(for: earlier, caps: caps, existingNames: existingNames) { return problem }
+                if let problem = problem(for: earlier, caps: caps, existingNames: existingNames, env: env) { return problem }
             }
             return nil
         }
     }
 
-    func canAdvance(caps: HostCapabilities?, existingNames: Set<String>) -> Bool {
-        problem(for: step, caps: caps, existingNames: existingNames) == nil
+    func canAdvance(caps: HostCapabilities?, existingNames: Set<String>, env: VMFormEnvironment = VMFormEnvironment()) -> Bool {
+        problem(for: step, caps: caps, existingNames: existingNames, env: env) == nil
     }
 
     // MARK: Navigation
@@ -121,11 +132,12 @@ struct VMWizardModel: Equatable {
 
     /// Whether the step list may jump to `target`: back always, ahead only to a step reached
     /// before (or the next one) and only past steps that are valid.
-    func canGoTo(_ target: Step, caps: HostCapabilities?, existingNames: Set<String>) -> Bool {
+    func canGoTo(_ target: Step, caps: HostCapabilities?, existingNames: Set<String>,
+                 env: VMFormEnvironment = VMFormEnvironment()) -> Bool {
         if target <= step { return true }
         guard target <= furthest || target.rawValue == step.rawValue + 1 else { return false }
         return Step.allCases.filter { $0 >= step && $0 < target }
-            .allSatisfy { problem(for: $0, caps: caps, existingNames: existingNames) == nil }
+            .allSatisfy { problem(for: $0, caps: caps, existingNames: existingNames, env: env) == nil }
     }
 
     // MARK: Result
@@ -144,12 +156,17 @@ struct VMWizardModel: Equatable {
     }
 
     func config(id: UUID, installerPath: String?) -> VMConfig {
-        let size = Self.displays[display] ?? (1920, 1200)
-        return VMConfig(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines), kind: kind,
-                        cpus: cpus, memoryMB: memoryGB * 1024, diskGB: diskGB, shares: shares,
-                        rosetta: kind == .linux && rosetta, clipboard: kind == .linux && clipboard,
-                        installerPath: kind == .linux ? installerPath : nil,
-                        displayWidth: size.0, displayHeight: size.1)
+        var config = VMConfig(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines), kind: kind,
+                              cpus: cpus, memoryMB: memoryGB * 1024, diskGB: diskGB, shares: shares,
+                              rosetta: kind == .linux && rosetta, clipboard: kind == .linux && clipboard,
+                              installerPath: kind == .linux ? installerPath : nil,
+                              displayWidth: options.displayWidth, displayHeight: options.displayHeight)
+        var choices = options
+        // A new VM boots its installer; the density is set explicitly for every new macOS VM.
+        choices.attachInstaller = true
+        choices.hiDPI = choices.hiDPI ?? false
+        choices.apply(to: &config)
+        return config
     }
 
     /// Decimal gigabytes with one decimal, as the image hosts report sizes ("17.8 GB").

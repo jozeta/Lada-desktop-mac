@@ -1,18 +1,23 @@
 import SwiftUI
 
-/// The New Virtual Machine wizard: System (kind, installer image, name) → Resources → Sharing →
-/// Review, with the steps in a list on the left. There's no CLI command to preview, so it ends with
+/// The New Virtual Machine wizard: System (kind, installer image, name) → Resources → Network →
+/// Sharing → Options → Review, with the steps in a list on the left. There's no CLI command to preview, so it ends with
 /// a summary of what it will create instead. The rules live in `VMWizardModel`.
 struct CreateVMSheet: View {
     @ObservedObject var appState: AppState
     let onCancel: () -> Void
-    let onCreate: (VMConfig, VMImageChoice) -> Void
+    /// The settings, the image and Start after creating.
+    let onCreate: (VMConfig, VMImageChoice, Bool) -> Void
 
     @State private var model: VMWizardModel
     @State private var draftID = UUID()
+    /// Read once when the sheet opens (other VMs' MAC files), and when a full-size disk is chosen.
+    @State private var macAddressesInUse: [String: String] = [:]
+    @State private var freeBytes: Int64?
+    @State private var showNewNetwork = false
 
     init(appState: AppState, model: VMWizardModel = VMWizardModel(), onCancel: @escaping () -> Void,
-         onCreate: @escaping (VMConfig, VMImageChoice) -> Void) {
+         onCreate: @escaping (VMConfig, VMImageChoice, Bool) -> Void) {
         self.appState = appState
         self.onCancel = onCancel
         self.onCreate = onCreate
@@ -24,13 +29,35 @@ struct CreateVMSheet: View {
     private var accent: Color { NordicTheme.accent(for: appState.preferences.accentThemeChoice) }
     private var isLastStep: Bool { model.step == .review }
 
+    private var env: VMFormEnvironment {
+        var env = VMFormEnvironment.current(appState, excluding: nil)
+        env.macAddressesInUse = macAddressesInUse
+        env.availableBytes = freeBytes
+        return env
+    }
+
     var body: some View {
         sheet
             .onAppear {
                 appState.refreshHostCapabilities()
                 model.clamp(to: caps)
+                macAddressesInUse = appState.virtualMachines.macAddressesInUse(excluding: nil)
+                if model.options.diskAllocation == .full { readFreeSpace() }
             }
             .onChange(of: model.kind) { _, _ in model.clamp(to: caps) }
+            .onChange(of: model.options.diskAllocation) { _, allocation in
+                if allocation == .full { readFreeSpace() }
+            }
+            .sheet(isPresented: $showNewNetwork) {
+                VMNetworkEditorSheet(appState: appState) { network in
+                    showNewNetwork = false
+                    if let network { model.options.privateNetworkID = network.id }
+                }
+            }
+    }
+
+    private func readFreeSpace() {
+        freeBytes = VMBundle.availableBytes(at: VMBundle.defaultRoot())
     }
 
     private var backAction: (() -> Void)? {
@@ -43,7 +70,7 @@ struct CreateVMSheet: View {
             title: "New Virtual Machine",
             subtitle: "Step \(model.step.rawValue + 1) of \(VMWizardModel.Step.allCases.count) · \(model.step.title)",
             primaryTitle: isLastStep ? (model.kind == .macOS ? "Create and Install" : "Create") : "Next",
-            problem: model.problem(for: model.step, caps: caps, existingNames: existingNames),
+            problem: model.problem(for: model.step, caps: caps, existingNames: existingNames, env: env),
             width: 780,
             onCancel: onCancel,
             onPrimary: primary
@@ -65,7 +92,9 @@ struct CreateVMSheet: View {
             switch model.step {
             case .system: systemStep
             case .resources: resourcesStep
+            case .network: networkStep
             case .sharing: sharingStep
+            case .options: optionsStep
             case .review: reviewStep
             }
         })
@@ -77,7 +106,7 @@ struct CreateVMSheet: View {
             return
         }
         guard let image = model.image else { return }
-        onCreate(model.config(id: draftID, installerPath: installerPath(for: image)), image)
+        onCreate(model.config(id: draftID, installerPath: installerPath(for: image)), image, model.effectiveStartAfterCreate)
     }
 
     private func back() {
@@ -115,7 +144,7 @@ struct CreateVMSheet: View {
     private func stepButton(_ step: VMWizardModel.Step) -> some View {
         let current = model.step == step
         let done = model.isCompleted(step) && !current
-        let enabled = model.canGoTo(step, caps: caps, existingNames: existingNames)
+        let enabled = model.canGoTo(step, caps: caps, existingNames: existingNames, env: env)
         return Button {
             model.goTo(step)
         } label: {
@@ -192,15 +221,30 @@ struct CreateVMSheet: View {
                 }
                 .accessibilityIdentifier(AccessibilityID.vmCreateMemory)
             }
-            NordicFormField(title: "Disk", hint: "Sparse: uses space as the guest writes.") {
+            NordicFormField(title: "Disk", hint: "Choose sparse or full size in Options.") {
                 Stepper(value: $model.diskGB, in: model.minimumDiskGB...2048, step: 8) {
                     Text(verbatim: "\(model.diskGB) GB").monospacedDigit()
                 }
                 .accessibilityIdentifier(AccessibilityID.vmCreateDisk)
             }
         }
-        NordicFormField(title: "Display", hint: "The window resizes the guest display when the guest supports it.") {
-            NordicChoiceChips(options: VMWizardModel.displayOrder, selected: model.display) { model.display = $0 }
+    }
+
+    // MARK: Network
+
+    @ViewBuilder
+    private var networkStep: some View {
+        VMNetworkFields(options: $model.options, kind: model.kind, env: env, onNewNetwork: { showNewNetwork = true })
+    }
+
+    // MARK: Options
+
+    @ViewBuilder
+    private var optionsStep: some View {
+        VMOptionsFields(options: $model.options, kind: model.kind, env: env, startAfterCreate: $model.startAfterCreate)
+        if let problem = VMBundle.diskSpaceProblem(sizeGB: model.diskGB, allocation: model.options.diskAllocation, availableBytes: freeBytes),
+           model.options.diskAllocation == .full {
+            VMFieldNote(text: problem, tone: .problem)
         }
     }
 
@@ -208,43 +252,11 @@ struct CreateVMSheet: View {
 
     @ViewBuilder
     private var sharingStep: some View {
-        NordicFormField(title: "Shared folders", hint: model.kind == .macOS
-                        ? "They appear in the guest under /Volumes/My Shared Files."
-                        : "Mount them in the guest with the commands Låda shows after creating (tag “lada”).") {
-            ForEach(Array(model.shares.enumerated()), id: \.offset) { index, share in
-                HStack {
-                    Text(share.path).font(NordicTheme.monoFontSmall).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Toggle("Read-only", isOn: Binding(get: { model.shares[index].readOnly }, set: { model.shares[index].readOnly = $0 }))
-                        .toggleStyle(.checkbox)
-                        .accessibilityIdentifier(AccessibilityID.vmCreateShareReadOnly)
-                    Button { model.shares.remove(at: index) } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.borderless)
-                        .help("Stop sharing this folder")
-                }
-            }
-            if model.shares.isEmpty {
-                Text("No folders shared.").font(.system(size: 12)).foregroundStyle(NordicTheme.secondaryText)
-            }
-            Button {
-                if let url = VMDetailView.pickFile(types: [], title: "Choose a Folder to Share", directories: true),
-                   !model.shares.contains(where: { $0.path == url.path }) {
-                    model.shares.append(VMShare(path: url.path, readOnly: false))
-                }
-            } label: {
-                Label("Add Folder…", systemImage: "plus")
-            }
-            .accessibilityIdentifier(AccessibilityID.vmCreateAddShare)
-        }
-        if model.kind == .linux {
-            toggle("Rosetta", detail: caps?.feature("rosetta")?.detail ?? "Run x86-64 programs in the guest.", isOn: $model.rosetta)
-                .accessibilityIdentifier(AccessibilityID.vmCreateRosetta)
-            toggle("Share the clipboard", detail: "Copy and paste between the Mac and the guest. The guest needs spice-vdagent (most desktop distributions include it).", isOn: $model.clipboard)
-                .accessibilityIdentifier(AccessibilityID.vmCreateClipboard)
-        }
-        Text("Network: NAT. The guest reaches the internet through this Mac.")
-            .font(.system(size: 11))
-            .foregroundStyle(NordicTheme.secondaryText)
+        VMSharingFields(kind: model.kind, shares: $model.shares, rosetta: $model.rosetta, clipboard: $model.clipboard,
+                        rosettaDetail: caps?.feature("rosetta")?.detail ?? "Run x86-64 programs in the guest.",
+                        sharesHint: model.kind == .macOS
+                            ? "They appear in the guest under /Volumes/My Shared Files."
+                            : "Mount them in the guest with the commands Låda shows after creating (tag “lada”).")
     }
 
     // MARK: Review
@@ -263,14 +275,20 @@ struct CreateVMSheet: View {
                 summaryRow(config.kind == .macOS ? "Restore image" : "Installer", imageName)
                 summaryRow("CPUs", "\(config.cpus) vCPU")
                 summaryRow("Memory", "\(model.memoryGB) GB")
-                summaryRow("Disk", "\(config.diskGB) GB (grows as the guest writes)")
-                summaryRow("Display", "\(config.displayWidth) × \(config.displayHeight)")
+                summaryRow("Disk", VMSettingsSummary.disk(config))
+                summaryRow("Display", VMSettingsSummary.display(config))
                 summaryRow("Shared folders", config.shares.isEmpty ? "None" : config.shares.map(\.path).joined(separator: "\n"))
                 if config.kind == .linux {
                     summaryRow("Rosetta", config.rosetta ? "On" : "Off")
                     summaryRow("Clipboard", config.clipboard ? "Shared" : "Not shared")
                 }
-                summaryRow("Network", "NAT (shared with this Mac)")
+                summaryRow("Network", VMSettingsSummary.network(config, networks: appState.vmNetworks.networks))
+                if config.network != .none {
+                    summaryRow("MAC address", config.macAddress ?? "Automatic")
+                }
+                summaryRow("Audio", VMSettingsSummary.audio(config))
+                summaryRow("Startup", VMSettingsSummary.startup(config, startAfterCreate: model.effectiveStartAfterCreate))
+                summaryRow("Advanced", VMSettingsSummary.advanced(config))
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -319,16 +337,5 @@ struct CreateVMSheet: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private func toggle(_ title: String, detail: String, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 12.5, weight: .semibold))
-                Text(detail).font(.system(size: 11)).foregroundStyle(NordicTheme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .toggleStyle(.switch)
     }
 }

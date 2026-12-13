@@ -6,6 +6,31 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.25.0] - 2026-12-13
+
+### Added
+
+- New VM wizard: a **Network** step (NAT, a private VM network on macOS 26 or later, or none;
+  an automatic or custom MAC address, checked against the other VMs) and an **Options** step
+  (display presets or a custom size, Retina for macOS guests, speaker and microphone, Start after
+  creating, Start when Låda opens, nested virtualization where this Mac supports it, console log,
+  sparse or full-size disk with a free-space check). The wizard now has six steps, and Review
+  lists every choice.
+- **Configure…** on a VM's page, in the VM list's right-click menu and on each VM Overview row:
+  the VM's settings in the wizard's sections. Stopped VMs can change everything but the disk; a
+  saved state allows only the name and Start when Låda opens; running VMs show their settings
+  read-only. Problems show under the field they concern.
+- **Settings → VM Images → VM Networks:** the private VM networks with their subnet, gateway,
+  mode and the VMs that use them; New VM Network… and Delete (refused while a VM uses it, naming
+  the VMs)
+- The VM page's settings list shows the network, MAC address, display density, audio, startup
+  and advanced options
+
+### Fixed
+
+- A Linux VM whose installer was detached can have its settings changed (before, saving asked
+  for the installer ISO)
+
 ## [1.24.2] - 2026-12-08
 
 ### Fixed

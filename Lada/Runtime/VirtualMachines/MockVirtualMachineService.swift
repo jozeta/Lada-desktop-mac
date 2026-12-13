@@ -181,7 +181,8 @@ public final class MockVirtualMachineService: VirtualMachineService {
         changed.name = changed.name.trimmingCharacters(in: .whitespacesAndNewlines)
         changed.macAddress = changed.macAddress.flatMap { ValidationUtils.normalizedMACAddress($0) } ?? changed.macAddress
         if let problem = current.updateProblem(changed, hasSavedState: vm.hasSavedState)
-            ?? VMConfigurationBuilder.problem(for: changed, existingNames: machines.filter { $0.id != config.id }.map(\.name))
+            ?? VMConfigurationBuilder.problem(for: changed, existingNames: machines.filter { $0.id != config.id }.map(\.name),
+                                                 requireInstaller: false)
             ?? settingsProblem(changed, networks: networks) {
             throw VMErrors.failure(problem)
         }

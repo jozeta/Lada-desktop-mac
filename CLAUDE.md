@@ -49,7 +49,7 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   by the typed argument builders; validate names, CIDRs, MACs and ports with `ValidationUtils`.
 - **Exception: Virtual Machines** (`Runtime/VirtualMachines/`, `Features/VirtualMachines/`) use
   Apple's Virtualization framework in-process instead of the `container` CLI: `VirtualMachineService`
-  with `LiveVirtualMachineService` (`VZVirtualMachine` on the main actor, NAT only) and
+  with `LiveVirtualMachineService` (`VZVirtualMachine` on the main actor; NAT, a Låda private vmnet network or none) and
   `MockVirtualMachineService` (used whenever the mock runtime is injected). VMs run while Låda runs;
   `AppDelegate` asks Save & Quit / Stop & Quit. Bundles live in
   `~/Library/Application Support/Lada/VirtualMachines/<UUID>.ladavm/`. The app needs the

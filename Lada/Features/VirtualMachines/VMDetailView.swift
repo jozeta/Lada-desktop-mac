@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct VMDetailView: View {
     @ObservedObject var appState: AppState
     let vm: VMSummary
+    /// Opens the Configure sheet (owned by the page, so the list's menu can open it too).
+    var onConfigure: () -> Void = {}
     @Environment(\.openWindow) private var openWindow
     @State private var showDeleteConfirm = false
     @State private var showDuplicatePrompt = false
@@ -114,6 +116,12 @@ struct VMDetailView: View {
                 }
             }
             Spacer()
+            Button(action: onConfigure) {
+                Label("Configure…", systemImage: "slider.horizontal.3")
+            }
+            .help(vm.canChangeSettings ? "Change CPUs, memory, network, sharing and options"
+                                       : "See the settings; stop the VM to change them")
+            .accessibilityIdentifier(AccessibilityID.vmConfigureButton)
             Menu {
                 Button("Duplicate…") {
                     duplicateName = "\(vm.name) copy"
@@ -249,14 +257,26 @@ struct VMDetailView: View {
 
     private func settingsPanel(_ config: VMConfig) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            NordicSectionHeader("Settings", info: "Stored in the VM's bundle (config.json). The Virtualization framework caps CPUs and memory at what this Mac allows.")
+            HStack {
+                NordicSectionHeader("Settings", info: "Stored in the VM's bundle (config.json). The Virtualization framework caps CPUs and memory at what this Mac allows. Configure… changes them while the VM is stopped.")
+                Spacer()
+                Button("Configure…", action: onConfigure)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11.5))
+            }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 gridRow("Kind", config.kind.displayName)
                 gridRow("CPUs", "\(config.cpus) vCPU")
                 gridRow("Memory", HostCapabilities.gigabytes(UInt64(config.memoryMB) * 1_048_576))
-                gridRow("Disk", "\(config.diskGB) GB (grows as the guest writes)")
-                gridRow("Display", "\(config.displayWidth) × \(config.displayHeight)")
-                gridRow("Network", "NAT (shared with this Mac)")
+                gridRow("Disk", VMSettingsSummary.disk(config))
+                gridRow("Display", VMSettingsSummary.display(config))
+                gridRow("Network", VMSettingsSummary.network(config, networks: appState.vmNetworks.networks))
+                if config.network != .none {
+                    gridRow("MAC address", config.macAddress ?? "Automatic")
+                }
+                gridRow("Audio", VMSettingsSummary.audio(config))
+                gridRow("Startup", VMSettingsSummary.startup(config, startAfterCreate: nil))
+                gridRow("Advanced", VMSettingsSummary.advanced(config))
                 if config.kind == .linux {
                     gridRow("Rosetta", config.rosetta ? "On" : "Off")
                     gridRow("Clipboard", config.clipboard ? "Shared (needs spice-vdagent in the guest)" : "Not shared")

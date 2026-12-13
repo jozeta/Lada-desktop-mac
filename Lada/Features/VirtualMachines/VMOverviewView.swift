@@ -7,6 +7,7 @@ struct VMOverviewView: View {
     @ObservedObject var appState: AppState
     @Environment(\.openWindow) private var openWindow
     @State private var locateProblem: String?
+    @State private var configureID: UUID?
 
     private var service: any VirtualMachineService { appState.virtualMachines }
     private var accent: Color { NordicTheme.accent(for: appState.preferences.accentThemeChoice) }
@@ -68,6 +69,7 @@ struct VMOverviewView: View {
         }
         .background(Color.clear)
         .accessibilityIdentifier(AccessibilityID.vmOverviewPage)
+        .vmConfigureSheet(appState: appState, id: $configureID)
         .task {
             service.refresh()
             appState.refreshHostCapabilities()
@@ -176,6 +178,11 @@ struct VMOverviewView: View {
                 ForEach(row.actions, id: \.self) { action in actionButton(action, row) }
             }
             .frame(minWidth: 150, alignment: .trailing)
+            Button("Configure…") { configureID = row.id }
+                .controlSize(.small)
+                .disabled(service.machine(row.id)?.config == nil)
+                .help("Change \(row.name)'s CPUs, memory, network and options")
+                .accessibilityIdentifier(AccessibilityID.vmOverviewConfigure)
             Button("Open") { appState.open(.virtualMachine(row.id)) }
                 .controlSize(.small)
                 .help("Show \(row.name) on the Virtual Machines page")

@@ -90,8 +90,9 @@ public enum VMConfigurationBuilder {
         return (cpus, min(memory, limits.maxMemoryBytes))
     }
 
-    /// What blocks creating this VM, in plain words, or nil.
-    public static func problem(for config: VMConfig, existingNames: [String]) -> String? {
+    /// What blocks creating this VM, in plain words, or nil. `requireInstaller` off (changing an
+    /// existing VM's settings): a Linux VM whose installer was detached boots from its disk.
+    public static func problem(for config: VMConfig, existingNames: [String], requireInstaller: Bool = true) -> String? {
         if let problem = nameProblem(config.name, existingNames: existingNames) { return problem }
         if config.cpus < 1 { return "Give it at least 1 CPU." }
         if config.kind == .macOS && config.memoryMB < macOSMinimumMemoryMB { return "macOS needs at least 2 GB of memory." }
@@ -101,7 +102,7 @@ public enum VMConfigurationBuilder {
         if let mac = config.macAddress, let problem = ValidationUtils.macAddressProblem(mac) { return problem }
         if config.kind == .macOS && config.nestedVirtualization { return "Nested virtualization is for Linux virtual machines only." }
         // A VM waiting for its image gets the installer attached when the download finishes.
-        if config.kind == .linux && config.pendingImageID == nil {
+        if config.kind == .linux && config.pendingImageID == nil && (requireInstaller || config.installerPath != nil) {
             guard let installer = config.installerPath, !installer.isEmpty else { return "Choose the Linux installer ISO." }
             if !installer.hasPrefix("/") { return "Choose the installer ISO with the file picker." }
         }

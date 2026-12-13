@@ -6,6 +6,8 @@ public struct VirtualMachinesView: View {
     @State private var showCreateSheet = false
     /// The wizard's starting choices; set when the VM Library hands over an image.
     @State private var createModel = VMWizardModel()
+    /// The VM whose Configure sheet is open.
+    @State private var configureID: UUID?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -43,7 +45,7 @@ public struct VirtualMachinesView: View {
             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
 
             if let id = appState.selectedVirtualMachineID, let vm = machines.first(where: { $0.id == id }) {
-                VMDetailView(appState: appState, vm: vm)
+                VMDetailView(appState: appState, vm: vm, onConfigure: { configureID = vm.id })
                     .id(vm.id)
                     .frame(minWidth: 460, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -66,11 +68,12 @@ public struct VirtualMachinesView: View {
         }
         .onChange(of: machines.map(\.id)) { _, _ in selectFirstIfNeeded() }
         .sheet(isPresented: $showCreateSheet) {
-            CreateVMSheet(appState: appState, model: createModel, onCancel: { showCreateSheet = false }) { config, image in
+            CreateVMSheet(appState: appState, model: createModel, onCancel: { showCreateSheet = false }) { config, image, start in
                 showCreateSheet = false
-                create(config, image: image)
+                create(config, image: image, startAfterCreate: start)
             }
         }
+        .vmConfigureSheet(appState: appState, id: $configureID)
     }
 
     /// Opens the wizard with the image "Use for New VM…" chose on the VM Library page.
@@ -135,6 +138,11 @@ public struct VirtualMachinesView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button("Configure…") { configureID = vm.id }
+                .disabled(vm.config == nil)
+                .accessibilityIdentifier(AccessibilityID.vmListConfigure)
+        }
     }
 
     static func subtitle(_ vm: VMSummary) -> String {
@@ -175,11 +183,11 @@ public struct VirtualMachinesView: View {
 
     /// The sheet is already closed: creating waits for the whole download and the install or first
     /// start, so it runs here and reports to Activity like the other VM actions.
-    private func create(_ config: VMConfig, image: VMImageChoice) {
+    private func create(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool) {
         appState.selectedVirtualMachineID = config.id
         Task {
             await appState.performOperation(category: "Virtual Machines", title: "Create VM \(config.name)", refreshAfter: false) {
-                try await appState.vmCreation.create(config, image: image)
+                try await appState.vmCreation.create(config, image: image, startAfterCreate: startAfterCreate)
                 // A cancelled download isn't an error: the VM waits for its image, with Retry.
                 return appState.vmCreation.activitySummary(for: config)
             }

@@ -72,12 +72,14 @@ final class VMWizardModelTests: XCTestCase {
     func testCanGoBackToCompletedStepsAndReturn() {
         var model = ready()
         model.goTo(.resources)
+        model.goTo(.network)
         model.goTo(.sharing)
         model.goTo(.system)
         XCTAssertEqual(model.step, .system)
         XCTAssertTrue(model.isCompleted(.resources))
         model.goTo(.sharing)
         XCTAssertEqual(model.step, .sharing, "a step reached before can be reached again")
+        model.goTo(.options)
         model.goTo(.review)
         XCTAssertEqual(model.step, .review)
         model.goTo(.resources)
@@ -86,9 +88,8 @@ final class VMWizardModelTests: XCTestCase {
 
     func testReviewProblemIsTheFirstProblemOfAnyStep() {
         var model = ready()
-        model.goTo(.resources)
-        model.goTo(.sharing)
-        model.goTo(.review)
+        for step in VMWizardModel.Step.allCases { model.goTo(step) }
+        XCTAssertEqual(model.step, .review)
         XCTAssertNil(model.problem(for: .review, caps: caps(), existingNames: []))
         model.name = ""
         XCTAssertEqual(model.problem(for: .review, caps: caps(), existingNames: []), "Give the virtual machine a name.")
@@ -149,7 +150,7 @@ final class VMWizardModelTests: XCTestCase {
         model.rosetta = true
         model.clipboard = true
         model.memoryGB = 6
-        model.display = "2560 × 1600"
+        model.options.choosePreset("2560 × 1600")
         let config = model.config(id: UUID(), installerPath: "/images/u.iso")
         XCTAssertEqual(config.name, "dev")
         XCTAssertTrue(config.rosetta)
