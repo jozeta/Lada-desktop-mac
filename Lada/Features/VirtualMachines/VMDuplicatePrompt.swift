@@ -7,17 +7,20 @@ enum VMDuplicate {
     static func blockedReason(for vm: VMSummary?) -> String? {
         guard let vm else { return "That virtual machine no longer exists." }
         guard vm.config != nil else { return "Its settings (config.json) can't be read, so it can't be copied." }
+        // Its files may be a mix of two states: a copy would start from them without the marker.
+        if let problem = VMSnapshotRules.interruptedRevertProblem(vm) { return problem }
         guard vm.state == .stopped else { return "Shut down \(vm.name) to duplicate it." }
         return nil
     }
 
     /// "<name> copy", numbered when that name is taken.
     static func suggestedName(for name: String, existingNames: [String]) -> String {
-        let taken = Set(existingNames)
+        // Case is ignored, like the name check.
+        let taken = Set(existingNames.map { $0.lowercased() })
         let base = "\(name) copy"
-        guard taken.contains(base) else { return base }
+        guard taken.contains(base.lowercased()) else { return base }
         var number = 2
-        while taken.contains("\(base) \(number)") { number += 1 }
+        while taken.contains("\(base) \(number)".lowercased()) { number += 1 }
         return "\(base) \(number)"
     }
 

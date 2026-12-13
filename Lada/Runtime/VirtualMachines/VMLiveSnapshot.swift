@@ -6,6 +6,8 @@ import Foundation
 @MainActor
 protocol VMSnapshotMachine: AnyObject {
     var isRunning: Bool { get }
+    /// Stopped (or failed) while the snapshot was taken, e.g. forced off when Låda quit.
+    var isStopped: Bool { get }
     var canPause: Bool { get }
     var canResume: Bool { get }
     func pause() async throws
@@ -15,6 +17,7 @@ protocol VMSnapshotMachine: AnyObject {
 
 extension VZVirtualMachine: VMSnapshotMachine {
     var isRunning: Bool { state == .running }
+    var isStopped: Bool { state == .stopped || state == .error }
 }
 
 /// A snapshot was taken, but the VM that was running couldn't be resumed: it is still paused. Not
@@ -56,8 +59,10 @@ enum VMLiveSnapshot {
             try? FileManager.default.removeItem(at: folder)
             let paused = wasRunning ? await resumeProblem(machine) : nil
             let detail = LiveVirtualMachineService.mapped(error).localizedDescription
-            throw VMErrors.failure("Couldn't save the memory state of “\(vmName)” for the snapshot: \(sentence(detail))"
-                                   + (paused.map { " “\(vmName)” is still paused: \(sentence($0)) Resume it to continue." } ?? ""),
+            let after = machine.isStopped
+                ? " “\(vmName)” was stopped while its state was being saved."
+                : (paused.map { " “\(vmName)” is still paused: \(sentence($0)) Resume it to continue." } ?? "")
+            throw VMErrors.failure("Couldn't save the memory state of “\(vmName)” for the snapshot: \(sentence(detail))" + after,
                                    remedy: "Shut it down and take the snapshot then. Some guests can't be saved while running.")
         }
         let snapshot: VMSnapshot
@@ -73,6 +78,8 @@ enum VMLiveSnapshot {
 
     /// Resumes the machine; nil when it runs again, else why it didn't.
     private static func resumeProblem(_ machine: some VMSnapshotMachine) async -> String? {
+        // A VM stopped meanwhile (Låda quit) isn't paused: nothing to resume, nothing to report.
+        if machine.isStopped { return nil }
         guard machine.canResume else {
             return machine.isRunning ? nil : "The virtual machine can't be resumed right now."
         }

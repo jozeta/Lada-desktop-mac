@@ -79,7 +79,7 @@ enum VMSnapshotActions {
         var outcome = CloneOutcome.failed
         await VMActions.run(appState, "Clone snapshot of \(vmName)") {
             do {
-                let result = try await service.cloneSnapshot(id: id, snapshotID: snapshotID, newName: newName, allowFullCopy: allowFullCopy)
+                let result = try await appState.cloneSnapshot(id: id, snapshotID: snapshotID, newName: newName, allowFullCopy: allowFullCopy)
                 appState.selectedVirtualMachineID = result.id
                 outcome = .done
                 let how = result.usedFullCopy ? "as a full copy" : "sharing its disk blocks"

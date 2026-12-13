@@ -218,12 +218,14 @@ struct VMOverviewView: View {
         .contextMenu {
             Button("Configure…") { configureID = row.id }
                 .disabled(VMSettingsFormModel.configureBlockedReason(for: service.machine(row.id)) != nil)
+                .accessibilityIdentifier(AccessibilityID.vmOverviewMenuConfigure)
             Button("Duplicate…") { duplicateID = row.id }
                 .disabled(VMDuplicate.blockedReason(for: service.machine(row.id)) != nil)
                 .help(VMDuplicate.blockedReason(for: service.machine(row.id)) ?? "Copy \(row.name) under a new name")
                 .accessibilityIdentifier(AccessibilityID.vmOverviewDuplicate)
             Divider()
             Button("Open") { appState.open(.virtualMachine(row.id)) }
+                .accessibilityIdentifier(AccessibilityID.vmOverviewMenuOpen)
         }
     }
 

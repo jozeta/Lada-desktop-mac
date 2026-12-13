@@ -49,6 +49,7 @@
 				Tests/UnitTests/ActivityAuditLogTests.swift,
 				Tests/UnitTests/ActivityAuditLogRobustnessTests.swift,
 				Tests/UnitTests/VMFolderTests.swift,
+				Tests/UnitTests/BranchReviewFixTests.swift,
 				Tests/UnitTests/ContainerDNSDefaultsTests.swift,
 				Tests/UnitTests/VMOverviewModelTests.swift,
 				Tests/UnitTests/VMDiskUsageTests.swift,
@@ -249,7 +250,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 213;
+				CURRENT_PROJECT_VERSION = 214;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Lada/Resources/Info.plist;
@@ -257,7 +258,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.31.0;
+				MARKETING_VERSION = 1.31.1;
 				PRODUCT_BUNDLE_IDENTIFIER = app.lada.desktop;
 				PRODUCT_NAME = "Lada";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -272,7 +273,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 213;
+				CURRENT_PROJECT_VERSION = 214;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Lada/Resources/Info.plist;
@@ -280,7 +281,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.31.0;
+				MARKETING_VERSION = 1.31.1;
 				PRODUCT_BUNDLE_IDENTIFIER = app.lada.desktop;
 				PRODUCT_NAME = "Lada";
 				SWIFT_EMIT_LOC_STRINGS = YES;

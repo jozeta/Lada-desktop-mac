@@ -97,6 +97,17 @@ public extension ContainerConfigFile {
             .joined(separator: ".")
     }
 
+    /// The line without its trailing comment (quoted `#` stays).
+    private static func withoutComment(_ line: String) -> String {
+        String(line.dropLast(trailingComment(of: line).count))
+    }
+
+    /// The quoted strings of a one-line array value (comments ignored).
+    private static func strings(in line: String) -> [String] {
+        let value = withoutComment(line).split(separator: "=", maxSplits: 1).last.map(String.init) ?? ""
+        return value.matches(of: /"([^"]*)"|'([^']*)'/).map { String($0.1 ?? $0.2 ?? "") }
+    }
+
     /// A `# comment` after a key's value, with the spaces before it; "" when there is none.
     /// `#` inside a quoted string isn't a comment.
     private static func trailingComment(of line: String) -> String {
@@ -144,7 +155,7 @@ public extension ContainerConfigFile {
             case "container"? where key == "dns" || key.hasPrefix("dns."):
                 return "it sets dns inside [container] as a dotted key or inline table"
             case containerDNSTable? where containerDNSKeys.contains(key):
-                let value = line.split(separator: "=", maxSplits: 1).last.map(String.init) ?? ""
+                let value = withoutComment(line).split(separator: "=", maxSplits: 1).last.map(String.init) ?? ""
                 if value.contains("["), !value.contains("]") { return "its \(key) list spans several lines" }
             default:
                 break
@@ -163,8 +174,7 @@ public extension ContainerConfigFile {
                 continue
             }
             guard inTable, let key = key(of: line), containerDNSKeys.contains(key) else { continue }
-            let value = line.split(separator: "=", maxSplits: 1).last.map(String.init) ?? ""
-            let strings = value.matches(of: /"([^"]*)"|'([^']*)'/).map { String($0.1 ?? $0.2 ?? "") }
+            let strings = strings(in: line)
             switch key {
             case "nameservers": defaults.nameservers = strings
             case "searchDomains": defaults.searchDomains = strings
@@ -194,7 +204,9 @@ public extension ContainerConfigFile {
             let end = lines[(header + 1)...].firstIndex(where: { tableName($0) != nil }) ?? lines.count
             let index = lines[(header + 1)..<end].firstIndex(where: { self.key(of: $0) == key })
             switch (index, values.isEmpty) {
-            case let (index?, false): lines[index] = line(key, values) + trailingComment(of: lines[index])
+            case let (index?, false):
+                // A line that already holds these values stays as it is.
+                if strings(in: lines[index]) != values { lines[index] = line(key, values) + trailingComment(of: lines[index]) }
             case let (index?, true): lines.remove(at: index)
             case (nil, false): missing.append(line(key, values))
             case (nil, true): break

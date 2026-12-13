@@ -559,6 +559,7 @@ extension MockVirtualMachineService {
 @MainActor
 private final class FakeSnapshotMachine: VMSnapshotMachine {
     var isRunning: Bool
+    var isStopped = false
     var canPause = true
     var canResume = true
     var saveError: Error?
@@ -935,6 +936,9 @@ final class VMInterruptedRevertRecoveryTests: XCTestCase {
     func testAScanRemovesStaleStagingFolders() throws {
         let stale = bundle.snapshotsFolderURL.appendingPathComponent(".revert-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+        // Older than the hour a revert in another Låda instance could still be using it.
+        let old = Date().addingTimeInterval(-7200)
+        try FileManager.default.setAttributes([.creationDate: old, .modificationDate: old], ofItemAtPath: stale.path)
         let snapshot = try store.capture(name: "A", note: "", date: Date())
         service.refresh()
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))

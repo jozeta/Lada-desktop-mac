@@ -491,7 +491,10 @@ public final class ActivityAuditLog: @unchecked Sendable {
                     outcome: event.outcome, durationMs: event.durationMs, user: user, version: version,
                     prev: try chainTip())
                 let line = String(decoding: try Self.encoder().encode(entry), as: UTF8.self)
-                try storage.append(line: line, month: Self.month(of: event.timestamp))
+                // Write order is chain order: never into a month older than the newest file (a
+                // clock set back, or another Låda's entry from the next month written first).
+                let newest = try storage.months().last ?? ""
+                try storage.append(line: line, month: max(Self.month(of: event.timestamp), newest))
                 try storage.writeHead(Self.hash(line))
             }
             problem = nil

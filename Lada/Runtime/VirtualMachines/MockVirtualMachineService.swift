@@ -173,6 +173,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
 
     public func duplicate(id: UUID, newName: String) async throws -> UUID {
         let vm = try existing(id)
+        if let problem = VMSnapshotRules.interruptedRevertProblem(vm) { throw VMErrors.failure(problem) }
         guard vm.state == .stopped, var config = vm.config else { throw VMErrors.invalidState(vm.name, "duplicate", vm.state) }
         config.id = UUID()
         if let problem = VMConfigurationBuilder.nameProblem(newName, existingNames: machines.map(\.name)) {
@@ -313,6 +314,22 @@ public final class MockVirtualMachineService: VirtualMachineService {
             }
         }
     }
+
+    /// Test hook: a snapshot of this running VM is being taken (its state is `.saving`) until
+    /// `finishSnapshotInProgress`.
+    public func simulateSnapshotInProgress(id: UUID) {
+        guard let vm = machine(id) else { return }
+        stateBeforeSnapshot[id] = vm.state
+        update(id) { $0.state = .saving }
+    }
+
+    public func finishSnapshotInProgress(id: UUID) {
+        guard machine(id)?.state == .saving else { return }
+        let state = stateBeforeSnapshot.removeValue(forKey: id) ?? .running
+        update(id) { $0.state = state }
+    }
+
+    @ObservationIgnored private var stateBeforeSnapshot: [UUID: VMState] = [:]
 
     /// Test hook: a revert to `snapshotID` stopped half-way (the bundle's marker, as a scan reports it).
     public func simulateInterruptedRevert(id: UUID, snapshotID: UUID) {

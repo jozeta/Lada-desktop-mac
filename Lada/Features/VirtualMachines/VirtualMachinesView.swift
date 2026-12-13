@@ -243,6 +243,7 @@ public struct VirtualMachinesView: View {
                 ForEach(all) { folder in
                     Button(folder.name) { folders.move(vm.id, to: folder.id) }
                         .disabled(folder.id == current)
+                        .accessibilityIdentifier(AccessibilityID.vmListMoveToFolderItem)
                 }
             }
             .accessibilityIdentifier(AccessibilityID.vmListMoveToFolder)

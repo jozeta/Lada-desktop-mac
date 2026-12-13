@@ -100,16 +100,20 @@ public struct VMSnapshotTree: Codable, Equatable, Sendable {
                 clean.snapshots[index].parentID = nil
             }
         }
-        // Cut each cycle at the first member found.
+        // Cut each cycle at the edge that closes it (a snapshot leading into a cycle keeps its parent).
         for index in clean.snapshots.indices {
             var visited: Set<UUID> = [clean.snapshots[index].id]
+            var last = clean.snapshots[index].id
             var next = clean.snapshots[index].parentID
             while let current = next {
                 if visited.contains(current) {
-                    clean.snapshots[index].parentID = nil
+                    if let closing = clean.snapshots.firstIndex(where: { $0.id == last }) {
+                        clean.snapshots[closing].parentID = nil
+                    }
                     break
                 }
                 visited.insert(current)
+                last = current
                 next = clean.snapshot(current)?.parentID
             }
         }
@@ -412,15 +416,44 @@ public struct VMSnapshotStore: Sendable {
     public func clearInterruptedRevert() throws {
         let url = interruptedRevertURL
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-        removeStaleStagingFolders()
+        _ = try? withRevertLock { removeStagingFolders(olderThan: 0) }
     }
 
-    /// Staging folders a revert left behind when Låda stopped mid-way.
-    func removeStaleStagingFolders() {
+    /// Held while a revert replaces the bundle's files (`flock` on `Snapshots/.lock`), so another
+    /// Låda instance's scan leaves its staging folder alone and a second revert is refused.
+    var revertLockURL: URL { bundle.snapshotsFolderURL.appendingPathComponent(".lock") }
+
+    func withRevertLock<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: bundle.snapshotsFolderURL, withIntermediateDirectories: true)
+        let fd = open(revertLockURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw VMErrors.failure("Couldn't lock the virtual machine's snapshots (\(String(cString: strerror(errno)))).")
+        }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            throw VMErrors.failure("Another copy of Låda is changing this virtual machine's files right now.",
+                                   remedy: "Wait until it has finished, then try again.")
+        }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
+    }
+
+    /// Staging folders a revert left behind when Låda stopped mid-way: only when no revert holds
+    /// the bundle (another Låda instance may be in the middle of one), and only ones older than
+    /// `age`.
+    func removeStaleStagingFolders(olderThan age: TimeInterval = 3600, now: Date = Date()) {
+        guard FileManager.default.fileExists(atPath: bundle.snapshotsFolderURL.path) else { return }
+        _ = try? withRevertLock { removeStagingFolders(olderThan: age, now: now) }
+    }
+
+    /// Call with the revert lock held.
+    private func removeStagingFolders(olderThan age: TimeInterval, now: Date = Date()) {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(atPath: bundle.snapshotsFolderURL.path) else { return }
         for item in items where item.hasPrefix(".revert-") {
-            try? fm.removeItem(at: bundle.snapshotsFolderURL.appendingPathComponent(item))
+            let url = bundle.snapshotsFolderURL.appendingPathComponent(item)
+            let created = (try? fm.attributesOfItem(atPath: url.path)[.creationDate] as? Date) ?? .distantPast
+            if age <= 0 || created < now.addingTimeInterval(-age) { try? fm.removeItem(at: url) }
         }
     }
 
@@ -489,12 +522,16 @@ public struct VMSnapshotStore: Sendable {
     /// (or removed when it has none). The VM keeps its current name and Start at launch.
     @discardableResult
     public func revert(to id: UUID) throws -> VMSnapshot {
+        try withRevertLock { try revertLocked(to: id) }
+    }
+
+    private func revertLocked(to id: UUID) throws -> VMSnapshot {
         var tree = try readTree()
         guard let snapshot = tree.snapshot(id) else { throw VMErrors.failure("That snapshot no longer exists.") }
         let fm = FileManager.default
         let source = folder(for: id)
         _ = try requireFiles(of: snapshot)
-        removeStaleStagingFolders()
+        removeStagingFolders(olderThan: 0)
         let staging = bundle.snapshotsFolderURL.appendingPathComponent(".revert-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: staging) }
         var staged: [String] = []

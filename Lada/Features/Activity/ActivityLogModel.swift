@@ -106,7 +106,9 @@ final class ActivityLogModel: ObservableObject {
         let unreadable = await log.readProblem()
         guard mine == generation else { return }
         readProblem = unreadable
-        entries += page.entries
+        // Entries recorded since the last load shift the offset: skip what is already shown.
+        let shown = Set(entries.map(\.id))
+        entries += page.entries.filter { !shown.contains($0.id) }
         hasMore = page.hasMore
         isLoading = false
     }

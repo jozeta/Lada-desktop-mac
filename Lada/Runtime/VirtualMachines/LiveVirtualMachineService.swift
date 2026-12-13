@@ -461,6 +461,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func duplicate(id: UUID, newName: String) async throws -> UUID {
         let (vm, config) = try usable(id)
+        if let problem = VMSnapshotRules.interruptedRevertProblem(vm) { throw VMErrors.failure(problem) }
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "duplicate", vm.state) }
         if let problem = VMConfigurationBuilder.nameProblem(newName, existingNames: machines.map(\.name)) {
             throw VMErrors.failure(problem)

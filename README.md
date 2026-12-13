@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.31.0** · [Changelog](CHANGELOG.md)
+**Version: 1.31.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.31.0
+## What's new in 1.31.1
 
-This section covers 1.17.0 to 1.31.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.31.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Fixes (1.31.1):** quitting waits for a VM snapshot in progress, half-reverted VMs can't be duplicated, comments in config.toml stay comments, Activity month files follow write order, and a revert in one Låda can't lose its files to another's scan.
 - **VM display window (1.31.0):** a compact toolbar with Configure…, Take Snapshot and a USB menu that attaches disk images (`.img`, `.iso`, `.dmg`, `.raw`) to a running VM as USB drives, read-only by default, with Eject. Physical USB devices can't be passed through by Apple's Virtualization framework. See [Virtual Machines](#virtual-machines).
 - **Fixes (1.30.2):** VM folders keep their VMs through a scan that misses them and keep a damaged folder file aside, drops accept only existing VMs, and a duplicate joins its original's folder.
 - **Fixes (1.30.1):** a VM whose revert was cut off can always be recovered (revert to any intact snapshot, or Keep Current Files… after a warning); Snapshot Manager keyboard and accessibility fixes.

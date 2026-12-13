@@ -6,6 +6,28 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.31.1] - 2026-12-13
+
+### Fixed
+
+- Quitting (or installing an update) while a snapshot of a running VM is being taken waits for
+  the snapshot, then saves or shuts the VM down as chosen (USB drives are still ejected before
+  saving); a VM stopped during its snapshot is no longer reported as "still paused"
+- A VM whose revert was interrupted can't be duplicated (the copy would start from mixed files
+  without the warning); Duplicate says why
+- Default DNS for Containers: quoted text or brackets in a trailing `# comment` are no longer read
+  as values or hide a multi-line list, and a line whose values don't change is left as it is
+- Activity log: an entry is never written into a month file older than the newest one, so entries
+  around midnight at a month's end (two Låda instances, a clock set back) no longer make Verify
+  report a change
+- Reverts hold a lock on the VM's snapshots: another Låda instance's scan no longer deletes the
+  staging folder of a revert in progress (and only removes ones older than an hour), and a second
+  revert of the same VM is refused
+- Snapshot lists with a cycle are repaired at the edge that closes the cycle
+- Duplicate's suggested name ignores case, like the name check; Load More in Activity never shows
+  an entry twice after new ones arrive; a VM cloned from a snapshot joins its source's folder;
+  VM Overview and Move to Folder menu items have accessibility identifiers
+
 ## [1.31.0] - 2026-12-13
 
 ### Added
