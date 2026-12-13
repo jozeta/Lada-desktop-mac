@@ -6,6 +6,21 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.6] - 2026-12-13
+
+### Fixed
+
+- Quick Install files are always cleaned up: a Quick Install volume or status disk left behind
+  after the installation finished (deleting it failed) is deleted at the next scan or start, and
+  the VM says so if it still can't be
+- Streamed lines (logs, builds) arrive in order and all of them before the command counts as
+  finished
+- A cancelled command never starts, also when it is cancelled while being launched
+- SIGKILL after a stop goes only to a command that hasn't exited (tracked by Låda, not by pid)
+- A VM workspace opened after the last check is checked too, so a deleted VM's shell still ends
+- The total guest charts let a VM's latest reading stand in for up to 1.5 times that VM's own
+  measured reading interval (the median of its intervals), not a fixed 2 seconds
+
 ## [1.34.5] - 2026-12-13
 
 ### Fixed

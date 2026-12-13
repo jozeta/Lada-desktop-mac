@@ -519,14 +519,51 @@ final class GuestOutputCapTests: XCTestCase {
     /// Streamed commands (logs, builds) use the same reader: every line arrives, in order, and a
     /// child left holding the output doesn't keep the stream open.
     func testStreamedLinesUseTheSafeReader() async throws {
-        let lines = LockedStrings()
+        for round in 0..<20 {
+            let lines = LockedStrings()
+            let start = Date()
+            let result = try await CommandRunner().stream(
+                executablePath: "/bin/sh",
+                arguments: ["-c", "sleep 20 & echo $! > \"$0\"; printf 'one\\ntwo\\nthree'", pidFile("streamsleep\(round)").path],
+                environment: nil, onStdoutLine: { lines.append($0) }, onStderrLine: { _ in })
+            // Every line was delivered before `stream` returned, in order.
+            XCTAssertEqual(lines.values, ["one", "two", "three"], "round \(round)")
+            XCTAssertEqual(result.stdout, "one\ntwo\nthree")
+            XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        }
+    }
+
+    func testManyStreamedLinesArriveInOrderBeforeTheStreamEnds() async throws {
+        let expected = (1...3000).map(String.init)
+        for round in 0..<20 {
+            let lines = LockedStrings()
+            _ = try await CommandRunner().stream(executablePath: "/usr/bin/seq", arguments: ["1", "3000"], environment: nil,
+                                                 onStdoutLine: { lines.append($0) }, onStderrLine: { _ in })
+            let delivered = lines.values
+            XCTAssertEqual(delivered.count, expected.count, "round \(round)")
+            XCTAssertTrue(delivered == expected, "round \(round): out of order")
+        }
+    }
+
+    /// A command whose task was cancelled before it launched never runs.
+    func testACancelledCommandNeverStarts() async throws {
+        let marker = pidFile("never")
+        let task = Task {
+            try await CommandRunner().execute(executablePath: "/bin/sh", arguments: ["-c", "echo started > \"$0\"; sleep 20", marker.path],
+                                              environment: nil, stdinData: nil, timeoutSeconds: 30)
+        }
+        task.cancel()
         let start = Date()
-        let result = try await CommandRunner().stream(
-            executablePath: "/bin/sh", arguments: ["-c", "sleep 20 & echo $! > \"$0\"; printf 'one\\ntwo\\nthree'", pidFile("streamsleep").path],
-            environment: nil, onStdoutLine: { lines.append($0) }, onStderrLine: { _ in })
-        XCTAssertEqual(lines.values, ["one", "two", "three"])
-        XCTAssertEqual(result.stdout, "one\ntwo\nthree")
+        _ = try? await task.value
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "never launched")
+        let streamed = Task {
+            try await CommandRunner().stream(executablePath: "/bin/sh", arguments: ["-c", "echo started > \"$0\"; sleep 20", marker.path],
+                                             environment: nil, onStdoutLine: { _ in }, onStderrLine: { _ in })
+        }
+        streamed.cancel()
+        _ = try? await streamed.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "never launched")
     }
 
     /// A command that ignores SIGTERM and keeps writing is stopped reading at the cap and killed.
@@ -987,6 +1024,17 @@ final class VMWorkspaceLifetimeTests: XCTestCase {
         XCTAssertEqual(store.reconciles, 3)
     }
 
+    /// A workspace opened after the last reconcile (for a VM that's gone) is still checked.
+    func testANewWorkspaceIsCheckedEvenIfNoStateChanged() {
+        let store = VMWorkspaceStore()
+        let vm = makeVM(5)
+        store.reconcile(with: [vm])
+        let gone = UUID()
+        _ = store.workspace(for: gone)
+        store.reconcile(with: [vm])
+        XCTAssertFalse(store.ids.contains(gone))
+    }
+
     /// The VM page needn't be open: AppState reconciles the shells whenever the VM list changes.
     func testAGoneVMsWorkspaceGoesWithoutItsPageOpen() async throws {
         let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
@@ -1019,12 +1067,24 @@ final class VMChartsSumTests: XCTestCase {
         XCTAssertEqual(summed.map(\.rxBps), [15, 16, 16])
     }
 
+    /// How long a reading may stand in comes from that VM's own spacing (median × 1.5), not a
+    /// fixed 2 s: a VM read every 5 s isn't dropped between its readings.
+    func testTheToleranceFollowsEachVMsOwnSpacing() {
+        let a = stride(from: 0.0, through: 20, by: 2).map { sample($0, 10) }
+        let b = [sample(0, 5), sample(5, 5), sample(10, 5), sample(20, 5)] // every 5 s, then a gap
+        let summed = VMCharts.summed([a, b])
+        let at = Dictionary(uniqueKeysWithValues: summed.map { ($0.timestamp.timeIntervalSince1970, $0.memoryUsedBytes) })
+        XCTAssertEqual(at[2], 15, "2 s after b's reading, within its 7.5 s")
+        XCTAssertEqual(at[16], 15, "6 s after")
+        XCTAssertEqual(at[18], 10, "8 s after: more than one of b's readings missed")
+    }
+
     /// Only one missing reading is bridged: after that, the VM's old numbers aren't shown as now.
     func testALongGapIsNotFilledWithOldNumbers() {
-        let a = [sample(0, 10), sample(2, 10), sample(4, 10), sample(6, 10)]
-        let b = [sample(0, 5), sample(6, 5)]      // missed 2 and 4
+        let a = stride(from: 0.0, through: 10, by: 2).map { sample($0, 10) }
+        let b = [sample(0, 5), sample(2, 5), sample(4, 5), sample(10, 5)] // every 2 s, then missed 6 and 8
         let summed = VMCharts.summed([a, b])
-        XCTAssertEqual(summed.map(\.memoryUsedBytes), [15, 15, 10, 15])
+        XCTAssertEqual(summed.map(\.memoryUsedBytes), [15, 15, 15, 15, 10, 15], "6 bridged (one missed), 8 not")
     }
 }
 

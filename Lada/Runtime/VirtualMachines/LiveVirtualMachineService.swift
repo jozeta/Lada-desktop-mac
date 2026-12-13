@@ -45,6 +45,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let previous = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return entries.map { entry in
             var summary = VMSummary(entry: entry)
+            let leftovers = liveIDs.contains(entry.id) ? nil : entry.config.flatMap {
+                removeQuickInstallLeftovers($0, bundle: VMBundle(url: entry.url))
+            }
             if let old = previous[entry.id] {
                 summary.note = old.note
                 if liveIDs.contains(entry.id) || [.installing, .starting, .downloading].contains(old.state) {
@@ -58,6 +61,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             if summary.note == nil, !liveIDs.contains(entry.id), let ran = quickInstallRan(summary) {
                 summary.note = ran ? VMQuickInstallNote.finishedPending : VMQuickInstallNote.stoppedEarly
             }
+            if let leftovers { summary.note = leftovers }
             return summary
         }
     }
@@ -75,6 +79,21 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     enum QuickInstallStart: Equatable { case none, finishFirst, resetStatusDisk }
+
+    /// A finished Quick Install (no installer, no seed in the settings) whose volume or status disk
+    /// is still there, because deleting it failed: deleted now. Returns what couldn't be deleted,
+    /// in plain words, or nil.
+    nonisolated static func removeQuickInstallLeftovers(_ config: VMConfig, bundle: VMBundle) -> String? {
+        guard !config.quickInstallSeed, config.installerPath == nil else { return nil }
+        let fm = FileManager.default
+        var stuck: [String] = []
+        for (url, label) in [(bundle.quickInstallSeedURL, "Quick Install volume"), (bundle.quickInstallStatusURL, "Quick Install status disk")]
+        where fm.fileExists(atPath: url.path) {
+            if (try? fm.removeItem(at: url)) == nil { stuck.append(label) }
+        }
+        guard !stuck.isEmpty else { return nil }
+        return "Låda couldn't delete the \(stuck.joined(separator: " and ")) (\(bundle.url.lastPathComponent)); delete it by hand, it holds the password hash."
+    }
 
     /// Before any cold boot of a Quick Install VM: a finished install is finished (the installer
     /// and seed detached, never booted again); otherwise the installer starts with an empty status
@@ -290,10 +309,15 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         if config.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.needsInstall { throw VMErrors.failure("macOS isn't installed in “\(vm.name)” yet.", remedy: "Install macOS first.") }
         let bundle = bundle(id)
-        var finishedNote: String?
+        var finishedNote: String? = Self.removeQuickInstallLeftovers(config, bundle: bundle)
         if !FileManager.default.fileExists(atPath: bundle.saveFileURL.path) {
-            (config, finishedNote) = try Self.prepareColdBoot(config, bundle: bundle)
-            if finishedNote != nil { refresh() }
+            let (cold, coldNote) = try Self.prepareColdBoot(config, bundle: bundle)
+            config = cold
+            if let coldNote {
+                refresh()
+                // After a finish, its files may still be there: try once more and say so.
+                finishedNote = Self.removeQuickInstallLeftovers(cold, bundle: bundle) ?? coldNote
+            }
         }
         update(id) { $0.state = .starting; $0.note = nil; $0.startedAt = Date() }
         do {

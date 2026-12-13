@@ -53,17 +53,25 @@ enum VMCharts {
     }
 
     /// Guest samples of several VMs added up per reading time. A VM counts from its first reading
-    /// to its last; when it missed one reading (a late answer), its previous one stands in so the
-    /// total doesn't dip, but never for longer: older numbers aren't shown as current.
+    /// to its last; between its readings its latest one stands in for up to 1.5 × that VM's usual
+    /// spacing (the median of its own intervals), so the total doesn't dip, but numbers older than
+    /// that aren't shown as current. `interval` is the spacing for a VM with a single reading.
     static func summed(_ histories: [[VMGuestSample]],
                        interval: TimeInterval = 2) -> [VMGuestSample] {
         let histories = histories.filter { !$0.isEmpty }
+        let tolerances = histories.map { history -> TimeInterval in
+            let gaps = zip(history, history.dropFirst()).map { $1.timestamp.timeIntervalSince($0.timestamp) }.sorted()
+            guard !gaps.isEmpty else { return interval * 1.5 }
+            let middle = gaps.count / 2
+            let median = gaps.count % 2 == 1 ? gaps[middle] : (gaps[middle - 1] + gaps[middle]) / 2
+            return median * 1.5
+        }
         let times = Set(histories.flatMap { $0.map(\.timestamp) }).sorted()
         return times.compactMap { time in
-            let group = histories.compactMap { history -> VMGuestSample? in
+            let group = zip(histories, tolerances).compactMap { history, tolerance -> VMGuestSample? in
                 guard let first = history.first, let last = history.last, first.timestamp <= time, time <= last.timestamp else { return nil }
                 guard let latest = history.last(where: { $0.timestamp <= time }),
-                      time.timeIntervalSince(latest.timestamp) <= interval * 1.5 else { return nil }
+                      time.timeIntervalSince(latest.timestamp) <= tolerance else { return nil }
                 return latest
             }
             guard !group.isEmpty else { return nil }

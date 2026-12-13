@@ -1030,18 +1030,18 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: folder.appendingPathComponent("missing.img"), vmID: qiVMID))
     }
 
-    private func quickInstallBundle(marker: Bool) throws -> (VMBundle, VMConfig) {
+    private func quickInstallBundle(marker: Bool, name: String = "qi") throws -> (VMBundle, VMConfig) {
         var config = VMConfigTests.linux()
-        config.id = qiVMID
+        config.id = name == "qi" ? qiVMID : UUID()
         config.installerPath = "/tmp/installer.iso"
         config.quickInstallSeed = true
-        let bundle = VMBundle(url: folder.appendingPathComponent("qi.ladavm", isDirectory: true))
+        let bundle = VMBundle(url: folder.appendingPathComponent("\(name).ladavm", isDirectory: true))
         try bundle.create(config)
         try Data("seed".utf8).write(to: bundle.quickInstallSeedURL)
         try QuickInstallStatusDisk.prepare(at: bundle.quickInstallStatusURL)
         if marker {
             let handle = try FileHandle(forWritingTo: bundle.quickInstallStatusURL)
-            try handle.write(contentsOf: Data("LADA-QI-DONE-\(qiVMID.uuidString.lowercased())\n".utf8))
+            try handle.write(contentsOf: Data("LADA-QI-DONE-\(config.id.uuidString.lowercased())\n".utf8))
             try handle.close()
         }
         return (bundle, config)
@@ -1063,6 +1063,45 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         XCTAssertTrue(same.quickInstallSeed)
         XCTAssertNil(none)
         XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: fresh.quickInstallStatusURL, vmID: qiVMID))
+    }
+
+    /// A seed or status disk left after a finish (deleting failed) goes at the next scan or start.
+    func testLeftoverQuickInstallFilesAreDeletedLater() throws {
+        let (bundle, config) = try quickInstallBundle(marker: true)
+        var finished = config
+        finished.installerPath = nil
+        finished.quickInstallSeed = false
+        try bundle.writeConfig(finished) // the settings were written, the deletes failed
+        XCTAssertNil(LiveVirtualMachineService.removeQuickInstallLeftovers(finished, bundle: bundle))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.quickInstallStatusURL.path))
+
+        // Still in use: left alone.
+        let (active, activeConfig) = try quickInstallBundle(marker: false, name: "active")
+        XCTAssertNil(LiveVirtualMachineService.removeQuickInstallLeftovers(activeConfig, bundle: active))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: active.quickInstallSeedURL.path))
+
+        // Can't be deleted: said in plain words.
+        let (stuck, stuckConfig) = try quickInstallBundle(marker: true, name: "stuck")
+        var stuckFinished = stuckConfig
+        stuckFinished.installerPath = nil
+        stuckFinished.quickInstallSeed = false
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: stuck.url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stuck.url.path) }
+        let problem = LiveVirtualMachineService.removeQuickInstallLeftovers(stuckFinished, bundle: stuck)
+        XCTAssertNotNil(problem)
+        XCTAssertTrue(problem?.contains("Quick Install volume") == true)
+
+        // The scan does it too.
+        let (scanned, scannedConfig) = try quickInstallBundle(marker: true, name: "scanned")
+        var scannedFinished = scannedConfig
+        scannedFinished.installerPath = nil
+        scannedFinished.quickInstallSeed = false
+        try scanned.writeConfig(scannedFinished)
+        let entry = VMBundleEntry(id: scannedConfig.id, url: scanned.url, config: scannedFinished, damageReason: nil,
+                                  hasSavedState: false, needsInstall: false, folderName: "scanned")
+        _ = LiveVirtualMachineService.merge(entries: [entry], previous: [], liveIDs: [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: scanned.quickInstallSeedURL.path))
     }
 
     /// If the new settings can't be written, the marker and the seed stay, so nothing reruns.

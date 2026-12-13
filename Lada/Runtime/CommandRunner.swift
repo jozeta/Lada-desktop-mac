@@ -61,14 +61,16 @@ public actor CommandRunner: CommandExecuting {
     /// How long a command gets to exit after SIGTERM before SIGKILL.
     static let killGrace: Duration = .seconds(1)
 
-    /// SIGTERM, then SIGKILL if it is still running a moment later (it may ignore SIGTERM).
-    static func stop(_ process: Process) {
-        guard process.isRunning else { return }
+    /// SIGTERM, then SIGKILL if it hasn't exited a moment later (it may ignore SIGTERM). Whether
+    /// it exited comes from its termination handler (`control.markExited()`), so a pid that was
+    /// reaped (and could be reused) is never signalled.
+    static func stop(_ process: Process, _ control: ProcessControl) {
+        guard control.launched, !control.exited else { return }
         let pid = process.processIdentifier
         process.terminate()
         Task.detached {
             try? await Task.sleep(for: killGrace)
-            if process.isRunning, process.processIdentifier == pid { kill(pid, SIGKILL) }
+            if !control.exited { kill(pid, SIGKILL) }
         }
     }
     /// When set, a command whose stdout and stderr together pass this many bytes is killed and
@@ -167,19 +169,30 @@ public actor CommandRunner: CommandExecuting {
 
         // The same reader as `execute`: read(2) on non-blocking descriptors, and at exit only what
         // is already there (a child may still hold the pipe), closed once.
+        // Lines are handed on while the stream's read lock is held, so they arrive in order and
+        // the exit drain (which takes the same lock) comes after any callback still running.
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            accumulator.readChunk(.stdout, handle).forEach(onStdoutLine)
+            _ = accumulator.readChunk(.stdout, handle, emit: { $0.forEach(onStdoutLine) })
         }
 
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            accumulator.readChunk(.stderr, handle).forEach(onStderrLine)
+            _ = accumulator.readChunk(.stderr, handle, emit: { $0.forEach(onStderrLine) })
+        }
+        let control = ProcessControl()
+        if Task.isCancelled {
+            stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            throw CancellationError()
         }
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { proc in
-                    accumulator.finishLines(.stdout, stdoutPipe.fileHandleForReading, limit: Self.drainLimit).forEach(onStdoutLine)
-                    accumulator.finishLines(.stderr, stderrPipe.fileHandleForReading, limit: Self.drainLimit).forEach(onStderrLine)
+                    control.markExited()
+                    _ = accumulator.finishLines(.stdout, stdoutPipe.fileHandleForReading, limit: Self.drainLimit,
+                                                emit: { $0.forEach(onStdoutLine) })
+                    _ = accumulator.finishLines(.stderr, stderrPipe.fileHandleForReading, limit: Self.drainLimit,
+                                                emit: { $0.forEach(onStderrLine) })
                     let (lastOut, lastErr) = accumulator.flushPartialLines()
                     lastOut.forEach(onStdoutLine)
                     lastErr.forEach(onStderrLine)
@@ -198,6 +211,9 @@ public actor CommandRunner: CommandExecuting {
 
                 do {
                     try process.run()
+                    control.markLaunched()
+                    // Cancelled while it was being launched: the cancel handler found nothing to stop.
+                    if control.cancelled { CommandRunner.stop(process, control) }
                 } catch {
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
@@ -210,7 +226,8 @@ public actor CommandRunner: CommandExecuting {
                 }
             }
         } onCancel: {
-            CommandRunner.stop(process)
+            control.markCancelled()
+            CommandRunner.stop(process, control)
         }
     }
 
@@ -252,12 +269,13 @@ public actor CommandRunner: CommandExecuting {
         }
 
         let accumulator = StreamAccumulator()
+        let control = ProcessControl()
         let overflowBox = TimeoutFlagBox()
         let cap = maxOutputBytes
         // Past the cap: stop reading and kill the process, so its output can't fill memory.
         let checkCap: @Sendable () -> Void = {
             guard let cap, accumulator.byteCount > cap, overflowBox.markTimedOutOnce() else { return }
-            CommandRunner.stop(process)
+            CommandRunner.stop(process, control)
         }
         // read(2) on a non-blocking descriptor (never availableData): a callback that runs after
         // the exit drain closed the pipe reads nothing (`StreamAccumulator.finish`), and past the
@@ -271,6 +289,12 @@ public actor CommandRunner: CommandExecuting {
             checkCap()
         }
 
+        if Task.isCancelled {
+            stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            throw CancellationError()
+        }
+
         let timeoutBox = TimeoutFlagBox()
         // A Task (Sendable) rather than a DispatchWorkItem, so it can be cancelled from the
         // @Sendable termination and cancellation handlers under Swift 6 strict concurrency.
@@ -281,7 +305,7 @@ public actor CommandRunner: CommandExecuting {
                 guard !Task.isCancelled else { return }
                 if process.isRunning {
                     timeoutBox.markTimedOut()
-                    CommandRunner.stop(process)
+                    CommandRunner.stop(process, control)
                 }
             }
         } else {
@@ -291,6 +315,7 @@ public actor CommandRunner: CommandExecuting {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { proc in
+                    control.markExited()
                     timeoutWorkItem?.cancel()
                     // What is left in the pipes, without waiting: whoever else holds a write end (a
                     // child left running, or the ssh master of a shared connection) can't make this
@@ -344,6 +369,8 @@ public actor CommandRunner: CommandExecuting {
 
                 do {
                     try process.run()
+                    control.markLaunched()
+                    if control.cancelled { CommandRunner.stop(process, control) }
                     if let stdinData, let stdinPipe {
                         try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
                         try? stdinPipe.fileHandleForWriting.close()
@@ -362,7 +389,8 @@ public actor CommandRunner: CommandExecuting {
             }
         } onCancel: {
             timeoutWorkItem?.cancel()
-            CommandRunner.stop(process)
+            control.markCancelled()
+            CommandRunner.stop(process, control)
         }
     }
 }
@@ -414,7 +442,9 @@ final class StreamAccumulator: @unchecked Sendable {
     /// "nothing yet" is an empty read, never a wait or an exception). Past `cap` (stdout and stderr
     /// together) the stream stops: its callback is removed and nothing more is read. Nothing once
     /// `finish` ran.
-    func readChunk(_ stream: Stream, _ handle: FileHandle, cap: Int? = nil) -> [String] {
+    /// `emit` gets the completed lines while the lock is still held (streamed commands: in order,
+    /// and before the exit drain's).
+    func readChunk(_ stream: Stream, _ handle: FileHandle, cap: Int? = nil, emit: (([String]) -> Void)? = nil) -> [String] {
         let lock = readLock(stream)
         lock.lock()
         defer { lock.unlock() }
@@ -428,6 +458,7 @@ final class StreamAccumulator: @unchecked Sendable {
         // At end of file the callback would fire again and again: stop it.
         if endOfFile { handle.readabilityHandler = nil }
         let lines = append(data, to: stream)
+        if !lines.isEmpty { emit?(lines) }
         if let cap, byteCount > cap {
             setStopped(stream)
             handle.readabilityHandler = nil
@@ -444,7 +475,7 @@ final class StreamAccumulator: @unchecked Sendable {
     }
 
     /// `finish`, returning the lines the last read completed (for streamed commands).
-    func finishLines(_ stream: Stream, _ handle: FileHandle, limit: Int) -> [String] {
+    func finishLines(_ stream: Stream, _ handle: FileHandle, limit: Int, emit: (([String]) -> Void)? = nil) -> [String] {
         let lock = readLock(stream)
         lock.lock()
         defer { lock.unlock() }
@@ -454,6 +485,7 @@ final class StreamAccumulator: @unchecked Sendable {
         if !stopped(stream) {
             lines = append(Self.readWithoutWaiting(handle.fileDescriptor, limit: limit, once: false).data, to: stream)
         }
+        if !lines.isEmpty { emit?(lines) }
         setStopped(stream)
         setClosed(stream)
         try? handle.close()
@@ -540,6 +572,19 @@ final class StreamAccumulator: @unchecked Sendable {
             .components(separatedBy: .newlines)
             .filter { !$0.isEmpty }
     }
+}
+
+/// What a command's handlers know about its process: launched, exited, cancelled.
+final class ProcessControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isLaunched = false, hasExited = false, isCancelled = false
+
+    var launched: Bool { lock.withLock { isLaunched } }
+    var exited: Bool { lock.withLock { hasExited } }
+    var cancelled: Bool { lock.withLock { isCancelled } }
+    func markLaunched() { lock.withLock { isLaunched = true } }
+    func markExited() { lock.withLock { hasExited = true } }
+    func markCancelled() { lock.withLock { isCancelled = true } }
 }
 
 private final class TimeoutFlagBox: @unchecked Sendable {

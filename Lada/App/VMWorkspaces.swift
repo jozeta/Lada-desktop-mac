@@ -49,6 +49,8 @@ public final class VMWorkspaceStore: ObservableObject {
         if let existing = workspaces[id] { return existing }
         let workspace = VMWorkspace(vmID: id, tab: lastUsedTab)
         workspaces[id] = workspace
+        // The next reconcile checks it, even if no VM changed state.
+        lastStates = nil
         return workspace
     }
 
