@@ -210,11 +210,17 @@ public final class AppState: ObservableObject {
     public let vmFolders: VMFolderModel
     /// Installer images for VMs: catalog, library and downloads (owned here so VMs can wait on them).
     public let vmImages: any VMImageService
+    /// Quick Install profiles (Settings → Quick Install) and the types given to custom ISOs.
+    public let quickInstallProfiles: QuickInstallProfileStore
+    /// Writes Quick Install seed volumes (hdiutil; recorded only under the mock runtime).
+    let seedVolumeBuilder: any SeedVolumeBuilding
+    /// Låda's SSH public key line, made once (`LadaSSHKey`); a fixed sample under the mock runtime.
+    let quickInstallPublicKey: () throws -> String
     /// Opens a VM's display window; set by the main window (only views can open windows).
     var openVMDisplay: ((UUID) -> Void)?
     /// Creates VMs from installer images, including ones still downloading.
     lazy var vmCreation: VMCreationCoordinator = {
-        let coordinator = VMCreationCoordinator(vms: virtualMachines, images: vmImages) { [weak self] id in
+        let coordinator = VMCreationCoordinator(vms: virtualMachines, images: vmImages, seedBuilder: seedVolumeBuilder) { [weak self] id in
             self?.openVMDisplay?(id)
         }
         coordinator.onFailure = { [weak self] name, error in
@@ -331,6 +337,17 @@ public final class AppState: ObservableObject {
         )
         self.vmImages = vmImageService
             ?? (injectedService is MockContainerRuntimeService ? MockVMImageService() : LiveVMImageService())
+        // Tests and snapshots never read or write the user's profiles or SSH key.
+        if injectedService is MockContainerRuntimeService {
+            self.quickInstallProfiles = QuickInstallProfileStore(
+                fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("lada-quick-install-\(UUID().uuidString).json"))
+            self.seedVolumeBuilder = MockSeedVolumeBuilder()
+            self.quickInstallPublicKey = { QuickInstallSample.publicKey }
+        } else {
+            self.quickInstallProfiles = QuickInstallProfileStore()
+            self.seedVolumeBuilder = LiveSeedVolumeBuilder()
+            self.quickInstallPublicKey = { try LadaSSHKey.ensure().publicKeyLine }
+        }
 
         let initialService = injectedService ?? liveService
         let detectedHost = initialService.detectHostEnvironment()

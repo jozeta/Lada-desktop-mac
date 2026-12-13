@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.32.3** · [Changelog](CHANGELOG.md)
+**Version: 1.33.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.32.3
+## What's new in 1.33.0
 
-This section covers 1.17.0 to 1.32.3; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.33.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Quick Install (1.33.0):** new Linux VMs can install themselves: enter a username and password in the wizard and the rest comes from a Quick Install profile (Ubuntu Server's autoinstall; kickstart for Fedora Server, Rocky Linux and AlmaLinux). The password is stored only as a SHA-512 crypt hash on a private volume that is deleted when the installation finishes, and Låda's own SSH key and the SSH server are set up too. **Settings → Quick Install** edits the profiles (add, duplicate, reset, delete, a default per type) with a preview of the generated file. Images that can't install unattended are greyed out with the reason. See [Quick Install](#quick-install).
 - **Fixes (1.32.3):** Activity log retention never makes Verify report a false change, and Verify now tells retention from the oldest entries being removed by hand.
 - **Fixes (1.32.1):** Verify follows the activity log's chain and never calls a log with a future-dated file intact, a log started again is reported, a second Quit while Låda waits for a VM snapshot is ignored, and the internal network note matches what container 1.7.1 does.
 - **Fixes (1.32.2):** intentionally vulnerable images and stacks never start on an open network (the Create sheet and the stack log say why instead), the Trivy server needs a generated token, and the USB menu explains physical USB passthrough on macOS 27.
@@ -109,6 +110,7 @@ This section covers 1.17.0 to 1.32.3; see [CHANGELOG.md](CHANGELOG.md) for every
 Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's restore image) virtual machines using Apple's Virtualization framework. They run while Låda is open: when you quit, Låda asks whether to save their state or shut them down. Each VM is a bundle in `~/Library/Application Support/Lada/VirtualMachines/`. Each VM is on Apple's shared NAT, a Låda private VM network (macOS 26 or later) or no network. New VMs have a speaker; the app asks for microphone access only when a VM with a microphone starts. macOS allows at most two macOS VMs at the same time, a limit shared with apps such as UTM and VirtualBuddy. Building from source? Run `Scripts/sign-debug.sh` after `swift build` so the debug binary may use virtualization.
 
 - **Creating a VM:** click **Create Virtual Machine**. The wizard walks through six steps: **System** (Linux or macOS, the installer image and a name), **Resources** (CPUs, memory and disk, limited to what this Mac allows), **Network**, **Sharing** (shared folders; for Linux also Rosetta and the clipboard), **Options** and **Review**. Next stays disabled until a step is valid, with a plain-words line that says why, and finished steps can be clicked to go back. Add your own installer with **Add a custom ISO…** or **Add a custom .ipsw…**; Låda uses the file where it is.
+- **Quick Install:** on the System step, after the image and name. Turn it on, enter a **Username** (lowercase letters, digits, - and _, up to 32, starting with a letter or _, not root), a **Password** (at least 8 characters) and **Confirm**, and pick a **Profile** (the default for the image's type is chosen). See [Quick Install](#quick-install).
 - **Network step:** **NAT** (the default: Apple's shared NAT, the guest reaches the internet and the Mac), **Private VM network** or **None** (no network device; the guest is offline). A private VM network is a network only for VMs: pick one or click **New VM Network…** (a name, a private IPv4 subnet from /16 to /29 that no other VM or `container` network uses, and **Internet access** on for shared mode or off for host-only, where VMs reach only each other and this Mac). VMs on the same private network reach each other. Låda creates the network when the first VM on it starts; on macOS 15–25 the option isn't offered and the step says why. **MAC address:** **Automatic** (generated once and kept with the VM) or **Custom** (six pairs of hex digits; multicast, all-zero, broadcast and addresses another Låda VM uses are refused with the reason; a locally administered address, second hex digit 2, 6, a or e, is recommended).
 - **Options step:** **Display**: 1280 × 800, 1920 × 1200 (default), 2560 × 1600 or a custom size from 640 × 480 to 6016 × 3384; macOS guests also get **Retina (HiDPI)** (off by default: 110 ppi; on: 220 ppi, so 2560 × 1600 looks like 1280 × 800); Linux scales its own display. **Audio**: **Speaker** (on) and **Microphone** (off; macOS asks for permission the first time such a VM starts). **Startup**: **Start after creating** (Linux, on; off leaves the VM stopped with its installer attached; macOS always installs straight away) and **Start when Låda opens** (off). **Advanced**: **Nested virtualization** (Linux, off; shown only on Macs that support it, M3 or later, otherwise the step says why), **Console log** (off; the guest's serial console in `console.log` in the VM's bundle, kept under 5 MB) and **Disk allocation**: **Sparse** (default, uses space as the guest writes) or **Full size** (reserved at creation; refused when this Mac hasn't that much free space). **Review** lists every choice.
 - **Configure…:** the button in a VM's header (also in the VM list's right-click menu and on each VM Overview row) opens the VM's settings in the wizard's sections: name, CPUs and memory, network and MAC address, shared folders, Rosetta and the clipboard, and every option above, plus **Attach the installer** for a Linux VM that still has its installer (off boots from the disk and keeps the installer). A stopped VM can change everything but its disk; a VM with a saved state only its name and Start when Låda opens (restoring needs the same hardware); a running VM shows its settings read-only with "Stop the VM to change these settings." Problems appear under the field they concern, for example an older VM whose display is larger than 6016 × 3384. **Show Log** opens the console log.
@@ -127,6 +129,40 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 |---|---|---|
 | VM Images | Settings → VM Images | The VM image library (the same list as the VM Library page) |
 | VM Networks | Settings → VM Images | Private VM networks: name, IPv4 subnet, internet access (on by default); none exist until you create one |
+| Quick Install profiles | Settings → Quick Install | The install profiles, the default per type and the generated-file preview (see [Quick Install](#quick-install)) |
+| Quick Install for Custom ISOs | Settings → VM Images | Off (default), Ubuntu autoinstall or Kickstart for each custom Linux ISO |
+
+#### Quick Install
+
+Quick Install sets up a new Linux VM without questions: the installer reads a config file Låda writes from your username, password and a Quick Install profile. Låda can't change an ISO's boot menu, so it is offered only for installers that find their config on an attached volume by themselves, as their publishers document:
+
+| Image | Quick Install | Why |
+|---|---|---|
+| Ubuntu Server 26.04, 24.04 | Yes (autoinstall) | Subiquity reads `user-data`/`meta-data` from a volume labelled `CIDATA` (cloud-init NoCloud). It asks once on the VM's screen "Continue with autoinstall? (yes\|no)": type yes. |
+| Fedora Server 45, Rocky Linux 10, AlmaLinux 10 | Yes (kickstart) | Anaconda loads `ks.cfg` from a volume labelled `OEMDRV` when no boot option names one. |
+| Ubuntu Desktop, Fedora Workstation | No | The desktop installer reads no attached config; Fedora Workstation is a live image without kickstart. |
+| Debian, Kali | No | debian-installer needs a boot option (`preseed/file`, `url`) to read a preseed file. |
+| openSUSE Leap, Tumbleweed | No | Agama needs the `inst.auto` boot option. |
+| Alpine, NixOS | No | Installed by hand (setup-alpine, nixos-install). |
+| macOS | No | macOS always runs Setup Assistant. |
+| Custom ISO | When given a type | **Settings → VM Images → Quick Install for Custom ISOs**: Off (default), Ubuntu autoinstall or Kickstart. |
+
+- **What happens:** when the VM is created Låda hashes the password (SHA-512 crypt, `$6$`, random salt; the password itself is never stored, logged or shown), writes the files with `hdiutil makehybrid` into `QuickInstallSeed.iso` in the VM's folder (mode 0600) and attaches it read-only next to the installer. The installer creates the user (with sudo: `wheel` on kickstart, Ubuntu's default groups), installs the SSH server with Låda's key and the profile's keys, partitions the whole disk and powers the VM off when it's done. Låda then detaches the installer and deletes the volume; **Finish Installation** on the VM's page does the same by hand (for example after an install that stopped half-way). Deleting the VM deletes the volume rather than moving it to the Trash, and Duplicate doesn't copy it.
+- **Låda's SSH key:** an Ed25519 key pair made the first time Quick Install runs, in `~/Library/Application Support/Lada/SSH/` (`id_ed25519`, mode 0600, in a 0700 folder, and `id_ed25519.pub`). Its public key is always authorized for the new user, so `ssh -i ~/Library/Application\ Support/Lada/SSH/id_ed25519 <user>@<address>` works once the VM runs.
+- **Settings → Quick Install:** the profiles by type, **Ubuntu (autoinstall)** and **Fedora, Rocky and AlmaLinux (kickstart)** built in, and your own. **Add Profile** (a new autoinstall or kickstart profile), **Duplicate**, **Make Default** (used for new VMs of that type unless you pick another in the wizard), **Reset** (built-ins, back to Låda's settings) and **Delete** (your own). **Show Generated File** previews the file for a VM named my-vm with the password hash hidden. Editing a profile never changes VMs already created. Stored in `~/Library/Application Support/Lada/QuickInstallProfiles.json` (mode 0600).
+
+| Profile setting | Default | What it does |
+|---|---|---|
+| Hostname | `{name}` | The guest's host name; `{name}` is the VM's name in lowercase letters, digits and hyphens |
+| Time zone | empty: this Mac's | An IANA time zone such as Europe/Stockholm |
+| Locale | empty: en_US.UTF-8 | The system language |
+| Keyboard | empty: us | The console keyboard layout |
+| Disk | LVM (whole disk) | LVM or plain partitions; the whole VM disk is used either way |
+| Packages | none | Extra packages (kickstart: also `@group` names), separated by spaces |
+| Install updates during setup | on | Ubuntu: `updates: all` (off: security only); kickstart: `dnf -y upgrade` after installing |
+| Allow password login over SSH | off | Keys always work; off turns password login over SSH off |
+| Authorized SSH keys | none | One public key per line, added next to Låda's key |
+| Extra config | empty | Autoinstall keys (YAML, under `autoinstall:`, such as `late-commands:`) or kickstart lines (such as a `%post` … `%end` section) appended to the file. Keys Låda writes itself, unknown keys, tabs and unclosed kickstart sections are refused with the reason |
 
 #### VM snapshots
 

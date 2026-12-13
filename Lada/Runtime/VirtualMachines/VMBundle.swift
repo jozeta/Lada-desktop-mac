@@ -149,13 +149,16 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
     /// wizard's "Start after creating"). Stored so Retry after a relaunch does the same; set back
     /// to true once the image is attached.
     public var startWhenImageReady: Bool
+    /// Linux, managed by Låda: a Quick Install seed volume (`VMBundle.quickInstallSeedURL`) is in
+    /// the bundle and attached read-only next to the installer until the installation finishes.
+    public var quickInstallSeed: Bool
 
     public init(id: UUID, name: String, kind: VMKind, cpus: Int, memoryMB: Int, diskGB: Int, shares: [VMShare],
                 rosetta: Bool, clipboard: Bool, installerPath: String?, displayWidth: Int, displayHeight: Int,
                 pendingImageID: String? = nil, network: VMNetworkChoice = .nat, macAddress: String? = nil,
                 displayHiDPI: Bool? = nil, audioOutput: Bool = true, audioInput: Bool = false, startAtLaunch: Bool = false,
                 attachInstaller: Bool = true, nestedVirtualization: Bool = false, serialLog: Bool = false,
-                diskAllocation: VMDiskAllocation = .sparse, startWhenImageReady: Bool = true) {
+                diskAllocation: VMDiskAllocation = .sparse, startWhenImageReady: Bool = true, quickInstallSeed: Bool = false) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -180,6 +183,7 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
         self.serialLog = serialLog
         self.diskAllocation = diskAllocation
         self.startWhenImageReady = startWhenImageReady
+        self.quickInstallSeed = quickInstallSeed
     }
 
     public var display: VMDisplay {
@@ -195,7 +199,7 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
         case id, name, kind, cpus, memoryMB, diskGB, shares, rosetta, clipboard, installerPath, displayWidth, displayHeight
         case pendingImageID
         case network, macAddress, displayHiDPI, audioOutput, audioInput, startAtLaunch, attachInstaller, nestedVirtualization
-        case serialLog, diskAllocation, startWhenImageReady
+        case serialLog, diskAllocation, startWhenImageReady, quickInstallSeed
     }
 
     public init(from decoder: Decoder) throws {
@@ -226,17 +230,19 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
         serialLog = try c.decodeIfPresent(Bool.self, forKey: .serialLog) ?? false
         diskAllocation = try c.decodeIfPresent(VMDiskAllocation.self, forKey: .diskAllocation) ?? .sparse
         startWhenImageReady = try c.decodeIfPresent(Bool.self, forKey: .startWhenImageReady) ?? true
+        quickInstallSeed = try c.decodeIfPresent(Bool.self, forKey: .quickInstallSeed) ?? false
     }
 }
 
 extension VMConfig {
     /// These settings with the fields Låda manages itself (the pending image, the installer path,
-    /// start when the image is ready) taken from `current`.
+    /// start when the image is ready, the Quick Install seed) taken from `current`.
     public func keepingManagedFields(of current: VMConfig) -> VMConfig {
         var merged = self
         merged.pendingImageID = current.pendingImageID
         merged.installerPath = current.installerPath
         merged.startWhenImageReady = current.startWhenImageReady
+        merged.quickInstallSeed = current.quickInstallSeed
         return merged
     }
 
@@ -402,6 +408,9 @@ public struct VMBundle: Sendable {
     public var machineIdentifierURL: URL { url.appendingPathComponent("MachineIdentifier") }
     public var macAddressURL: URL { url.appendingPathComponent("MACAddress") }
     public var saveFileURL: URL { url.appendingPathComponent("SaveFile.vzvmsave") }
+    /// Quick Install's config volume (mode 0600; holds the new user's password hash). Deleted when
+    /// the installation finishes and before the bundle goes to the Trash.
+    public var quickInstallSeedURL: URL { url.appendingPathComponent("QuickInstallSeed.iso") }
     /// The guest's serial console output, when `serialLog` is on (size-capped).
     public var consoleLogURL: URL { url.appendingPathComponent("console.log") }
     /// One folder per snapshot (`<UUID>/`) and the tree, `snapshots.json`.

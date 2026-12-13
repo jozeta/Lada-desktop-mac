@@ -6,8 +6,8 @@ import SwiftUI
 struct CreateVMSheet: View {
     @ObservedObject var appState: AppState
     let onCancel: () -> Void
-    /// The settings, the image and Start after creating.
-    let onCreate: (VMConfig, VMImageChoice, Bool) -> Void
+    /// The settings, the image, Start after creating and the Quick Install files (password hashed).
+    let onCreate: (VMConfig, VMImageChoice, Bool, QuickInstallSeed?) -> Void
 
     @State private var model: VMWizardModel
     @State private var draftID = UUID()
@@ -15,9 +15,11 @@ struct CreateVMSheet: View {
     @State private var macAddressesInUse: [String: String] = [:]
     @State private var freeBytes: Int64?
     @State private var showNewNetwork = false
+    /// Why the Quick Install files couldn't be made (shown instead of creating).
+    @State private var quickInstallFailure: String?
 
     init(appState: AppState, model: VMWizardModel = VMWizardModel(), onCancel: @escaping () -> Void,
-         onCreate: @escaping (VMConfig, VMImageChoice, Bool) -> Void) {
+         onCreate: @escaping (VMConfig, VMImageChoice, Bool, QuickInstallSeed?) -> Void) {
         self.appState = appState
         self.onCancel = onCancel
         self.onCreate = onCreate
@@ -32,7 +34,20 @@ struct CreateVMSheet: View {
     private var env: VMFormEnvironment {
         var env = VMFormEnvironment.current(appState, excluding: nil, macAddresses: macAddressesInUse)
         env.availableBytes = freeBytes
+        env.quickInstall = quickInstallSupport
         return env
+    }
+
+    private var quickInstallSupport: QuickInstallSupport {
+        QuickInstallSupport.support(for: model.image, kind: model.kind, library: appState.vmImages.library,
+                                    customTypes: appState.quickInstallProfiles.customImageTypes)
+    }
+
+    /// The profile the VM will use: the one picked, else the default for the image's type.
+    private func quickInstallProfile(_ type: QuickInstallType) -> QuickInstallProfile {
+        let store = appState.quickInstallProfiles
+        if let id = model.quickInstall.profileID, let picked = store.profile(id), picked.type == type { return picked }
+        return store.defaultProfile(for: type)
     }
 
     var body: some View {
@@ -44,6 +59,8 @@ struct CreateVMSheet: View {
                 if model.options.diskAllocation == .full { readFreeSpace() }
             }
             .onChange(of: model.kind) { _, _ in model.clamp(to: caps) }
+            .onChange(of: model.quickInstall) { _, _ in quickInstallFailure = nil }
+            .onChange(of: model.step) { _, _ in quickInstallFailure = nil }
             .onChange(of: model.options.diskAllocation) { _, allocation in
                 if allocation == .full { readFreeSpace() }
             }
@@ -69,7 +86,7 @@ struct CreateVMSheet: View {
             title: "New Virtual Machine",
             subtitle: "Step \(model.step.rawValue + 1) of \(VMWizardModel.Step.allCases.count) · \(model.step.title)",
             primaryTitle: isLastStep ? (model.kind == .macOS ? "Create and Install" : "Create") : "Next",
-            problem: model.problem(for: model.step, caps: caps, existingNames: existingNames, env: env),
+            problem: quickInstallFailure ?? model.problem(for: model.step, caps: caps, existingNames: existingNames, env: env),
             width: 780,
             onCancel: onCancel,
             onPrimary: primary
@@ -105,7 +122,25 @@ struct CreateVMSheet: View {
             return
         }
         guard let image = model.image else { return }
-        onCreate(model.config(id: draftID, installerPath: installerPath(for: image)), image, model.effectiveStartAfterCreate)
+        let config = model.config(id: draftID, installerPath: installerPath(for: image))
+        var seed: QuickInstallSeed?
+        if model.usesQuickInstall(env), let type = quickInstallSupport.type {
+            do {
+                seed = try QuickInstallPlanner.seed(vmID: config.id, vmName: config.name, username: model.quickInstall.username,
+                                                    password: model.quickInstall.password, profile: quickInstallProfile(type),
+                                                    publicKey: try appState.quickInstallPublicKey(),
+                                                    timeZone: TimeZone.current.identifier)
+            } catch {
+                quickInstallFailure = "Quick Install: \(error.localizedDescription)"
+                return
+            }
+        }
+        onCreate(config, image, model.effectiveStartAfterCreate, seed)
+    }
+
+    private var quickInstallSummary: String {
+        guard model.usesQuickInstall(env), let type = quickInstallSupport.type else { return "Off" }
+        return "User \(model.quickInstall.username), profile “\(quickInstallProfile(type).name)”"
     }
 
     private func back() {
@@ -195,11 +230,20 @@ struct CreateVMSheet: View {
                         : "Attached read-only as a USB drive; detach it after installing. Images stay in the image library.") {
             VMWizardImageList(appState: appState, kind: model.kind, selection: $model.image)
         }
-        NordicFormField(title: "Name", hint: "Shown in Låda only; the guest picks its own host name.") {
+        NordicFormField(title: "Name", hint: model.usesQuickInstall(env)
+                        ? "Shown in Låda; Quick Install also makes it the guest's host name (letters, digits and hyphens)."
+                        : "Shown in Låda only; the guest picks its own host name.") {
             TextField(model.kind == .macOS ? "macos-test" : "ubuntu-dev", text: $model.name)
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 320)
                 .accessibilityIdentifier(AccessibilityID.vmCreateName)
+        }
+        if model.image != nil {
+            let support = quickInstallSupport
+            let store = appState.quickInstallProfiles
+            VMQuickInstallFields(draft: $model.quickInstall, support: support,
+                                 profiles: support.type.map { store.profiles(of: $0) } ?? [],
+                                 defaultProfileID: support.type.map { store.defaultProfile(for: $0).id })
         }
     }
 
@@ -278,6 +322,7 @@ struct CreateVMSheet: View {
                 summaryRow("Display", VMSettingsSummary.display(config))
                 summaryRow("Shared folders", config.shares.isEmpty ? "None" : config.shares.map(\.path).joined(separator: "\n"))
                 if config.kind == .linux {
+                    summaryRow("Quick Install", quickInstallSummary)
                     summaryRow("Rosetta", config.rosetta ? "On" : "Off")
                     summaryRow("Clipboard", config.clipboard ? "Shared" : "Not shared")
                 }

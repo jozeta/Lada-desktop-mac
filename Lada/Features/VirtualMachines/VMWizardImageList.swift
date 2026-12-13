@@ -153,6 +153,15 @@ struct VMWizardImageList: View {
                     }
                 }
                 Spacer(minLength: 8)
+                if kind == .linux, quickInstallType(row) != nil {
+                    Text("Quick Install")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(accent.opacity(0.12)))
+                        .help("This installer can set itself up from a username and password (Quick Install).")
+                }
                 statusLabel(row.status)
             }
             .padding(.horizontal, 10)
@@ -167,6 +176,12 @@ struct VMWizardImageList: View {
         .opacity(row.choice == nil ? 0.6 : 1)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(AccessibilityID.vmCreateImageRow)
+    }
+
+    private func quickInstallType(_ row: VMWizardImageRow) -> QuickInstallType? {
+        guard let choice = row.choice else { return nil }
+        return QuickInstallSupport.support(for: choice, kind: kind, library: images.library,
+                                           customTypes: appState.quickInstallProfiles.customImageTypes).type
     }
 
     private func statusLabel(_ status: VMWizardImageRow.Status) -> some View {

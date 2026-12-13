@@ -6,6 +6,36 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.33.0] - 2026-12-13
+
+### Added
+
+- Quick Install for Linux VMs: the New VM wizard's System step asks for a username and a
+  password (twice) and installs the rest from a Quick Install profile. Låda writes the
+  installer's config to a small volume in the VM's folder (mode 0600) and attaches it read-only
+  next to the installer: Ubuntu Server's autoinstall (`user-data`, `meta-data` on a `CIDATA`
+  volume) and kickstart (`ks.cfg` on an `OEMDRV` volume) for Fedora Server, Rocky Linux and
+  AlmaLinux. Images whose installer can't read an attached config without a boot option are
+  greyed out with the reason (Ubuntu Desktop, Fedora Workstation, Debian, Kali, openSUSE, Alpine,
+  NixOS, macOS); custom ISOs get a Quick Install type in Settings → VM Images. The image list
+  marks images that support it. Ubuntu asks once on the VM's screen before it uses the config;
+  the wizard says so
+- The password is hashed with SHA-512 crypt (`$6$`, random salt) as soon as the VM is created
+  and is never stored, logged or shown; Activity and previews show hashes as `<REDACTED>`
+- Låda's own SSH key: an Ed25519 key pair made once in `~/Library/Application
+  Support/Lada/SSH/` (private key 0600, folder 0700). Quick Install adds its public key to the
+  new user's `authorized_keys` and turns on the SSH server
+- Settings → Quick Install: the built-in profiles "Ubuntu (autoinstall)" and "Fedora, Rocky and
+  AlmaLinux (kickstart)" and your own (Add Profile, Duplicate, Delete), a default per type,
+  Reset for the built-ins, and an editor for the hostname pattern, time zone, locale, keyboard,
+  disk layout (LVM or plain), extra packages, updates during setup, password login over SSH,
+  authorized SSH keys and an extra config block (autoinstall keys or kickstart lines), with
+  **Show Generated File**. Values that could break out of the generated file (quotes, new
+  lines, `%`, unknown or Låda's own autoinstall keys) are refused with the reason
+- The installer and the Quick Install volume are detached, and the volume deleted, when the
+  installer powers the VM off at the end, or with **Finish Installation** on the VM's page.
+  Deleting a VM deletes its volume instead of moving it to the Trash, and Duplicate doesn't copy it
+
 ## [1.32.3] - 2026-12-13
 
 ### Fixed

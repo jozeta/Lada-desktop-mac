@@ -302,13 +302,22 @@ struct VMDetailView: View {
                             .font(NordicTheme.monoFontSmall)
                             .foregroundStyle(NordicTheme.secondaryText)
                             .textSelection(.enabled)
+                        if config.quickInstallSeed {
+                            Text("Quick Install volume attached. Låda removes it when the installer powers the VM off, or click Finish Installation.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(NordicTheme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     Spacer()
                     if config.installerPath != nil {
-                        Button("Detach Installer") {
-                            Task { await VMActions.run(appState, "Detach installer from \(vm.name)") {
+                        Button(config.quickInstallSeed ? "Finish Installation" : "Detach Installer") {
+                            let quick = config.quickInstallSeed
+                            Task { await VMActions.run(appState, quick ? "Finish installation of \(vm.name)" : "Detach installer from \(vm.name)") {
                                 try await service.detachInstaller(id: vm.id)
-                                return "Detached the installer from “\(vm.name)”."
+                                return quick
+                                    ? "Detached the installer from “\(vm.name)” and deleted its Quick Install volume."
+                                    : "Detached the installer from “\(vm.name)”."
                             } }
                         }
                         .disabled(vm.state != .stopped || vm.hasSavedState)

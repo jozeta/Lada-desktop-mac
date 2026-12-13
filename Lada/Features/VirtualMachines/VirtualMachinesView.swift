@@ -89,9 +89,9 @@ public struct VirtualMachinesView: View {
         // missing from one scan (an unreadable folder) keeps its place.
         .onChange(of: machines.map(\.id)) { _, _ in selectFirstIfNeeded() }
         .sheet(isPresented: $showCreateSheet) {
-            CreateVMSheet(appState: appState, model: createModel, onCancel: { showCreateSheet = false }) { config, image, start in
+            CreateVMSheet(appState: appState, model: createModel, onCancel: { showCreateSheet = false }) { config, image, start, seed in
                 showCreateSheet = false
-                create(config, image: image, startAfterCreate: start)
+                create(config, image: image, startAfterCreate: start, quickInstall: seed)
             }
         }
         .vmConfigureSheet(appState: appState, id: $configureID)
@@ -358,11 +358,11 @@ public struct VirtualMachinesView: View {
 
     /// The sheet is already closed: creating waits for the whole download and the install or first
     /// start, so it runs here and reports to Activity like the other VM actions.
-    private func create(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool) {
+    private func create(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool, quickInstall: QuickInstallSeed?) {
         appState.selectedVirtualMachineID = config.id
         Task {
             await VMActions.run(appState, "Create VM \(config.name)") {
-                try await appState.vmCreation.create(config, image: image, startAfterCreate: startAfterCreate)
+                try await appState.vmCreation.create(config, image: image, startAfterCreate: startAfterCreate, quickInstall: quickInstall)
                 // A cancelled download isn't an error: the VM waits for its image, with Retry.
                 return appState.vmCreation.activitySummary(for: config)
             }

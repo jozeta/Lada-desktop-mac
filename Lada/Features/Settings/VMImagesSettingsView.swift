@@ -8,6 +8,7 @@ struct VMImagesSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VMLibraryView(appState: appState, title: "VM Images")
+            QuickInstallCustomImagesCard(appState: appState)
             VMNetworksCard(appState: appState)
         }
     }

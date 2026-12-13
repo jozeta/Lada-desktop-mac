@@ -59,6 +59,8 @@ public struct VMDevicePlan: Equatable, Sendable {
     public var audioInput: Bool
     /// Linux: the installer ISO attached as a USB drive; nil when none or not attached.
     public var installerPath: String?
+    /// Linux: the Quick Install seed volume is attached (read-only, as a USB drive) next to the installer.
+    public var quickInstallSeed: Bool = false
     public var nestedVirtualization: Bool
     public var serialLog: Bool
     /// A USB (XHCI) controller, for disk images attached as USB drives while the VM runs. Left out
@@ -154,6 +156,8 @@ public enum VMConfigurationBuilder {
         return VMDevicePlan(network: config.network, customMACAddress: customMAC, display: display,
                             audioOutput: config.audioOutput, audioInput: config.audioInput,
                             installerPath: config.kind == .linux && config.attachInstaller ? config.installerPath : nil,
+                            quickInstallSeed: config.kind == .linux && config.attachInstaller && config.installerPath != nil
+                                && config.quickInstallSeed,
                             nestedVirtualization: config.kind == .linux && config.nestedVirtualization,
                             serialLog: config.serialLog, usbController: usbController)
     }
@@ -244,6 +248,14 @@ public enum VMConfigurationBuilder {
                 }
                 let iso = try VZDiskImageStorageDeviceAttachment(url: URL(fileURLWithPath: installer), readOnly: true)
                 storage.append(VZUSBMassStorageDeviceConfiguration(attachment: iso))
+            }
+            if plan.quickInstallSeed {
+                guard FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path) else {
+                    throw VMErrors.failure("The Quick Install volume of “\(config.name)” is missing.",
+                                           remedy: "Finish the installation from its page, or delete the VM and create it again.")
+                }
+                let seed = try VZDiskImageStorageDeviceAttachment(url: bundle.quickInstallSeedURL, readOnly: true)
+                storage.append(VZUSBMassStorageDeviceConfiguration(attachment: seed))
             }
 
             let graphics = VZVirtioGraphicsDeviceConfiguration()

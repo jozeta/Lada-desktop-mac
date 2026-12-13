@@ -13,6 +13,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private let root: URL
     @ObservationIgnored private var instances: [UUID: VZVirtualMachine] = [:]
     @ObservationIgnored private var delegates: [UUID: VMDelegateProxy] = [:]
+    /// VMs Låda asked to shut down: their guest stopping isn't an installer finishing.
+    @ObservationIgnored private var stopRequested: Set<UUID> = []
     @ObservationIgnored public var onNetworkLost: (@MainActor (UUID, String) -> Void)?
     @ObservationIgnored private var hasScanned = false
     @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
@@ -362,6 +364,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             throw VMErrors.failure("“\(vm.name)” can't be asked to shut down right now.", remedy: "Use Force Stop.")
         }
         try machine.requestStop()
+        stopRequested.insert(id)
         update(id) { $0.state = .stopping }
     }
 
@@ -383,10 +386,39 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     private func guestStopped(_ id: UUID, error: Error?) {
+        let requested = stopRequested.remove(id) != nil
         release(id)
         if let error {
             update(id) { $0.note = "Stopped with an error: \(error.localizedDescription)" }
         }
+        if let config = machine(id)?.config, Self.finishesQuickInstall(config, error: error, stopRequested: requested) {
+            do {
+                try finishInstallation(id, config: config)
+                update(id) { $0.note = "Installation finished: the installer and the Quick Install volume are detached." }
+            } catch {
+                update(id) { $0.note = "Couldn't detach the installer: \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    /// Quick Install's configs power the VM off at the end of the installation, so a guest that
+    /// powers itself off (not a shutdown Låda asked for, not an error) while the seed is attached
+    /// has finished installing.
+    nonisolated static func finishesQuickInstall(_ config: VMConfig, error: Error?, stopRequested: Bool) -> Bool {
+        config.kind == .linux && config.quickInstallSeed && error == nil && !stopRequested
+    }
+
+    /// Detaches the installer and deletes the Quick Install volume (it holds the password hash).
+    private func finishInstallation(_ id: UUID, config: VMConfig) throws {
+        let bundle = bundle(id)
+        if FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path) {
+            try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
+        }
+        var changed = config
+        changed.installerPath = nil
+        changed.quickInstallSeed = false
+        try bundle.writeConfig(changed)
+        refresh()
     }
 
     /// The network device was disconnected; the guest keeps running without it.
@@ -406,6 +438,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     /// Drops the instance and marks the VM stopped.
     private func release(_ id: UUID) {
+        stopRequested.remove(id)
         instances[id]?.delegate = nil
         instances[id] = nil
         delegates[id] = nil
@@ -487,6 +520,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         copy.macAddress = nil
         // The copy's disk is an APFS clone sharing its blocks, so it isn't preallocated.
         copy.diskAllocation = .sparse
+        // A Quick Install seed names the original (hostname, instance id): the copy has none.
+        copy.quickInstallSeed = false
         let source = bundle(id)
         let target = bundle(copy.id)
         do {
@@ -495,7 +530,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             // The saved state is tied to the original's identity; the copy gets its own network
             // address and machine identity, and none of the original's snapshots (they hold its
             // saved states).
-            for url in [target.saveFileURL, target.macAddressURL, target.machineIdentifierURL, target.snapshotsFolderURL] {
+            for url in [target.saveFileURL, target.macAddressURL, target.machineIdentifierURL, target.snapshotsFolderURL,
+                        target.quickInstallSeedURL] {
                 try? FileManager.default.removeItem(at: url)
             }
             if copy.kind == .macOS, !vm.needsInstall {
@@ -513,6 +549,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     public func delete(id: UUID) async throws {
         let vm = try existing(id)
         guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
+        // The Quick Install volume holds a password hash: it is deleted, never kept in the Trash.
+        let seed = VMBundle(url: vm.bundleURL).quickInstallSeedURL
+        if FileManager.default.fileExists(atPath: seed.path) { try FileManager.default.removeItem(at: seed) }
         // To the Trash, so a mistaken delete can be undone in Finder.
         try FileManager.default.trashItem(at: vm.bundleURL, resultingItemURL: nil)
         refresh()
@@ -522,10 +561,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let (vm, config) = try usable(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "detach the installer from", vm.state) }
         if vm.hasSavedState { throw VMErrors.savedStateNeedsInstaller(vm.name) }
-        var changed = config
-        changed.installerPath = nil
-        try bundle(id).writeConfig(changed)
-        refresh()
+        try finishInstallation(id, config: config)
     }
 
     public func updateConfig(_ config: VMConfig) async throws {

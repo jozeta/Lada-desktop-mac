@@ -50,6 +50,7 @@ public struct SettingsView: View {
         ("runtime", "System & Runtime", "cpu"),
         ("resources", "Resources & DNS", "memorychip"),
         ("vmImages", "VM Images", "opticaldiscdrive"),
+        ("quickInstall", "Quick Install", "wand.and.stars"),
         ("registries", "Registries", "key"),
         ("appearance", "Appearance", "paintbrush"),
         ("notifications", "Notifications", "bell"),
@@ -98,6 +99,8 @@ public struct SettingsView: View {
                         resourcesSection
                     case "vmImages":
                         VMImagesSettingsView(appState: appState)
+                    case "quickInstall":
+                        QuickInstallSettingsView(appState: appState)
                     case "registries":
                         RegistriesView(appState: appState)
                             .frame(minHeight: 420)

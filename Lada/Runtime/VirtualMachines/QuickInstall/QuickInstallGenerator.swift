@@ -1,0 +1,282 @@
+import Foundation
+
+/// What a Quick Install seed is made from. Holds the password only as its SHA-512 crypt hash.
+public struct QuickInstallRequest: Equatable, Sendable {
+    public var vmID: UUID
+    public var vmName: String
+    public var username: String
+    public var passwordHash: String
+    /// Låda's own key (`LadaSSHKey.publicKeyLine`), always authorized.
+    public var ladaPublicKey: String
+    public var profile: QuickInstallProfile
+}
+
+/// The files of a seed volume and its label.
+public struct QuickInstallSeed: Equatable, Sendable {
+    public struct File: Equatable, Sendable {
+        public let name: String
+        public let contents: String
+    }
+
+    public let label: String
+    public let files: [File]
+}
+
+public struct QuickInstallProblem: LocalizedError, Equatable {
+    public let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+/// The rules for every value that ends up in a generated file. Values are refused, not escaped:
+/// each one has to fit a strict pattern, so nothing a user types can end a quoted string, start a
+/// new line or open a kickstart section.
+public enum QuickInstallValidation {
+    static func matches(_ value: String, _ pattern: String) -> Bool {
+        value.range(of: "^\(pattern)$", options: .regularExpression) != nil && !value.contains("\n")
+    }
+
+    public static func usernameProblem(_ username: String) -> String? {
+        if username.isEmpty { return "Enter a username." }
+        if username == "root" { return "Choose a username other than root." }
+        guard matches(username, "[a-z_][a-z0-9_-]{0,31}") else {
+            return "A username starts with a lowercase letter or _, and has up to 32 lowercase letters, digits, - or _."
+        }
+        return nil
+    }
+
+    public static func passwordProblem(_ password: String, confirm: String) -> String? {
+        if password.count < 8 { return "The password needs at least 8 characters." }
+        if password != confirm { return "The two passwords don't match." }
+        return nil
+    }
+
+    /// The VM's hostname from a profile's pattern (`{name}` = the VM's name, made into letters,
+    /// digits and hyphens).
+    public static func hostname(pattern: String, vmName: String) throws -> String {
+        let trimmedPattern = pattern.trimmingCharacters(in: .whitespaces).lowercased()
+        guard matches(trimmedPattern.replacingOccurrences(of: "{name}", with: "x"), "[a-z0-9-]{1,63}") else {
+            throw QuickInstallProblem("A hostname pattern has only letters, digits, - and {name}.")
+        }
+        let slug = vmName.lowercased().unicodeScalars
+            .map { ("a"..."z").contains($0) || ("0"..."9").contains($0) ? String($0) : "-" }
+            .joined()
+            .split(separator: "-", omittingEmptySubsequences: true)
+            .joined(separator: "-")
+        let host = String(trimmedPattern.replacingOccurrences(of: "{name}", with: slug).prefix(63))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        guard matches(host, "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?") else {
+            throw QuickInstallProblem("The VM's name gives no usable hostname. Use letters or digits in the name, or set a hostname pattern.")
+        }
+        return host
+    }
+
+    static let keyPattern = "(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\\.com|sk-ecdsa-sha2-nistp256@openssh\\.com) [A-Za-z0-9+/]{16,}={0,3}( [A-Za-z0-9@._+-]{1,100})?"
+    static let packagePattern = "(@\\^?)?[A-Za-z0-9][A-Za-z0-9._+:-]{0,127}"
+
+    /// Autoinstall keys Låda writes itself (an extra config can't set them again) and the ones it may add.
+    static let generatedAutoinstallKeys: Set<String> = [
+        "version", "shutdown", "locale", "keyboard", "timezone", "identity", "ssh", "storage", "updates",
+        "packages", "interactive-sections"
+    ]
+    static let extraAutoinstallKeys: Set<String> = [
+        "early-commands", "late-commands", "error-commands", "apt", "snaps", "drivers", "kernel", "codecs", "oem",
+        "debconf-selections", "network", "proxy", "source", "user-data", "refresh-installer", "reporting",
+        "active-directory", "ubuntu-pro", "zdevs"
+    ]
+
+    /// Why a profile can't be saved or used, or nil.
+    public static func profileProblem(_ profile: QuickInstallProfile) -> String? {
+        if profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Give the profile a name." }
+        if profile.name.count > 64 || profile.name.contains("\n") { return "Keep the profile name to one line of up to 64 characters." }
+        do { _ = try hostname(pattern: profile.hostnamePattern, vmName: "vm") } catch { return error.localizedDescription }
+        if let zone = profile.timeZone, !matches(zone, "[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}") {
+            return "“\(zone)” isn't a time zone name such as Europe/Stockholm."
+        }
+        if let locale = profile.locale, !matches(locale, "[a-z]{2,3}(_[A-Z]{2})?(\\.[A-Za-z0-9-]+)?(@[a-z]+)?") {
+            return "“\(locale)” isn't a locale such as en_US.UTF-8."
+        }
+        if let keyboard = profile.keyboard, !matches(keyboard, "[a-z]{2,8}([-_][a-z0-9]{1,16})?") {
+            return "“\(keyboard)” isn't a keyboard layout such as us or se."
+        }
+        for key in profile.authorizedKeys where !matches(key, keyPattern) {
+            return "“\(key.prefix(40))” isn't one line of an authorized_keys file (type, key and an optional plain comment)."
+        }
+        for package in profile.extraPackages where !matches(package, packagePattern) {
+            return "“\(package.prefix(40))” isn't a package name."
+        }
+        return extraConfigProblem(profile.extraConfig, type: profile.type)
+    }
+
+    /// Autoinstall: YAML mapping keys under `autoinstall:` (no tabs, no documents, no keys Låda
+    /// writes). Kickstart: plain lines, sections closed with %end.
+    static func extraConfigProblem(_ text: String, type: QuickInstallType) -> String? {
+        if text.unicodeScalars.contains(where: { $0.value < 0x20 && $0 != "\n" && ($0 != "\t" || type == .autoinstall) || $0.value == 0x7f }) {
+            return type == .autoinstall
+                ? "The extra config has tabs or control characters; YAML is indented with spaces."
+                : "The extra config has control characters."
+        }
+        let lines = text.components(separatedBy: "\n")
+        switch type {
+        case .autoinstall:
+            var seen = Set<String>()
+            var sawKey = false
+            for line in lines {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+                if line.hasPrefix("---") || line.hasPrefix("...") { return "The extra config can't start a new YAML document." }
+                if line.first == " " {
+                    if !sawKey { return "The extra config starts indented; start with an autoinstall key such as late-commands:." }
+                    continue
+                }
+                guard let match = line.range(of: "^[a-z][a-z-]*:( .*)?$", options: .regularExpression) else {
+                    return "“\(line.prefix(40))” isn't an autoinstall key (key: value)."
+                }
+                let key = String(line[match].prefix { $0 != ":" })
+                if generatedAutoinstallKeys.contains(key) { return "Låda writes “\(key)” itself; set it in the profile's fields instead." }
+                guard extraAutoinstallKeys.contains(key) else { return "“\(key)” isn't an autoinstall key Låda passes on." }
+                guard seen.insert(key).inserted else { return "“\(key)” is set twice in the extra config." }
+                sawKey = true
+            }
+        case .kickstart:
+            var open: String?
+            for line in lines {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("%") && !trimmed.hasPrefix("%end") && !trimmed.hasPrefix("%include") {
+                    if let open { return "\(open) isn't closed with %end before \(trimmed.prefix(20))." }
+                    open = String(trimmed.prefix { $0 != " " })
+                } else if trimmed == "%end" {
+                    guard open != nil else { return "%end without a section." }
+                    open = nil
+                }
+            }
+            if let open { return "\(open) isn't closed with %end." }
+        }
+        return nil
+    }
+}
+
+/// Writes the files Quick Install puts on its seed volume. Pure: same input, same output.
+public enum QuickInstallGenerator {
+    /// `defaultTimeZone`: this Mac's, used when the profile has none.
+    public static func seed(for request: QuickInstallRequest, defaultTimeZone: String) throws -> QuickInstallSeed {
+        let profile = request.profile
+        if let problem = QuickInstallValidation.usernameProblem(request.username) { throw QuickInstallProblem(problem) }
+        if let problem = QuickInstallValidation.profileProblem(profile) { throw QuickInstallProblem(problem) }
+        guard QuickInstallValidation.matches(request.passwordHash, "\\$6\\$(rounds=[0-9]+\\$)?[./A-Za-z0-9]{1,16}\\$[./A-Za-z0-9]{86}") else {
+            throw QuickInstallProblem("The password hash isn't a SHA-512 crypt hash.")
+        }
+        guard QuickInstallValidation.matches(request.ladaPublicKey, QuickInstallValidation.keyPattern) else {
+            throw QuickInstallProblem("Låda's SSH public key is damaged.")
+        }
+        let hostname = try QuickInstallValidation.hostname(pattern: profile.hostnamePattern, vmName: request.vmName)
+        let zone = profile.timeZone ?? defaultTimeZone
+        guard QuickInstallValidation.matches(zone, "[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}") else {
+            throw QuickInstallProblem("This Mac's time zone “\(zone)” can't be used; set one in the profile.")
+        }
+        let keys = [request.ladaPublicKey] + profile.authorizedKeys
+        switch profile.type {
+        case .autoinstall:
+            return QuickInstallSeed(label: "CIDATA", files: [
+                .init(name: "user-data", contents: autoinstall(request, hostname: hostname, zone: zone, keys: keys)),
+                .init(name: "meta-data", contents: "instance-id: lada-\(request.vmID.uuidString.lowercased())\nlocal-hostname: \(hostname)\n")
+            ])
+        case .kickstart:
+            return QuickInstallSeed(label: "OEMDRV", files: [
+                .init(name: "ks.cfg", contents: kickstart(request, hostname: hostname, zone: zone, keys: keys))
+            ])
+        }
+    }
+
+    /// A seed's files for display, with the password hash replaced.
+    public static func preview(_ seed: QuickInstallSeed) -> String {
+        seed.files.map { "# \($0.name) (on the \(seed.label) volume)\n" + SecretRedactor.redact($0.contents) }
+            .joined(separator: "\n")
+    }
+
+    private static func autoinstall(_ request: QuickInstallRequest, hostname: String, zone: String, keys: [String]) -> String {
+        let profile = request.profile
+        var lines = [
+            "#cloud-config",
+            "# Written by Låda for Quick Install.",
+            "autoinstall:",
+            "  version: 1",
+            "  shutdown: poweroff",
+            "  locale: \"\(profile.locale ?? "en_US.UTF-8")\"",
+            "  keyboard:",
+            "    layout: \"\(profile.keyboard ?? "us")\"",
+            "  timezone: \"\(zone)\"",
+            "  identity:",
+            "    hostname: \"\(hostname)\"",
+            "    username: \"\(request.username)\"",
+            "    realname: \"\(request.username)\"",
+            "    password: \"\(request.passwordHash)\"",
+            "  ssh:",
+            "    install-server: true",
+            "    allow-pw: \(profile.allowPasswordSSH)",
+            "    authorized-keys:"
+        ]
+        lines += keys.map { "      - \"\($0)\"" }
+        lines += [
+            "  storage:",
+            "    layout:",
+            "      name: \(profile.diskLayout.rawValue)",
+            "      match:",
+            "        size: largest",
+            "  updates: \(profile.installUpdates ? "all" : "security")"
+        ]
+        if !profile.extraPackages.isEmpty {
+            lines.append("  packages:")
+            lines += profile.extraPackages.map { "    - \"\($0)\"" }
+        }
+        lines += extraLines(profile.extraConfig).map { $0.isEmpty ? "" : "  " + $0 }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func kickstart(_ request: QuickInstallRequest, hostname: String, zone: String, keys: [String]) -> String {
+        let profile = request.profile
+        var lines = [
+            "# Written by Låda for Quick Install.",
+            "text",
+            "lang \(profile.locale ?? "en_US.UTF-8")",
+            "keyboard --vckeymap=\(profile.keyboard ?? "us")",
+            "timezone \(zone) --utc",
+            "network --bootproto=dhcp --activate --hostname=\(hostname)",
+            "rootpw --lock",
+            "user --name=\(request.username) --groups=wheel --iscrypted --password=\(request.passwordHash)"
+        ]
+        lines += keys.map { "sshkey --username=\(request.username) \"\($0)\"" }
+        lines += [
+            "services --enabled=sshd",
+            // The system disk is the VM's first virtio disk; the installer and this seed are USB drives.
+            "ignoredisk --only-use=vda",
+            "zerombr",
+            "clearpart --all --initlabel --drives=vda",
+            "autopart --type=\(profile.diskLayout == .lvm ? "lvm" : "plain")",
+            "firstboot --disable",
+            "poweroff",
+            "%packages",
+            "@^minimal-environment",
+            "openssh-server"
+        ]
+        lines += profile.extraPackages
+        lines.append("%end")
+        var post: [String] = []
+        if !profile.allowPasswordSSH {
+            post.append("printf 'PasswordAuthentication no\\n' > /etc/ssh/sshd_config.d/50-lada.conf")
+        }
+        if profile.installUpdates { post.append("dnf -y upgrade") }
+        if !post.isEmpty {
+            lines.append("%post --log=/root/lada-quick-install.log")
+            lines += post
+            lines.append("%end")
+        }
+        lines += extraLines(profile.extraConfig)
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func extraLines(_ text: String) -> [String] {
+        var lines = text.components(separatedBy: "\n")
+        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        return lines
+    }
+}

@@ -431,20 +431,20 @@ final class ViewSnapshotTests: XCTestCase {
         let size = CGSize(width: 780, height: 640)
         for step in VMWizardModel.Step.allCases {
             model.goTo(step)
-            try snapshot(CreateVMSheet(appState: state, model: model, onCancel: {}, onCreate: { _, _, _ in }),
+            try snapshot(CreateVMSheet(appState: state, model: model, onCancel: {}, onCreate: { _, _, _, _ in }),
                          name: "sheet-create-vm-\(step.title.lowercased())", size: size)
         }
         var mac = VMWizardModel()
         mac.kind = .macOS
         mac.name = "sequoia-test"
         mac.image = .catalog("macos-15.6.1-24G90")
-        try snapshot(CreateVMSheet(appState: state, model: mac, onCancel: {}, onCreate: { _, _, _ in }),
+        try snapshot(CreateVMSheet(appState: state, model: mac, onCancel: {}, onCreate: { _, _, _, _ in }),
                      name: "sheet-create-vm-system-macos", size: size)
         for step in VMWizardModel.Step.allCases where step != .system { mac.goTo(step) }
         mac.goTo(.options)
         mac.options.hiDPI = true
         mac.options.choosePreset("2560 × 1600")
-        try snapshot(CreateVMSheet(appState: state, model: mac, onCancel: {}, onCreate: { _, _, _ in }),
+        try snapshot(CreateVMSheet(appState: state, model: mac, onCancel: {}, onCreate: { _, _, _, _ in }),
                      name: "sheet-create-vm-options-macos", size: CGSize(width: 780, height: 900))
     }
 
@@ -503,6 +503,52 @@ final class ViewSnapshotTests: XCTestCase {
                      name: "r7-image-library-security", size: CGSize(width: 1180, height: 820), settle: 0.8)
         try snapshot(StacksView(appState: state).nordicPageBackground(),
                      name: "r7-stack-templates", size: CGSize(width: 1180, height: 1950), settle: 0.8)
+    }
+
+    /// Quick Install: the wizard's System step with it on and greyed out, and Settings → Quick
+    /// Install with the editor and the generated file.
+    func testQuickInstallSnapshots() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        await seedVMImageLibrary(state)
+        let size = CGSize(width: 780, height: 1400)
+        var on = VMWizardModel()
+        on.name = "web-server"
+        on.image = .catalog("ubuntu-26.04-server")
+        on.quickInstall = QuickInstallDraft(enabled: true, username: "zeta", password: "correct horse", confirm: "correct horse")
+        try snapshot(CreateVMSheet(appState: state, model: on, onCancel: {}, onCreate: { _, _, _, _ in }),
+                     name: "r8-wizard-quick-install-on", size: size)
+        var greyed = VMWizardModel()
+        greyed.name = "debian-box"
+        greyed.image = .catalog("debian-13-netinst")
+        try snapshot(CreateVMSheet(appState: state, model: greyed, onCancel: {}, onCreate: { _, _, _, _ in }),
+                     name: "r8-wizard-quick-install-greyed", size: size)
+        // The fields sit below the image list in the scrolling step; shown on their own as well.
+        let store = state.quickInstallProfiles
+        let fields = VStack(alignment: .leading, spacing: 24) {
+            VMQuickInstallFields(draft: .constant(on.quickInstall), support: QuickInstallSupport.support(forCatalogID: "ubuntu-26.04-server"),
+                                 profiles: store.profiles(of: .autoinstall), defaultProfileID: store.defaultProfile(for: .autoinstall).id)
+            Divider()
+            VMQuickInstallFields(draft: .constant(QuickInstallDraft()), support: QuickInstallSupport.support(forCatalogID: "debian-13-netinst"),
+                                 profiles: [], defaultProfileID: nil)
+            VMQuickInstallFields(draft: .constant(QuickInstallDraft()), support: QuickInstallSupport.support(forCatalogID: "opensuse-leap-16.1"),
+                                 profiles: [], defaultProfileID: nil)
+        }
+        .padding(20)
+        .frame(width: 600, alignment: .topLeading)
+        .nordicPageBackground()
+        try snapshot(fields, name: "r8-wizard-quick-install-fields", size: CGSize(width: 600, height: 520))
+        try snapshot(SettingsView(appState: state, initialTab: "quickInstall"), name: "r8-settings-quick-install",
+                     size: CGSize(width: 1000, height: 900))
+        var custom = QuickInstallProfile.builtIn(.kickstart)
+        custom.id = UUID()
+        custom.name = "Lab servers"
+        custom.isBuiltIn = false
+        custom.extraPackages = ["vim-enhanced", "tmux"]
+        custom.extraConfig = "%post\necho lab > /etc/motd\n%end\n"
+        try state.quickInstallProfiles.save(custom)
+        try snapshot(QuickInstallSettingsView(appState: state, selectedID: custom.id, showPreview: true).padding(20).nordicPageBackground(),
+                     name: "r8-settings-quick-install-preview", size: CGSize(width: 900, height: 1250), settle: 0.6)
     }
 
     func testVMDisplayToolbarSnapshots() async throws {
@@ -586,7 +632,7 @@ final class ViewSnapshotTests: XCTestCase {
         var wizard = VMWizardModel()
         wizard.name = "ubuntu-desktop"
         wizard.image = .catalog("ubuntu-26.04-desktop")
-        try snapshot(CreateVMSheet(appState: state, model: wizard, onCancel: {}, onCreate: { _, _, _ in }),
+        try snapshot(CreateVMSheet(appState: state, model: wizard, onCancel: {}, onCreate: { _, _, _, _ in }),
                      name: "readme-vm-wizard", size: CGSize(width: 780, height: 640))
         state.selectedSection = .vmLibrary
         try snapshot(MainWindowView(appState: state), name: "readme-vm-library", size: size)

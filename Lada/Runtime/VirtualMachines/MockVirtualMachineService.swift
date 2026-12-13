@@ -182,6 +182,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
         config.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         config.macAddress = nil
         config.diskAllocation = .sparse
+        config.quickInstallSeed = false
         machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id), needsInstall: vm.needsInstall))
         return config.id
     }
@@ -196,7 +197,10 @@ public final class MockVirtualMachineService: VirtualMachineService {
         let vm = try existing(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "detach the installer from", vm.state) }
         if vm.hasSavedState { throw VMErrors.savedStateNeedsInstaller(vm.name) }
-        update(id) { $0.config?.installerPath = nil }
+        update(id) {
+            $0.config?.installerPath = nil
+            $0.config?.quickInstallSeed = false
+        }
     }
 
     public func updateConfig(_ config: VMConfig) async throws {

@@ -28,6 +28,7 @@ public protocol VirtualMachineService: AnyObject {
     func forceStop(id: UUID) async throws
     func duplicate(id: UUID, newName: String) async throws -> UUID
     func delete(id: UUID) async throws
+    /// Detaches the installer and, after a Quick Install, deletes its seed volume ("Finish installation").
     func detachInstaller(id: UUID) async throws
     /// A VM waiting for its image: the download isn't running, for this reason. Kept across
     /// `refresh()`. Ignored for VMs without a pending image.

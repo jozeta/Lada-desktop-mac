@@ -48,6 +48,12 @@ struct VMWizardModel: Equatable {
     var options = VMOptionsForm()
     /// Start a Linux VM once its installer is attached; not stored in the VM.
     var startAfterCreate = true
+    var quickInstall = QuickInstallDraft()
+
+    /// Quick Install is on and the chosen image supports it.
+    func usesQuickInstall(_ env: VMFormEnvironment) -> Bool {
+        kind == .linux && quickInstall.enabled && env.quickInstall?.type != nil
+    }
 
     /// macOS always installs as soon as its image is ready, so the option is Linux-only.
     var effectiveStartAfterCreate: Bool { kind == .macOS || startAfterCreate }
@@ -84,7 +90,12 @@ struct VMWizardModel: Equatable {
         case .system:
             if kind == .macOS, let feature = caps?.feature("macOSGuests"), !feature.isAvailable { return feature.detail }
             if image == nil { return "Choose an installer image." }
-            return VMConfigurationBuilder.nameProblem(name, existingNames: existingNames.sorted())
+            if let problem = VMConfigurationBuilder.nameProblem(name, existingNames: existingNames.sorted()) { return problem }
+            if usesQuickInstall(env) {
+                return QuickInstallValidation.usernameProblem(quickInstall.username)
+                    ?? QuickInstallValidation.passwordProblem(quickInstall.password, confirm: quickInstall.confirm)
+            }
+            return nil
         case .resources:
             let maxCPUs = Self.maxCPUs(caps)
             let maxMemory = Self.maxMemoryGB(caps)
@@ -173,4 +184,19 @@ struct VMWizardModel: Equatable {
     static func sizeText(_ bytes: Int64) -> String {
         String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
     }
+}
+
+/// The wizard's Quick Install fields. The password lives only here, in memory, until it is hashed
+/// when the VM is created; descriptions never show it.
+struct QuickInstallDraft: Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var enabled = false
+    var username = ""
+    var password = ""
+    var confirm = ""
+    /// nil = the default profile for the image's type.
+    var profileID: UUID?
+
+    var description: String { "QuickInstallDraft(enabled: \(enabled), username: \(username), password: <hidden>)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: ["enabled": enabled, "username": username]) }
 }

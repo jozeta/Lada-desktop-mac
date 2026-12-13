@@ -25,6 +25,16 @@ public enum SecretRedactor {
             )
         }
 
+        // Redact password hashes in crypt(3) form ($6$salt$hash, $y$…, $2b$…)
+        let cryptPattern = #"\$(?:1|5|6|y|gy|7|2[aby]?)\$(?:[^\s"'$]+\$){1,2}[./A-Za-z0-9]{20,}"#
+        if let regex = try? NSRegularExpression(pattern: cryptPattern) {
+            result = regex.stringByReplacingMatches(
+                in: result,
+                range: NSRange(result.startIndex..., in: result),
+                withTemplate: "<REDACTED>"
+            )
+        }
+
         // Redact Bearer tokens
         let bearerPattern = #"(?i)(Bearer\s+)[A-Za-z0-9\-._~+/]+=*"#
         if let regex = try? NSRegularExpression(pattern: bearerPattern) {

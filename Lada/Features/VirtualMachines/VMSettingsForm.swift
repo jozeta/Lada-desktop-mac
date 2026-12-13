@@ -28,6 +28,8 @@ struct VMFormEnvironment: Equatable {
     var macAddressesInUse: [String: String] = [:]
     /// Free space where VM bundles live; nil when unknown (a full-size disk is then refused).
     var availableBytes: Int64?
+    /// New VMs: whether the chosen installer image supports Quick Install (nil = not asked).
+    var quickInstall: QuickInstallSupport?
 
     var privateNetworkAvailability: Availability {
         if let reason = privateNetworksUnsupportedReason { return .hidden(reason) }

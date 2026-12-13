@@ -56,7 +56,10 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   `com.apple.security.virtualization` entitlement: run `Scripts/sign-debug.sh` after `swift build`
   (it ad-hoc signs `.build/debug/Lada`) before starting VMs from a debug build. Test the pure parts
   (`VMConfig`, bundle scan, `VMConfigurationBuilder`, the mock); never boot VMs or download restore
-  images in tests.
+  images in tests. Quick Install (`Runtime/VirtualMachines/QuickInstall/`): values that reach a
+  generated autoinstall/kickstart file are validated against strict patterns and refused, never
+  escaped; the password exists only until `QuickInstallPlanner` hashes it (`SHA512Crypt`), and the
+  seed volume (`VMBundle.quickInstallSeedURL`, 0600) is deleted on finish, delete and duplicate.
 - **Exception: Terminal scripts.** For commands that need an administrator
   (`container system dns create|delete`), `PrivilegedCommandScript` writes a `sudo` `.command`
   script (mode 0700, in a private 0700 temp folder) and `AppState.privilegedScriptLauncher` hands

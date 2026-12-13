@@ -17,6 +17,7 @@ final class VMCreationCoordinator {
     private let vms: any VirtualMachineService
     private let images: any VMImageService
     private let openDisplay: (UUID) -> Void
+    private let seedBuilder: any SeedVolumeBuilding
     /// VMs whose image this coordinator is waiting for right now.
     private(set) var inProgress: Set<UUID> = []
     /// Reports a failure no caller can be thrown to (Retry): the VM's name and the error.
@@ -24,9 +25,11 @@ final class VMCreationCoordinator {
     /// One progress subscription per catalog image; a stale one stops when its generation is gone.
     private var progressGenerations: [String: UUID] = [:]
 
-    init(vms: any VirtualMachineService, images: any VMImageService, openDisplay: @escaping (UUID) -> Void) {
+    init(vms: any VirtualMachineService, images: any VMImageService, seedBuilder: any SeedVolumeBuilding = MockSeedVolumeBuilder(),
+         openDisplay: @escaping (UUID) -> Void) {
         self.vms = vms
         self.images = images
+        self.seedBuilder = seedBuilder
         self.openDisplay = openDisplay
     }
 
@@ -34,14 +37,31 @@ final class VMCreationCoordinator {
     /// needed). Throws when the VM can't be created, or the download, install or start fails; a
     /// cancelled download isn't an error (the VM waits for its image). `startAfterCreate` (the
     /// wizard's option, stored as `startWhenImageReady`) off leaves a Linux VM stopped once its image is attached.
-    func create(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool = true) async throws {
+    /// `quickInstall`: the Quick Install files, written to a volume in the new VM's bundle and
+    /// attached next to its installer; when that fails the new VM is deleted again.
+    func create(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool = true,
+                quickInstall: QuickInstallSeed? = nil) async throws {
         var config = config
         // Stored with the VM (macOS always installs), so Retry after a relaunch does the same.
         config.startWhenImageReady = config.kind == .macOS || startAfterCreate
-        try await createAndContinue(config, image: image)
+        config.quickInstallSeed = config.kind == .linux && quickInstall != nil
+        try await createAndContinue(config, image: image, quickInstall: config.quickInstallSeed ? quickInstall : nil)
     }
 
-    private func createAndContinue(_ config: VMConfig, image: VMImageChoice) async throws {
+    /// Creates the VM's bundle, then writes its Quick Install volume into it.
+    private func createBundle(_ config: VMConfig, quickInstall: QuickInstallSeed?) async throws {
+        try await vms.create(config)
+        guard let quickInstall else { return }
+        do {
+            guard let vm = vms.machine(config.id) else { throw VMErrors.failure("The new virtual machine disappeared.") }
+            try await seedBuilder.build(quickInstall, to: VMBundle(url: vm.bundleURL).quickInstallSeedURL)
+        } catch {
+            try? await vms.delete(id: config.id)
+            throw error
+        }
+    }
+
+    private func createAndContinue(_ config: VMConfig, image: VMImageChoice, quickInstall: QuickInstallSeed? = nil) async throws {
         var config = config
         switch image {
         case .library(let libraryID):
@@ -54,11 +74,11 @@ final class VMCreationCoordinator {
             }
             config.pendingImageID = nil
             if config.kind == .linux { config.installerPath = images.fileURL(for: entry).path }
-            try await vms.create(config)
+            try await createBundle(config, quickInstall: quickInstall)
             try await continueWithImage(config.id, entry)
         case .catalog(let catalogID):
             if let entry = images.libraryEntry(forCatalogID: catalogID), !images.isMissing(entry) {
-                try await createAndContinue(config, image: .library(entry.id))
+                try await createAndContinue(config, image: .library(entry.id), quickInstall: quickInstall)
                 return
             }
             guard let catalogEntry = images.catalog.first(where: { $0.id == catalogID }) else {
@@ -69,7 +89,7 @@ final class VMCreationCoordinator {
             if config.kind == .linux { config.installerPath = nil }
             // The pending image is in config.json before the download starts, so a quit mid-way
             // leaves a VM that waits instead of one that looks startable.
-            try await vms.create(config)
+            try await createBundle(config, quickInstall: quickInstall)
             try await fetchImage(config.id, catalogID: catalogID)
         }
     }
@@ -125,8 +145,12 @@ final class VMCreationCoordinator {
         if vm.pendingImageID != nil {
             return "Created “\(config.name)”; it waits for its installer image."
         }
+        let quick = vm.config?.quickInstallSeed == true ? " with Quick Install" : ""
         if config.kind == .linux, !vm.state.isActive {
-            return "Created “\(config.name)”; its installer is attached."
+            return "Created “\(config.name)”\(quick); its installer is attached."
+        }
+        if config.kind == .linux, !quick.isEmpty {
+            return "Created “\(config.name)” and started its installer with Quick Install."
         }
         return config.kind == .macOS
             ? "Created “\(config.name)” and installed macOS."
