@@ -11,6 +11,14 @@ struct VMDetailView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var showDeleteConfirm = false
     @State private var duplicateID: UUID?
+    @State private var takeSnapshotID: UUID?
+    /// The Snapshot Manager, open with this node selected.
+    @State private var managerSelection: ManagerRequest?
+
+    struct ManagerRequest: Identifiable {
+        let id = UUID()
+        let selection: VMSnapshotTree.LayoutNode.Kind?
+    }
 
     private var service: any VirtualMachineService { appState.virtualMachines }
     private var configureBlocked: String? { VMSettingsFormModel.configureBlockedReason(for: vm) }
@@ -26,6 +34,10 @@ struct VMDetailView: View {
                     controls(config)
                     if let note = vm.note { noteBanner(note) }
                     progressPanel
+                    if !vm.needsInstall && vm.pendingImageID == nil {
+                        VMSnapshotsSection(appState: appState, vm: vm, onTake: { takeSnapshotID = vm.id },
+                                           onOpenManager: { managerSelection = ManagerRequest(selection: $0) })
+                    }
                     settingsPanel(config)
                     guestPanel(config)
                 }
@@ -47,6 +59,11 @@ struct VMDetailView: View {
                  : "Its disk goes with it. The image download keeps going and the image stays in the library.")
         }
         .vmDuplicatePrompt(appState: appState, id: $duplicateID)
+        .vmTakeSnapshotPrompt(appState: appState, id: $takeSnapshotID)
+        .sheet(item: $managerSelection) { request in
+            VMSnapshotManagerSheet(appState: appState, id: vm.id, initialSelection: request.selection,
+                                   onClose: { managerSelection = nil })
+        }
     }
 
     // MARK: Header and controls
@@ -117,6 +134,14 @@ struct VMDetailView: View {
                                                             : "See the settings; stop the VM to change them"))
             .accessibilityIdentifier(AccessibilityID.vmConfigureButton)
             Menu {
+                Button("Take Snapshot…") { takeSnapshotID = vm.id }
+                    .disabled(VMSnapshotRules.takeProblem(vm) != nil)
+                    .help(VMSnapshotRules.takeProblem(vm) ?? "Keep the current state so you can return to it")
+                    .accessibilityIdentifier(AccessibilityID.vmMenuTakeSnapshot)
+                Button("Snapshot Manager…") { managerSelection = ManagerRequest(selection: nil) }
+                    .disabled(vm.config == nil)
+                    .accessibilityIdentifier(AccessibilityID.vmMenuSnapshotManager)
+                Divider()
                 Button("Duplicate…") { duplicateID = vm.id }
                 .disabled(VMDuplicate.blockedReason(for: vm) != nil)
                 .help(VMDuplicate.blockedReason(for: vm) ?? "Copy this VM under a new name")

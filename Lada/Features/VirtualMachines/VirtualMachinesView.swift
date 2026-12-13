@@ -10,6 +10,8 @@ public struct VirtualMachinesView: View {
     @State private var configureID: UUID?
     /// The VM whose Duplicate prompt is open (from the list's context menu).
     @State private var duplicateID: UUID?
+    /// The VM whose Take Snapshot sheet is open (from the list's context menu).
+    @State private var takeSnapshotID: UUID?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -77,6 +79,7 @@ public struct VirtualMachinesView: View {
         }
         .vmConfigureSheet(appState: appState, id: $configureID)
         .vmDuplicatePrompt(appState: appState, id: $duplicateID)
+        .vmTakeSnapshotPrompt(appState: appState, id: $takeSnapshotID)
     }
 
     /// Opens the wizard with the image "Use for New VM…" chose on the VM Library page.
@@ -150,6 +153,10 @@ public struct VirtualMachinesView: View {
                 .disabled(VMDuplicate.blockedReason(for: vm) != nil)
                 .help(VMDuplicate.blockedReason(for: vm) ?? "Copy this VM under a new name")
                 .accessibilityIdentifier(AccessibilityID.vmListDuplicate)
+            Button("Take Snapshot…") { takeSnapshotID = vm.id }
+                .disabled(VMSnapshotRules.takeProblem(vm) != nil)
+                .help(VMSnapshotRules.takeProblem(vm) ?? "Keep the current state so you can return to it")
+                .accessibilityIdentifier(AccessibilityID.vmListTakeSnapshot)
         }
     }
 

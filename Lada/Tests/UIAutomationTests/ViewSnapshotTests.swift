@@ -394,6 +394,47 @@ final class ViewSnapshotTests: XCTestCase {
                      name: "sheet-create-vm-options-macos", size: CGSize(width: 780, height: 900))
     }
 
+    /// A forked snapshot tree on the mock Linux VM (mock only): Clean install → Dev tools →
+    /// Before kernel update, a fork from Clean install (Docker setup → Docker + k3s) and one from
+    /// Dev tools (Pentest tools, where the VM is now). Returns the VM and the snapshot to select.
+    private func seedSnapshotTree(_ state: AppState) async throws -> (VMSummary, VMSnapshot) {
+        let vms = try XCTUnwrap(state.virtualMachines as? MockVirtualMachineService)
+        let linux = try XCTUnwrap(vms.machines.first { $0.kind == .linux })
+        let clean = try await vms.takeSnapshot(id: linux.id, name: "Clean install", note: "Ubuntu 26.04 right after setup.")
+        let dev = try await vms.takeSnapshot(id: linux.id, name: "Dev tools", note: "")
+        try await vms.stop(id: linux.id)
+        _ = try await vms.takeSnapshot(id: linux.id, name: "Before kernel update", note: "")
+        try await vms.revert(id: linux.id, to: clean.id, current: .discard)
+        _ = try await vms.takeSnapshot(id: linux.id, name: "Docker setup", note: "")
+        let k3s = try await vms.takeSnapshot(id: linux.id, name: "Docker + k3s", note: "Single-node cluster with the lab manifests applied.")
+        try await vms.revert(id: linux.id, to: dev.id, current: .discard)
+        _ = try await vms.takeSnapshot(id: linux.id, name: "Pentest tools", note: "")
+        try await vms.start(id: linux.id)
+        // Snapshot only: the mock's snapshots aren't on disk to measure.
+        for (index, snapshot) in (vms.machine(linux.id)?.snapshots.snapshots ?? []).enumerated() {
+            vms.mockSnapshotSizes[snapshot.id] = VMStorageSize(allocatedBytes: 21_400_000_000, privateBytes: Int64(index + 1) * 610_000_000)
+        }
+        return (try XCTUnwrap(vms.machine(linux.id)), k3s)
+    }
+
+    /// VM page with the Snapshots section, the Snapshot Manager (a forked tree), Take Snapshot and
+    /// Clone to New VM.
+    func testVMSnapshotSnapshots() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        let (vm, selected) = try await seedSnapshotTree(state)
+        state.selectedSection = .virtualMachines
+        state.selectedVirtualMachineID = vm.id
+        try snapshot(MainWindowView(appState: state), name: "main-vm-snapshots", size: CGSize(width: 1400, height: 900))
+        try snapshot(VMSnapshotManagerSheet(appState: state, id: vm.id, initialSelection: .snapshot(selected.id), onClose: {}),
+                     name: "sheet-vm-snapshot-manager", size: CGSize(width: 980, height: 680), settle: 0.8)
+        try snapshot(VMTakeSnapshotSheet(appState: state, vm: vm, onClose: {}),
+                     name: "sheet-vm-take-snapshot", size: CGSize(width: 520, height: 420))
+        try snapshot(VMCloneSnapshotSheet(appState: state, vmID: vm.id, snapshot: selected,
+                                          size: VMStorageSize(allocatedBytes: 21_400_000_000, privateBytes: 3_050_000_000), onClose: { _ in }),
+                     name: "sheet-vm-clone-snapshot", size: CGSize(width: 560, height: 460))
+    }
+
     /// The README screenshots (Mock Sandbox data), written as `readme-<name>-<appearance>.png`.
     func testReadmeScreenshots() async throws {
         _ = try outputDirectory()
@@ -457,6 +498,9 @@ final class ViewSnapshotTests: XCTestCase {
         state.selectedSection = .vmOverview
         try snapshot(MainWindowView(appState: state), name: "readme-vm-overview", size: size)
         finishDownloadingVM(state)
+        let (snapshotVM, selected) = try await seedSnapshotTree(state)
+        try snapshot(VMSnapshotManagerSheet(appState: state, id: snapshotVM.id, initialSelection: .snapshot(selected.id), onClose: {}),
+                     name: "readme-vm-snapshots", size: CGSize(width: 980, height: 680), settle: 0.8)
         XCTAssertEqual(state.hostCapabilities?.processorCount, state.hostEnvironment.processorCount, "snapshots must not probe the real Mac")
         XCTAssertEqual(state.hostCapabilities?.physicalMemoryBytes, state.hostEnvironment.physicalMemoryBytes, "snapshots must not probe the real Mac")
     }

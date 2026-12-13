@@ -256,6 +256,8 @@ public final class MockVirtualMachineService: VirtualMachineService {
         return snapshot
     }
 
+    /// Test hook: the volume can't make APFS clones (clones then need `allowFullCopy`).
+    @ObservationIgnored public var cloneUnsupportedReason: String?
     /// Test hook: a running VM can't be resumed after its snapshot, for this reason.
     @ObservationIgnored public var snapshotResumeFailure: String?
 
@@ -308,6 +310,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
             ?? VMConfigurationBuilder.nameProblem(newName, existingNames: machines.map(\.name)) {
             throw VMErrors.failure(problem)
         }
+        if let reason = cloneUnsupportedReason, !allowFullCopy { throw VMErrors.cloneUnsupported(reason, fullCopyOffered: true) }
         guard var config = snapshotConfigs[snapshotID] ?? vm.config else { throw VMErrors.failure("“\(vm.name)” has no settings.") }
         config.id = UUID()
         config.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -316,7 +319,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
         config.startAtLaunch = false
         config.pendingImageID = nil
         machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id), needsInstall: vm.needsInstall))
-        return VMCloneResult(id: config.id, usedFullCopy: false)
+        return VMCloneResult(id: config.id, usedFullCopy: cloneUnsupportedReason != nil)
     }
 
     public func snapshotSizes(id: UUID) async -> [UUID: VMStorageSize] {

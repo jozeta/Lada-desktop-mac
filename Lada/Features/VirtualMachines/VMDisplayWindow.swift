@@ -7,6 +7,7 @@ struct VMDisplayWindow: View {
 
     @ObservedObject var appState: AppState
     let id: UUID
+    @State private var takeSnapshotID: UUID?
 
     var body: some View {
         let service = appState.virtualMachines
@@ -46,9 +47,14 @@ struct VMDisplayWindow: View {
         }
         .frame(minWidth: 640, minHeight: 400)
         .navigationTitle(vm?.name ?? "Virtual Machine")
+        .vmTakeSnapshotPrompt(appState: appState, id: $takeSnapshotID)
         .toolbar {
             if let vm, vm.state == .running || vm.state == .paused {
                 ToolbarItemGroup {
+                    Button { takeSnapshotID = vm.id } label: { Label("Take Snapshot", systemImage: "camera") }
+                        .disabled(VMSnapshotRules.takeProblem(vm) != nil)
+                        .help(VMSnapshotRules.takeProblem(vm) ?? "Take a snapshot (keeps the memory too)")
+                        .accessibilityIdentifier(AccessibilityID.vmDisplayTakeSnapshot)
                     VMPauseButton(appState: appState, vm: vm)
                     VMStopMenu(appState: appState, vm: vm)
                 }

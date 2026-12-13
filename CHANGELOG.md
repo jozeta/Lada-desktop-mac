@@ -6,6 +6,23 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.29.0] - 2026-12-13
+
+### Added
+
+- Snapshot Manager (in a VM's ⋯ menu and its Snapshots panel), modelled on VMware's: a
+  left-to-right fork tree from Base through every snapshot to "You are here", with lines drawn
+  like the Node Graph's, selection by click or the arrow keys, and the selected snapshot's date,
+  kind (disk only, or disk and memory), parent, followers, measured space (its own and shared) and
+  note
+- Snapshot actions: Take Snapshot… (name and note), Revert to… (keep the current state as a
+  snapshot first, or discard it), Delete… (says the later snapshots are kept), Rename & Note…, and
+  Clone to New VM… (a linked-clone style VM sharing the snapshot's disk blocks; on a volume
+  without APFS clones it offers an explicit full copy)
+- Snapshots panel on the VM page: the path from Base to "You are here", the number of snapshots
+  and forks, and the space they use of their own
+- Take Snapshot… in the VM list's right-click menu and the display window's toolbar
+
 ## [1.28.2] - 2026-12-13
 
 ### Fixed

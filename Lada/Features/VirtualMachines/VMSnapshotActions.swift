@@ -53,16 +53,35 @@ enum VMSnapshotActions {
         }
     }
 
-    /// Clones the snapshot into a new VM and selects it.
-    static func clone(appState: AppState, id: UUID, snapshotID: UUID, newName: String, allowFullCopy: Bool) async {
+    enum CloneOutcome: Equatable {
+        case done
+        /// The volume can't make APFS clones: offer a full copy (the reason in plain words).
+        case needsFullCopy(String)
+        case failed
+    }
+
+    /// Clones the snapshot into a new VM and selects it. On a volume without APFS clones nothing
+    /// is copied: the outcome says so, and the caller offers a full copy (`allowFullCopy`).
+    @discardableResult
+    static func clone(appState: AppState, id: UUID, snapshotID: UUID, newName: String, allowFullCopy: Bool) async -> CloneOutcome {
         let service = appState.virtualMachines
         let vmName = name(appState, id)
         let snapshotName = service.machine(id)?.snapshots.snapshot(snapshotID)?.name ?? "snapshot"
+        var outcome = CloneOutcome.failed
         await VMActions.run(appState, "Clone snapshot of \(vmName)") {
-            let result = try await service.cloneSnapshot(id: id, snapshotID: snapshotID, newName: newName, allowFullCopy: allowFullCopy)
-            appState.selectedVirtualMachineID = result.id
-            let how = result.usedFullCopy ? "as a full copy" : "sharing its disk blocks"
-            return "Made “\(newName)” from snapshot “\(snapshotName)” of “\(vmName)”, \(how)."
+            do {
+                let result = try await service.cloneSnapshot(id: id, snapshotID: snapshotID, newName: newName, allowFullCopy: allowFullCopy)
+                appState.selectedVirtualMachineID = result.id
+                outcome = .done
+                let how = result.usedFullCopy ? "as a full copy" : "sharing its disk blocks"
+                return "Made “\(newName)” from snapshot “\(snapshotName)” of “\(vmName)”, \(how)."
+            } catch let error as LadaError where VMErrors.isCloneUnsupported(error) {
+                outcome = .needsFullCopy(error.explanation)
+                throw error
+            }
         }
+        // The clone sheet shows the reason with its full-copy offer; no second alert.
+        if case .needsFullCopy = outcome { appState.activeError = nil }
+        return outcome
     }
 }
