@@ -89,8 +89,9 @@ struct VMWizardModel: Equatable {
         switch step {
         case .system:
             if kind == .macOS, let feature = caps?.feature("macOSGuests"), !feature.isAvailable { return feature.detail }
-            if image == nil { return "Choose an installer image." }
+            // In the order the fields are shown: Name, then the image.
             if let problem = VMConfigurationBuilder.nameProblem(name, existingNames: existingNames.sorted()) { return problem }
+            if image == nil { return "Choose an installer image." }
             if usesQuickInstall(env) {
                 return QuickInstallValidation.usernameProblem(quickInstall.username)
                     ?? QuickInstallValidation.passwordProblem(quickInstall.password, confirm: quickInstall.confirm)

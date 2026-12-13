@@ -431,7 +431,8 @@ public struct VMBundle: Sendable {
     public var macAddressURL: URL { url.appendingPathComponent("MACAddress") }
     public var saveFileURL: URL { url.appendingPathComponent("SaveFile.vzvmsave") }
     /// Quick Install's config volume (mode 0600; holds the new user's password hash). Deleted when
-    /// the installation finishes and before the bundle goes to the Trash.
+    /// the installation finishes and before the bundle goes to the Trash (if that fails, once more
+    /// in the Trash, with a `VMDeletedWithLeftover` warning when it is still there).
     public var quickInstallSeedURL: URL { url.appendingPathComponent("QuickInstallSeed.iso") }
     /// The writable disk the installer marks when it finished (`QuickInstallStatusDisk`).
     public var quickInstallStatusURL: URL { url.appendingPathComponent("QuickInstallStatus.img") }

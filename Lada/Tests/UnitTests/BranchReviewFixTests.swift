@@ -1311,6 +1311,142 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         let text = try qiSeedText(profile)
         XCTAssertTrue(text.hasSuffix("%post\necho hi\n%end\n%post --nochroot\n\(QuickInstallStatusDisk.guestCommand(vmID: qiVMID))\n%end\n"), text)
     }
+
+    // MARK: Known issues 1-4 (review of 6f54462..c68e3c8)
+
+    /// The seed as a folder holding a read-only folder: the settings can be written, the seed can't be deleted.
+    private func makeSeedStuck(_ bundle: VMBundle) throws -> URL {
+        try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
+        let locked = bundle.quickInstallSeedURL.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: locked.appendingPathComponent("file"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+        return locked
+    }
+
+    /// 1: a cold boot that finishes the install (also the fallback after a failed restore) says
+    /// which Quick Install file it couldn't delete.
+    func testAColdBootFinishReportsAStuckSeed() throws {
+        try XCTSkipIf(getuid() == 0, "root ignores the read-only folder that makes a delete fail")
+        let (bundle, config) = try quickInstallBundle(marker: true, name: "coldstuck")
+        let locked = try makeSeedStuck(bundle)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+        let (finished, note) = try LiveVirtualMachineService.prepareColdBoot(config, bundle: bundle)
+        XCTAssertFalse(finished.quickInstallSeed)
+        XCTAssertTrue(note?.hasPrefix("Installation finished") == true, note ?? "nil")
+        XCTAssertTrue(note?.contains(VMQuickInstallNote.leftoverPrefix + " Quick Install volume") == true, note ?? "nil")
+    }
+
+    /// 2: a damaged bundle (a copy made in Finder) is left alone, but a Quick Install volume in it
+    /// is named in the damage reason (what the damaged panel shows), once per scan, busy or not,
+    /// and the warning goes with the file.
+    func testADamagedBundleWithASeedIsReportedNotTouched() throws {
+        let (bundle, _) = try quickInstallBundle(marker: true, name: "copy")
+        let reason = "Its folder name doesn't match the virtual machine it holds."
+        let id = UUID()
+        let entry = VMBundleEntry(id: id, url: bundle.url, config: nil, damageReason: reason,
+                                  hasSavedState: false, needsInstall: false, folderName: "copy")
+        let merged = LiveVirtualMachineService.merge(entries: [entry], previous: [], liveIDs: [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path), "never deleted")
+        let shown = try XCTUnwrap(merged.first?.damageReason)
+        XCTAssertTrue(shown.hasPrefix(reason), shown)
+        XCTAssertTrue(shown.contains("Quick Install volume"), shown)
+        XCTAssertTrue(shown.contains("password hash"), shown)
+        XCTAssertNil(merged.first?.note)
+        // The same every scan, also while busy.
+        let again = LiveVirtualMachineService.merge(entries: [entry], previous: merged, liveIDs: [id])
+        let third = LiveVirtualMachineService.merge(entries: [entry], previous: again, liveIDs: [id])
+        XCTAssertEqual(third.first?.damageReason, shown)
+        XCTAssertNil(third.first?.note)
+        try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
+        XCTAssertEqual(LiveVirtualMachineService.merge(entries: [entry], previous: third, liveIDs: []).first?.damageReason, reason)
+    }
+
+    /// 3: the seed is deleted where it is, then the folder goes to the Trash; a seed that can't be
+    /// deleted doesn't stop the delete, is tried again in the Trash, and is reported when it stays.
+    func testDeleteGoesOnWhenTheSeedIsStuck() throws {
+        try XCTSkipIf(getuid() == 0, "root ignores the read-only folder that makes a delete fail")
+        let (bundle, _) = try quickInstallBundle(marker: true, name: "gone")
+        let locked = try makeSeedStuck(bundle)
+        let trash = folder.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        let moved = trash.appendingPathComponent("gone.ladavm", isDirectory: true)
+        defer {
+            let lockedInTrash = VMBundle(url: moved).quickInstallSeedURL.appendingPathComponent("locked")
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lockedInTrash.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path)
+        }
+        let stuck = try LiveVirtualMachineService.trashBundle(bundle) { url in
+            try FileManager.default.moveItem(at: url, to: moved)
+            return moved
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.url.path), "the folder is gone")
+        XCTAssertTrue(stuck)
+        let warning = VMDeletedWithLeftover(vmName: "gone")
+        XCTAssertTrue(warning.warningMessage.contains("password hash"))
+        XCTAssertTrue(warning.warningRemedy.contains("Trash"))
+
+        // A seed that can be deleted is deleted before the move: it never reaches the Trash.
+        let (plain, _) = try quickInstallBundle(marker: true, name: "plain")
+        let plainMoved = trash.appendingPathComponent("plain.ladavm", isDirectory: true)
+        var seedReachedTrash = true
+        let none = try LiveVirtualMachineService.trashBundle(plain) { url in
+            seedReachedTrash = FileManager.default.fileExists(atPath: VMBundle(url: url).quickInstallSeedURL.path)
+            try FileManager.default.moveItem(at: url, to: plainMoved)
+            return plainMoved
+        }
+        XCTAssertFalse(none)
+        XCTAssertFalse(seedReachedTrash)
+    }
+
+    /// 3: a move to the Trash that fails is a failed delete: the folder stays where it was.
+    func testAFailedTrashIsAFailedDelete() throws {
+        let (bundle, _) = try quickInstallBundle(marker: false, name: "stays")
+        struct NoTrash: Error {}
+        XCTAssertThrowsError(try LiveVirtualMachineService.trashBundle(bundle) { _ in throw NoTrash() })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.configURL.path))
+    }
+
+    /// 4: a guest that stopped with an error and finished its install keeps the error in the note.
+    func testAFinishKeepsTheGuestsError() throws {
+        let (bundle, config) = try quickInstallBundle(marker: true, name: "witherror")
+        let note = try LiveVirtualMachineService.finishWithNote(config, bundle: bundle,
+                                                               stopError: "Stopped with an error: boom")
+        XCTAssertTrue(note.hasPrefix("Stopped with an error: boom. Installation finished"), note)
+        XCTAssertTrue(note.contains("Installation finished"), note)
+    }
+
+    /// A stop error without a full stop still reads as its own sentence.
+    func testAStopErrorIsASentence() {
+        XCTAssertEqual(LiveVirtualMachineService.sentence("Stopped with an error: boom"), "Stopped with an error: boom.")
+        XCTAssertEqual(LiveVirtualMachineService.sentence("Done!"), "Done!")
+        XCTAssertEqual(LiveVirtualMachineService.sentence(""), "")
+        XCTAssertEqual(VMLiveSnapshot.sentence(" "), "No reason was given.")
+        XCTAssertEqual(LiveVirtualMachineService.sentence("Couldn't. (VZErrorDomain error 1.)"), "Couldn't. (VZErrorDomain error 1.)")
+        XCTAssertEqual(LiveVirtualMachineService.sentence("Ran `hdiutil`"), "Ran `hdiutil`.")
+        XCTAssertEqual(LiveVirtualMachineService.sentence("Shutting down…"), "Shutting down…")
+        XCTAssertEqual(LiveVirtualMachineService.sentence(")"), ").")
+    }
+
+    /// A failed Quick Install setup keeps saying what failed, as its own sentence, and the Trash
+    /// warning is added with its remedy.
+    @MainActor func testASetupErrorKeepsWhatFailedWithTheLeftover() throws {
+        let leftover = VMDeletedWithLeftover(vmName: "web")
+        let original = LadaError(category: .unsupportedOperation, explanation: "Command timed out: `hdiutil`",
+                                 exitStatus: 15, diagnosticOutput: "hdiutil: stuck",
+                                 suggestedRemediation: "Check whether the container API server is responsive.")
+        let combined = try XCTUnwrap(VMCreationCoordinator.adding(leftover, to: original) as? LadaError)
+        XCTAssertTrue(combined.explanation.hasPrefix("Command timed out: `hdiutil`. "), combined.explanation)
+        XCTAssertTrue(combined.explanation.contains("password hash"))
+        XCTAssertEqual(combined.diagnosticOutput, "hdiutil: stuck")
+        XCTAssertEqual(combined.exitStatus, 15)
+        XCTAssertEqual(combined.category, .invalidConfiguration, "a VM error, not the command's category")
+        XCTAssertNotEqual(combined.id, original.id, "never a fixed-id VM error's identity")
+        XCTAssertNil(combined.documentationURL)
+        XCTAssertFalse(combined.isRetryable)
+        XCTAssertFalse(combined.suggestedRemediation.contains("container API"))
+        XCTAssertTrue(VMCreationCoordinator.adding(leftover, to: CancellationError()) is VMDeletedWithLeftover)
+    }
 }
 
 /// I3: names the installer or a system service already uses are refused.

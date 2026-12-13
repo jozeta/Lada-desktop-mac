@@ -65,7 +65,10 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   settings first; a seed or status disk it then can't delete is a leftover, retried at every scan
   of a VM that isn't busy and at every start (`removeQuickInstallLeftovers`, judged from the
   settings on disk, never the scan's copy: `createBundle` writes seed=true before the seed
-  exists), with a warning that is worked out afresh each scan.
+  exists), with a warning that is worked out afresh each scan. A damaged bundle's seed is only
+  reported, in its damage reason (`damagedBundleSeedWarning`), never deleted; Delete deletes the
+  seed in place, then trashes the folder (`trashBundle`; a seed it can't delete is tried again in
+  the Trash, and one still there is a `VMDeletedWithLeftover` warning, not a failed delete).
   VM stats and SSH (`Runtime/VirtualMachines/Stats/`, `Guest/`, `App/VMTelemetry`): Mac-side
   numbers come from libproc on each VM's `com.apple.Virtualization.VirtualMachine` process
   (`VMProcessMap` pairs processes with VMs; ambiguous ones stay unmatched); guest access goes

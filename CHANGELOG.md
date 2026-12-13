@@ -6,6 +6,25 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.10] - 2026-12-13
+
+### Changed
+
+- The New VM wizard asks for the name before the installer or restore image
+
+### Fixed
+
+- A VM whose install finishes while it starts after a failed restore says when its Quick Install
+  volume couldn't be deleted
+- A damaged VM folder (a copy made in Finder) that still holds a Quick Install volume says so in
+  its damaged panel; Låda still leaves the folder alone
+- Delete VM no longer fails when the Quick Install volume can't be deleted: the folder goes to the
+  Trash, the volume is tried again there, and Låda warns if it is still there
+- A VM that stopped with an error as its install finished keeps the error in its note next to
+  "Installation finished", as its own sentence
+- A Quick Install setup that fails and leaves its volume in the Trash says what failed and that the
+  volume is there
+
 ## [1.34.9] - 2026-12-13
 
 ### Fixed

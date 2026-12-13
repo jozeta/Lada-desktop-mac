@@ -91,9 +91,9 @@ enum VMLiveSnapshot {
         }
     }
 
-    /// The text ending in a full stop.
+    /// The text as a sentence (`LiveVirtualMachineService.sentence`); an empty reason says so.
     nonisolated static func sentence(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.hasSuffix(".") ? trimmed : trimmed + "."
+        let sentence = LiveVirtualMachineService.sentence(text)
+        return sentence.isEmpty ? "No reason was given." : sentence
     }
 }

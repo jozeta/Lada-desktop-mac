@@ -66,6 +66,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             if !busy, mayHaveQuickInstallLeftovers(entry), let leftovers = removeQuickInstallLeftovers(bundle: VMBundle(url: entry.url)) {
                 summary.note = joinedNote([summary.note, leftovers])
             }
+            if let warning = damagedBundleSeedWarning(entry) {
+                summary.damageReason = joinedNote([summary.damageReason, warning])
+            }
             return summary
         }
     }
@@ -113,6 +116,15 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         return [bundle.quickInstallSeedURL, bundle.quickInstallStatusURL].contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    /// A damaged bundle (a copy made in Finder, unreadable settings) is never touched, but a Quick
+    /// Install volume in it still holds the password hash. Said with the damage reason (the panel a
+    /// damaged VM shows), from the scan's own entry, so it is worked out afresh every scan.
+    nonisolated static func damagedBundleSeedWarning(_ entry: VMBundleEntry) -> String? {
+        guard entry.damageReason != nil,
+              FileManager.default.fileExists(atPath: VMBundle(url: entry.url).quickInstallSeedURL.path) else { return nil }
+        return "It still holds a Quick Install volume, which holds the password hash: delete this virtual machine, or the folder by hand."
+    }
+
     /// A note without its leftover-files part (wherever it is in the note); nil when nothing is left.
     nonisolated static func withoutLeftoverNote(_ note: String?) -> String? {
         guard let note, let range = note.range(of: VMQuickInstallNote.leftoverPrefix) else { return note }
@@ -137,13 +149,23 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         return text.endIndex
     }
 
-    /// The note for an install finished after the guest powered off, with any Quick Install file
-    /// that couldn't be deleted. Throws only when the settings couldn't be written (the installer
-    /// is then still attached).
-    nonisolated static func finishWithNote(_ config: VMConfig, bundle: VMBundle) throws -> String {
+    /// The note for an install finished after the guest powered off: the guest's stop error first
+    /// (if any), then the finish and any Quick Install file that couldn't be deleted. Throws only
+    /// when the settings couldn't be written (the installer is then still attached).
+    nonisolated static func finishWithNote(_ config: VMConfig, bundle: VMBundle, stopError: String? = nil) throws -> String {
         _ = try finishQuickInstall(config, bundle: bundle)
-        return joinedNote(["Installation finished: the installer and the Quick Install volume are detached.",
+        return joinedNote([stopError.map(sentence), "Installation finished: the installer and the Quick Install volume are detached.",
                            removeQuickInstallLeftovers(bundle: bundle)]) ?? ""
+    }
+
+    /// The text as a sentence: ending in ".", "!" or "?", also inside a closing bracket or quote
+    /// ("(VZErrorDomain error 1.)"); otherwise one is added, so notes joined after it read right.
+    nonisolated static func sentence(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let core = trimmed.reversed().drop { ")]”’\"'".contains($0) }
+        if let last = core.first, ".!?…".contains(last) { return trimmed }
+        return trimmed + "."
     }
 
     /// The parts of a start's note that apply, in order, as one line; nil when none.
@@ -154,13 +176,15 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     /// Before any cold boot of a Quick Install VM: a finished install is finished (the installer
     /// and seed detached, never booted again); otherwise the installer starts with an empty status
-    /// disk. Returns the configuration to boot and a note when the install was finished.
+    /// disk. Returns the configuration to boot and a note when the install was finished, naming
+    /// any Quick Install file the finish couldn't delete.
     nonisolated static func prepareColdBoot(_ config: VMConfig, bundle: VMBundle) throws -> (VMConfig, String?) {
         switch quickInstallStart(config, restoring: false,
                                  markerFound: QuickInstallStatusDisk.isFinished(at: bundle.quickInstallStatusURL, vmID: config.id)) {
         case .finishFirst:
             let finished = try finishQuickInstall(config, bundle: bundle)
-            return (finished, "Installation finished: the installer and the Quick Install volume were detached before starting.")
+            return (finished, joinedNote(["Installation finished: the installer and the Quick Install volume were detached before starting.",
+                                          removeQuickInstallLeftovers(bundle: bundle)]))
         case .resetStatusDisk:
             try QuickInstallStatusDisk.reset(at: bundle.quickInstallStatusURL)
             return (config, nil)
@@ -372,8 +396,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             config = cold
             if let coldNote {
                 refresh()
-                // After a finish, its files may still be there: try once more and say so.
-                finishedNote = Self.joinedNote([coldNote, Self.removeQuickInstallLeftovers(bundle: bundle)])
+                finishedNote = coldNote
             }
         }
         update(id) { $0.state = .starting; $0.note = nil; $0.startedAt = Date() }
@@ -541,14 +564,14 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let finished = QuickInstallStatusDisk.isFinished(at: bundle(id).quickInstallStatusURL, vmID: id)
         if Self.finishesQuickInstall(config, markerFound: finished) {
             do {
-                let note = try Self.finishWithNote(config, bundle: bundle(id))
+                let note = try Self.finishWithNote(config, bundle: bundle(id), stopError: errorNote)
                 refresh()
                 update(id) { $0.note = note }
             } catch {
-                update(id) { $0.note = "Couldn't detach the installer: \(error.localizedDescription)" }
+                update(id) { $0.note = Self.joinedNote([errorNote.map(Self.sentence), "Couldn't detach the installer: \(error.localizedDescription)"]) }
             }
         } else {
-            update(id) { $0.note = [errorNote, VMQuickInstallNote.stoppedEarly].compactMap { $0 }.joined(separator: " ") }
+            update(id) { $0.note = Self.joinedNote([errorNote.map(Self.sentence), VMQuickInstallNote.stoppedEarly]) }
         }
     }
 
@@ -696,13 +719,32 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     public func delete(id: UUID) async throws {
         let vm = try existing(id)
         guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
-        // The Quick Install volume is deleted, not trashed with the rest (the installed disk
-        // holds the same password hash in /etc/shadow, so the Trash still has it there).
-        let seed = VMBundle(url: vm.bundleURL).quickInstallSeedURL
-        if FileManager.default.fileExists(atPath: seed.path) { try FileManager.default.removeItem(at: seed) }
         // To the Trash, so a mistaken delete can be undone in Finder.
-        try FileManager.default.trashItem(at: vm.bundleURL, resultingItemURL: nil)
+        let leftover = try Self.trashBundle(VMBundle(url: vm.bundleURL)) { url in
+            var trashed: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+            return trashed as URL?
+        }
         refresh()
+        if leftover { throw VMDeletedWithLeftover(vmName: vm.name) }
+    }
+
+    /// Deletes the Quick Install volume where it is (it holds the password hash; the Trash is
+    /// privacy-protected, so a delete there can fail), then moves the folder to the Trash with
+    /// `trash` (which returns where it went). A volume that can't be deleted doesn't stop the
+    /// delete: it is tried once more in the Trash. Returns true when it is still there.
+    nonisolated static func trashBundle(_ bundle: VMBundle, trash: (URL) throws -> URL?) throws -> Bool {
+        let fm = FileManager.default
+        let seedName = bundle.quickInstallSeedURL.lastPathComponent
+        var stuck = false
+        if fm.fileExists(atPath: bundle.quickInstallSeedURL.path) {
+            stuck = (try? fm.removeItem(at: bundle.quickInstallSeedURL)) == nil
+        }
+        let trashed = try trash(bundle.url)
+        guard stuck else { return false }
+        // Only a delete that worked counts: a failed stat can't tell "gone" from "can't look".
+        if let trashed, (try? fm.removeItem(at: trashed.appendingPathComponent(seedName))) != nil { return false }
+        return true
     }
 
     public func detachInstaller(id: UUID) async throws {
@@ -1031,4 +1073,16 @@ extension LiveVirtualMachineService {
     fileprivate func refuseWhileBlocked() throws {
         if let startBlockedReason { throw VMErrors.failure(startBlockedReason) }
     }
+}
+
+/// A VM that was moved to the Trash, but whose Quick Install volume couldn't be deleted: shown as a
+/// warning (the delete itself worked).
+public struct VMDeletedWithLeftover: ActivityWarning, LocalizedError, Equatable {
+    public let vmName: String
+
+    public var warningMessage: String {
+        "“\(vmName)” is in the Trash, but its Quick Install volume couldn't be deleted. It holds the password hash of the user Quick Install created."
+    }
+    public var warningRemedy: String { "Empty the Trash to remove it." }
+    public var errorDescription: String? { warningMessage }
 }

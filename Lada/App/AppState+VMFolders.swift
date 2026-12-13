@@ -7,8 +7,19 @@ extension AppState {
     }
 
     /// Deletes a VM (to the Trash) and takes it out of its folder.
+    /// A delete whose Quick Install volume stayed in the Trash is done but throws a warning
+    /// (`VMDeletedWithLeftover`): the VM is forgotten here either way.
     public func deleteVirtualMachine(id: UUID) async throws {
-        try await virtualMachines.delete(id: id)
+        do {
+            try await virtualMachines.delete(id: id)
+        } catch let leftover as VMDeletedWithLeftover {
+            forgetDeletedVirtualMachine(id)
+            throw leftover
+        }
+        forgetDeletedVirtualMachine(id)
+    }
+
+    private func forgetDeletedVirtualMachine(_ id: UUID) {
         // Only here: a VM missing from a scan (an unreadable folder) keeps its place.
         vmFolders.forget([id])
         // Its SSH host key goes too (Låda's own known_hosts; nothing to do when there is none).

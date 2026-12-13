@@ -48,6 +48,20 @@ final class VMCreationCoordinator {
         try await createAndContinue(config, image: image, quickInstall: config.quickInstallSeed ? quickInstall : nil)
     }
 
+    /// The failed creation's own error, with the warning that its Quick Install volume stayed in
+    /// the Trash added, as a VM error (`VMErrors.failure`: no container docs link or category;
+    /// not retryable, the VM is gone) that keeps a command error's exit status and output (a new
+    /// id: some VM errors have fixed ids that checks match on). A cancellation becomes just the warning (cancelling isn't a failure).
+    nonisolated static func adding(_ leftover: VMDeletedWithLeftover, to error: Error) -> Error {
+        if error is CancellationError { return leftover }
+        let base = VMErrors.failure("\(LiveVirtualMachineService.sentence(error.localizedDescription)) \(leftover.warningMessage)",
+                                    remedy: leftover.warningRemedy)
+        let lada = error as? LadaError
+        return LadaError(category: base.category, explanation: base.explanation,
+                         exitStatus: lada?.exitStatus, diagnosticOutput: lada?.diagnosticOutput,
+                         suggestedRemediation: base.suggestedRemediation, isRetryable: false, documentationURL: nil)
+    }
+
     /// Creates the VM's bundle, then writes its Quick Install volume into it.
     private func createBundle(_ config: VMConfig, quickInstall: QuickInstallSeed?) async throws {
         try await vms.create(config)
@@ -58,7 +72,11 @@ final class VMCreationCoordinator {
             // A scan expects the seed only once it is there (a crash before leaves a plain installer VM).
             vms.refresh()
         } catch {
-            try? await vms.delete(id: config.id)
+            do {
+                try await vms.delete(id: config.id)
+            } catch let leftover as VMDeletedWithLeftover {
+                throw Self.adding(leftover, to: error)
+            } catch {}
             throw error
         }
     }

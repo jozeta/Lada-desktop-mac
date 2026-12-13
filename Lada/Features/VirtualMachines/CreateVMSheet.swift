@@ -227,19 +227,21 @@ struct CreateVMSheet: View {
             .fixedSize()
             .accessibilityIdentifier(AccessibilityID.vmCreateKind)
         }
-        NordicFormField(title: model.kind == .macOS ? "Restore image" : "Installer image",
-                        hint: model.kind == .macOS
-                        ? "Only versions this Mac can run. Images download from Apple and stay in the image library."
-                        : "Attached read-only as a USB drive; detach it after installing. Images stay in the image library.") {
-            VMWizardImageList(appState: appState, kind: model.kind, selection: $model.image)
-        }
         NordicFormField(title: "Name", hint: model.usesQuickInstall(env)
                         ? "Shown in Låda; Quick Install also makes it the guest's host name (letters, digits and hyphens)."
+                        : model.image == nil && model.kind == .linux
+                        ? "Shown in Låda. With Quick Install it is also the guest's host name (letters, digits and hyphens)."
                         : "Shown in Låda only; the guest picks its own host name.") {
             TextField(model.kind == .macOS ? "macos-test" : "ubuntu-dev", text: $model.name)
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 320)
                 .accessibilityIdentifier(AccessibilityID.vmCreateName)
+        }
+        NordicFormField(title: model.kind == .macOS ? "Restore image" : "Installer image",
+                        hint: model.kind == .macOS
+                        ? "Only versions this Mac can run. Images download from Apple and stay in the image library."
+                        : "Attached read-only as a USB drive; detach it after installing. Images stay in the image library.") {
+            VMWizardImageList(appState: appState, kind: model.kind, selection: $model.image)
         }
         if model.image != nil {
             let support = quickInstallSupport

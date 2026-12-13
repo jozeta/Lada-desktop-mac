@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.34.9** · [Changelog](CHANGELOG.md)
+**Version: 1.34.10** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.34.9
+## What's new in 1.34.10
 
-This section covers 1.17.0 to 1.34.9; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.34.10; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **1.34.10:** the New VM wizard asks for the name first; Delete VM no longer fails on a Quick Install volume that can't be deleted; a damaged VM folder that still holds one says so; finish notes keep the guest's error and name leftover files after a failed restore.
 - **Fixes (1.34.9):** a finished install whose Quick Install volume can't be deleted says it finished and what is left, and scans leave damaged bundles alone.
 - **Fixes (1.34.8):** leftover Quick Install files are retried and reported on every scan (the warning goes once they are gone), and a cancelled SSH read is never a failure; a command cancelled before launch never starts, one cancelled while launching is stopped at once.
 - **Fixes (1.34.7):** Quick Install leftovers are cleaned up only when a VM starts (a scan never deletes them), chart totals never show stale numbers, and a cancelled guest read isn't shown as a failed connection.

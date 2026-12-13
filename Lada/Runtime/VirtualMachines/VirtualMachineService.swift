@@ -27,6 +27,8 @@ public protocol VirtualMachineService: AnyObject {
     func stop(id: UUID) async throws
     func forceStop(id: UUID) async throws
     func duplicate(id: UUID, newName: String) async throws -> UUID
+    /// Moves the VM to the Trash. Throws `VMDeletedWithLeftover` (an `ActivityWarning`) when it is
+    /// gone but its Quick Install volume is still in the Trash.
     func delete(id: UUID) async throws
     /// Detaches the installer and, after a Quick Install, deletes its seed volume ("Finish installation").
     func detachInstaller(id: UUID) async throws
