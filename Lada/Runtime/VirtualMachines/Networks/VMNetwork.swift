@@ -69,21 +69,33 @@ public struct VMNetworkStore: Sendable {
     }
 
     /// Smallest and largest subnets allowed: /29 leaves 5 addresses for VMs after vmnet reserves
-    /// the first, second (the Mac) and last.
+    /// the network address, the gateway (the first host, which is the Mac) and the broadcast address.
     public static let prefixLengths = 16...29
 
     /// What's wrong with a network's name or subnet, in plain words, or nil. `excluding` is the
     /// network being edited; `containerSubnets` are the `container` networks' IPv4 subnets.
     public static func problem(name rawName: String, subnet rawSubnet: String, excluding: UUID?,
                                existing: [VMNetwork], containerSubnets: [String]) -> String? {
+        nameProblem(rawName, excluding: excluding, existing: existing)
+            ?? subnetProblem(rawSubnet, excluding: excluding, existing: existing, containerSubnets: containerSubnets)
+    }
+
+    /// What's wrong with a network's name, or nil.
+    public static func nameProblem(_ rawName: String, excluding: UUID?, existing: [VMNetwork]) -> String? {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let subnet = rawSubnet.trimmingCharacters(in: .whitespacesAndNewlines)
-        let others = existing.filter { $0.id != excluding }
         if name.isEmpty { return "Give the network a name." }
         if name.count > 64 { return "Use a name of at most 64 characters." }
-        if others.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+        if existing.contains(where: { $0.id != excluding && $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             return "A VM network called \(name) already exists."
         }
+        return nil
+    }
+
+    /// What's wrong with a network's subnet, or nil.
+    public static func subnetProblem(_ rawSubnet: String, excluding: UUID?, existing: [VMNetwork],
+                                     containerSubnets: [String]) -> String? {
+        let subnet = rawSubnet.trimmingCharacters(in: .whitespacesAndNewlines)
+        let others = existing.filter { $0.id != excluding }
         guard ValidationUtils.isValidIPv4CIDR(subnet), let prefix = Int(subnet.split(separator: "/")[1]) else {
             return "Enter the subnet as an IPv4 range, like 192.168.70.0/24."
         }

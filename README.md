@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.25.0** · [Changelog](CHANGELOG.md)
+**Version: 1.25.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.25.0
+## What's new in 1.25.1
 
-This section covers 1.17.0 to 1.25.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.25.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Fixes (1.25.1):** Configure… is disabled, with the reason, for a VM whose settings can't be read; New VM Network shows name and subnet problems under their field; a custom MAC address is ignored when the network is None.
 - **VM network and options, Configure… (1.25.0):** the New VM wizard has a **Network** step (NAT, a private VM network on macOS 26 or none, and an automatic or custom MAC address) and an **Options** step (display size and Retina, speaker and microphone, start after creating and when Låda opens, nested virtualization, console log, sparse or full-size disk). **Configure…** on a VM's page, in the VM list's menu and on VM Overview changes a stopped VM's CPUs, memory, network, sharing and options. **Settings → VM Images** lists the private VM networks, with New VM Network… and Delete. See [Virtual Machines](#virtual-machines).
 - **Fixes (1.24.2):** VMs on a private VM network keep their network (Låda now hands macOS the network's gateway address), a VM whose network drops while it runs says so on its page and in Activity, and the Network Map shows a gateway only for private networks with internet access.
 - **Fixes (1.24.1):** VMs set to start when Låda opens start in the background, so start-up no longer waits for them; a VM on a private VM network never shows an old NAT address on the Network Map.

@@ -32,9 +32,7 @@ struct VMConfigureSheet: View {
     private var existingNames: Set<String> { Set(service.machines.filter { $0.id != vm.id }.map(\.name)) }
 
     private var env: VMFormEnvironment {
-        var env = VMFormEnvironment.current(appState, excluding: vm.id)
-        env.macAddressesInUse = macAddressesInUse
-        return env
+        VMFormEnvironment.current(appState, excluding: vm.id, macAddresses: macAddressesInUse)
     }
 
     private var problem: String? {
@@ -53,6 +51,7 @@ struct VMConfigureSheet: View {
             primaryTitle: canSave ? "Save" : "Done",
             problem: problem,
             progress: saving ? "Saving…" : nil,
+            primaryID: AccessibilityID.vmConfigureSave,
             width: 680,
             minHeight: 560,
             idealHeight: 720,
@@ -162,8 +161,13 @@ struct VMConfigureSheetModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.sheet(item: Binding(get: { id.map(ConfigureTarget.init) }, set: { id = $0?.id })) { target in
-            if let vm = appState.virtualMachines.machine(target.id), let config = vm.config {
+            if VMSettingsFormModel.configureBlockedReason(for: appState.virtualMachines.machine(target.id)) == nil,
+               let vm = appState.virtualMachines.machine(target.id), let config = vm.config {
                 VMConfigureSheet(appState: appState, vm: vm, config: config) { id = nil }
+            } else {
+                // Gone or unreadable (also when it disappears while the sheet is open): close, never
+                // leave an empty sheet that can't be dismissed.
+                Color.clear.frame(width: 1, height: 1).onAppear { id = nil }
             }
         }
     }

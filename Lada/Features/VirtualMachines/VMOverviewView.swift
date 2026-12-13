@@ -180,8 +180,9 @@ struct VMOverviewView: View {
             .frame(minWidth: 150, alignment: .trailing)
             Button("Configure…") { configureID = row.id }
                 .controlSize(.small)
-                .disabled(service.machine(row.id)?.config == nil)
-                .help("Change \(row.name)'s CPUs, memory, network and options")
+                .disabled(VMSettingsFormModel.configureBlockedReason(for: service.machine(row.id)) != nil)
+                .help(VMSettingsFormModel.configureBlockedReason(for: service.machine(row.id))
+                      ?? "Change \(row.name)'s CPUs, memory, network and options")
                 .accessibilityIdentifier(AccessibilityID.vmOverviewConfigure)
             Button("Open") { appState.open(.virtualMachine(row.id)) }
                 .controlSize(.small)

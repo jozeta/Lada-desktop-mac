@@ -108,7 +108,7 @@ struct VMNetworkFields: View {
                     .textFieldStyle(.roundedBorder)
                     .font(NordicTheme.monoFontSmall)
                     .frame(maxWidth: 220)
-                    .disabled(!isEditable)
+                    .disabled(!isEditable || options.networkMode == .none)
                     .accessibilityIdentifier(AccessibilityID.vmFormMACAddress)
                 if let problem = options.problem(for: .macAddress, kind: kind, env: env) {
                     VMFieldNote(text: problem, tone: .problem)
@@ -335,6 +335,7 @@ struct VMNetworkEditorSheet: View {
             subtitle: "A private network for virtual machines. VMs on it reach each other and this Mac.",
             primaryTitle: "Create",
             problem: failure ?? service.problem(name: name, subnet: subnet, excluding: nil, containerSubnets: containerSubnets),
+            primaryID: AccessibilityID.vmNetworkCreateConfirm,
             width: 520,
             minHeight: 380,
             idealHeight: 460,
@@ -346,14 +347,21 @@ struct VMNetworkEditorSheet: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 280)
                     .accessibilityIdentifier(AccessibilityID.vmNetworkName)
+                if !name.isEmpty, let problem = VMNetworkStore.nameProblem(name, excluding: nil, existing: service.networks) {
+                    VMFieldNote(text: problem, tone: .problem)
+                }
             }
             NordicFormField(title: "IPv4 subnet",
-                            hint: "A private range from /\(VMNetworkStore.prefixLengths.lowerBound) to /\(VMNetworkStore.prefixLengths.upperBound) that no other VM or container network uses. This Mac takes the second address.") {
+                            hint: "A private range from /\(VMNetworkStore.prefixLengths.lowerBound) to /\(VMNetworkStore.prefixLengths.upperBound) that no other VM or container network uses. This Mac takes the first host address (x.x.x.1), the VMs' gateway.") {
                 TextField("192.168.70.0/24", text: $subnet)
                     .textFieldStyle(.roundedBorder)
                     .font(NordicTheme.monoFontSmall)
                     .frame(maxWidth: 220)
                     .accessibilityIdentifier(AccessibilityID.vmNetworkSubnet)
+                if let problem = VMNetworkStore.subnetProblem(subnet, excluding: nil, existing: service.networks,
+                                                              containerSubnets: containerSubnets) {
+                    VMFieldNote(text: problem, tone: .problem)
+                }
             }
             VMSwitchRow(title: "Internet access",
                         detail: internetAccess ? "Shared: the VMs reach the internet through this Mac."
@@ -383,17 +391,19 @@ struct VMNetworkEditorSheet: View {
 }
 
 extension VMFormEnvironment {
-    /// The environment from the app's live state. `excluding` is the VM being edited; the free
-    /// space is read only when a full-size disk is chosen.
+    /// The environment from the app's live state. `excluding` is the VM being edited. `macAddresses`
+    /// are other VMs' addresses when the caller already read them (reading them opens each VM's
+    /// MACAddress file, so views read them once); nil reads them now. The free space stays unknown:
+    /// callers read it when a full-size disk is chosen.
     @MainActor
-    static func current(_ appState: AppState, excluding id: UUID?, readFreeSpace: Bool = false) -> VMFormEnvironment {
+    static func current(_ appState: AppState, excluding id: UUID?, macAddresses: [String: String]? = nil) -> VMFormEnvironment {
         let networks = appState.vmNetworks
         return VMFormEnvironment(
             networks: networks.networks.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
             privateNetworksUnsupportedReason: networks.supportsPrivateNetworks ? nil : (networks.unsupportedReason ?? "Private VM networks need macOS 26 or later."),
             nestedVirtualizationSupported: appState.hostCapabilities?.nestedVirtualizationSupported ?? false,
-            macAddressesInUse: appState.virtualMachines.macAddressesInUse(excluding: id),
-            availableBytes: readFreeSpace ? VMBundle.availableBytes(at: VMBundle.defaultRoot()) : nil)
+            macAddressesInUse: macAddresses ?? appState.virtualMachines.macAddressesInUse(excluding: id),
+            availableBytes: nil)
     }
 }
 

@@ -30,8 +30,7 @@ struct CreateVMSheet: View {
     private var isLastStep: Bool { model.step == .review }
 
     private var env: VMFormEnvironment {
-        var env = VMFormEnvironment.current(appState, excluding: nil)
-        env.macAddressesInUse = macAddressesInUse
+        var env = VMFormEnvironment.current(appState, excluding: nil, macAddresses: macAddressesInUse)
         env.availableBytes = freeBytes
         return env
     }

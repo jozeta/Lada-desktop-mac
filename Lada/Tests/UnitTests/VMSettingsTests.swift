@@ -276,6 +276,18 @@ final class VMNetworkStoreTests: XCTestCase {
         XCTAssertEqual(IPv4.string(slash29.gateway), "172.16.5.9")
         XCTAssertEqual(IPv4.string(slash29.mask), "255.255.255.248")
         XCTAssertNil(VMNetworkStore.vmnetSubnet("192.168.70.0"))
+        let slash30 = try XCTUnwrap(VMNetworkStore.vmnetSubnet("192.168.70.4/30"))
+        XCTAssertEqual(IPv4.string(slash30.gateway), "192.168.70.5", "a /30 still has a first host")
+        XCTAssertEqual(IPv4.string(slash30.mask), "255.255.255.252")
+        XCTAssertNil(VMNetworkStore.vmnetSubnet("192.168.70.0/31"), "no usable host")
+        XCTAssertNil(VMNetworkStore.vmnetSubnet("192.168.70.1/32"), "no usable host")
+        for tiny in ["192.168.70.4/30", "192.168.70.0/31", "192.168.70.1/32"] {
+            XCTAssertEqual(VMNetworkStore.subnetProblem(tiny, excluding: nil, existing: [], containerSubnets: []),
+                           "Use a subnet from /16 to /29.", tiny)
+        }
+        XCTAssertNil(VMNetworkStore.nameProblem("lab", excluding: nil, existing: []))
+        XCTAssertNil(VMNetworkStore.subnetProblem("192.168.70.0/24", excluding: nil, existing: [], containerSubnets: []))
+        XCTAssertEqual(VMNetworkStore.nameProblem(" ", excluding: nil, existing: []), "Give the network a name.")
         XCTAssertEqual(VMNetwork(name: "lab", subnet: "192.168.70.0/24", internetAccess: true).gateway, "192.168.70.1")
         XCTAssertNil(VMNetwork(name: "lab", subnet: "192.168.70.0/24", internetAccess: false).gateway, "host-only: no router")
     }

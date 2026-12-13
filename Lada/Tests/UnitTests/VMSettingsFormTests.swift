@@ -91,6 +91,17 @@ final class VMOptionsFormTests: XCTestCase {
         XCTAssertNil(config.macAddress, "automatic")
     }
 
+    func testACustomMACIsIgnoredWithoutANetwork() {
+        var form = VMOptionsForm()
+        form.customMAC = true
+        form.macAddress = "not a mac"
+        form.networkMode = .none
+        XCTAssertNil(form.networkProblem(env: env()), "no network device, no MAC to check")
+        var config = linuxConfig()
+        form.apply(to: &config)
+        XCTAssertNil(config.macAddress)
+    }
+
     func testDisplayPresetsAndCustomBounds() {
         var form = VMOptionsForm()
         XCTAssertEqual(form.displayPreset, "1920 × 1200")
@@ -313,6 +324,16 @@ final class VMSettingsFormModelTests: XCTestCase {
     }
 
     private let env = VMFormEnvironment(networks: [], privateNetworksUnsupportedReason: nil, nestedVirtualizationSupported: true)
+
+    func testConfigureNeedsReadableSettings() {
+        let base = config()
+        XCTAssertNil(VMSettingsFormModel.configureBlockedReason(for: summary(base)))
+        XCTAssertNil(VMSettingsFormModel.configureBlockedReason(for: summary(base, state: .running)), "read-only, but it opens")
+        let damaged = VMSummary(id: UUID(), config: nil, bundleURL: URL(fileURLWithPath: "/tmp/x.ladavm"), damageReason: "config.json is unreadable")
+        XCTAssertEqual(VMSettingsFormModel.configureBlockedReason(for: damaged),
+                       "Its settings (config.json) can't be read, so there is nothing to configure.")
+        XCTAssertEqual(VMSettingsFormModel.configureBlockedReason(for: nil), "That virtual machine no longer exists.")
+    }
 
     func testAccessFollowsTheVMsState() {
         let base = config()

@@ -30,6 +30,7 @@ struct NordicSheet<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     init(icon: LadaIconKind, title: String, subtitle: String, primaryTitle: String, problem: String?, progress: String? = nil,
+         primaryID: String? = nil,
          width: CGFloat = 580, cancelTitle: String? = "Cancel", minHeight: CGFloat = 420, idealHeight: CGFloat = 620,
          onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void,
          @ViewBuilder content: @escaping () -> Content) {
@@ -39,6 +40,7 @@ struct NordicSheet<Content: View>: View {
         self.primaryTitle = primaryTitle
         self.problem = problem
         self.progress = progress
+        self.primaryID = primaryID
         self.width = width
         self.cancelTitle = cancelTitle
         self.minHeight = minHeight

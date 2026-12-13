@@ -112,6 +112,8 @@ public enum AccessibilityID {
     public static let vmFormSerialLog = "lada.vms.form.serialLog"
     public static let vmFormDiskAllocation = "lada.vms.form.diskAllocation"
     public static let vmConfigureButton = "lada.vms.configure"
+    public static let vmConfigureSettingsButton = "lada.vms.settings.configure"
+    public static let vmConfigureSave = "lada.vms.configure.save"
     public static let vmListConfigure = "lada.vms.list.configure"
     public static let vmOverviewConfigure = "lada.vmOverview.configure"
     public static let vmConfigureSheet = "lada.vms.configure.sheet"

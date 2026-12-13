@@ -25,7 +25,7 @@ struct VMNetworksCard: View {
     private var service: any VMNetworkService { appState.vmNetworks }
 
     var body: some View {
-        let availability = VMFormEnvironment.current(appState, excluding: nil).privateNetworkAvailability
+        let availability = VMFormEnvironment.current(appState, excluding: nil, macAddresses: [:]).privateNetworkAvailability
         let networks = service.networks.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {

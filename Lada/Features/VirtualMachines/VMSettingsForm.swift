@@ -157,7 +157,8 @@ struct VMOptionsForm: Equatable {
             guard let id = privateNetworkID, env.networks.contains(where: { $0.id == id }) else { return "Choose a VM network." }
             return nil
         case .macAddress:
-            guard customMAC else { return nil }
+            // Without a network device there is no MAC address to check (or store).
+            guard customMAC, networkMode != .none else { return nil }
             return ValidationUtils.macAddressProblem(macAddress, usedBy: env.macAddressesInUse)
         case .display:
             return VMConfigurationBuilder.displayProblem(width: displayWidth, height: displayHeight)
@@ -181,7 +182,7 @@ struct VMOptionsForm: Equatable {
 
     func apply(to config: inout VMConfig) {
         config.network = network ?? VMNetworkChoice.none
-        if customMAC {
+        if customMAC && networkMode != .none {
             let trimmed = macAddress.trimmingCharacters(in: .whitespacesAndNewlines)
             config.macAddress = ValidationUtils.normalizedMACAddress(trimmed) ?? trimmed
         } else {
@@ -229,6 +230,13 @@ struct VMSettingsFormModel: Equatable {
             case .readOnly: return "Stop the VM to change these settings."
             }
         }
+    }
+
+    /// Why Configure… can't open for this VM (gone, or its settings unreadable), or nil.
+    static func configureBlockedReason(for vm: VMSummary?) -> String? {
+        guard let vm else { return "That virtual machine no longer exists." }
+        guard vm.config != nil else { return "Its settings (config.json) can't be read, so there is nothing to configure." }
+        return nil
     }
 
     static func access(for vm: VMSummary) -> Access {

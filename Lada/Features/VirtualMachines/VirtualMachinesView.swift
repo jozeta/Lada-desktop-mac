@@ -140,7 +140,8 @@ public struct VirtualMachinesView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button("Configure…") { configureID = vm.id }
-                .disabled(vm.config == nil)
+                .disabled(VMSettingsFormModel.configureBlockedReason(for: vm) != nil)
+                .help(VMSettingsFormModel.configureBlockedReason(for: vm) ?? "Change this VM's settings")
                 .accessibilityIdentifier(AccessibilityID.vmListConfigure)
         }
     }

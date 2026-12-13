@@ -14,6 +14,7 @@ struct VMDetailView: View {
     @State private var duplicateName = ""
 
     private var service: any VirtualMachineService { appState.virtualMachines }
+    private var configureBlocked: String? { VMSettingsFormModel.configureBlockedReason(for: vm) }
     private var accent: Color { NordicTheme.accent(for: appState.preferences.accentThemeChoice) }
 
     var body: some View {
@@ -119,8 +120,9 @@ struct VMDetailView: View {
             Button(action: onConfigure) {
                 Label("Configure…", systemImage: "slider.horizontal.3")
             }
-            .help(vm.canChangeSettings ? "Change CPUs, memory, network, sharing and options"
-                                       : "See the settings; stop the VM to change them")
+            .disabled(configureBlocked != nil)
+            .help(configureBlocked ?? (vm.canChangeSettings ? "Change CPUs, memory, network, sharing and options"
+                                                            : "See the settings; stop the VM to change them"))
             .accessibilityIdentifier(AccessibilityID.vmConfigureButton)
             Menu {
                 Button("Duplicate…") {
@@ -263,6 +265,9 @@ struct VMDetailView: View {
                 Button("Configure…", action: onConfigure)
                     .buttonStyle(.borderless)
                     .font(.system(size: 11.5))
+                    .disabled(configureBlocked != nil)
+                    .help(configureBlocked ?? "Change this VM's settings")
+                    .accessibilityIdentifier(AccessibilityID.vmConfigureSettingsButton)
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 gridRow("Kind", config.kind.displayName)

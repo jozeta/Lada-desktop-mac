@@ -6,6 +6,17 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.25.1] - 2026-12-13
+
+### Fixed
+
+- Configure… is disabled, with the reason, for a VM whose settings (config.json) can't be read,
+  and its sheet closes if the VM is deleted while it's open (before, an empty sheet that couldn't
+  be closed appeared)
+- New VM Network: a problem with the name or subnet shows under that field; the hint says the Mac
+  takes the first host address (x.x.x.1), the VMs' gateway
+- A custom MAC address is neither checked nor stored when the VM's network is None
+
 ## [1.25.0] - 2026-12-13
 
 ### Added
