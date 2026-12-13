@@ -74,7 +74,7 @@ public enum VMGuestState: Equatable, Sendable {
 @MainActor
 public final class VMTelemetry: ObservableObject {
     public static let historyLength = 150
-    public static let interval: Duration = .seconds(2)
+    nonisolated public static let interval: Duration = .seconds(2)
     /// After a failed SSH connection, the next try waits this long.
     static let retryAfterFailure: TimeInterval = 15
 
@@ -335,6 +335,8 @@ public final class VMTelemetry: ObservableObject {
             return collected
         }
         guestInFlight.subtract(endpoints.map(\.0))
+        // Sampling stopped while reading: whatever came back isn't recorded (no state, no wait).
+        guard !Task.isCancelled else { return }
         for (id, result) in results { record(id, result, now: now) }
     }
 

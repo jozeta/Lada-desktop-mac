@@ -320,8 +320,8 @@ public enum VMQuickInstallNote {
     public static let stoppedEarly = "The installer stopped before finishing. Start the installer again, or click Finish Installation if Linux is installed."
     /// The installer wrote its marker but Låda didn't see the guest stop (it quit, or detaching failed).
     public static let finishedPending = "The installer finished. Starting the VM detaches the installer and the Quick Install volume first, or click Finish Installation."
-    /// How a note about Quick Install files that couldn't be deleted starts; such a note is only
-    /// true for the start that wrote it, so a scan drops it.
+    /// How a note about Quick Install files that couldn't be deleted starts; every scan drops it
+    /// and says it again only while the files are still there.
     public static let leftoverPrefix = "Låda couldn't delete the"
 }
 

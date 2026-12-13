@@ -45,10 +45,11 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let previous = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return entries.map { entry in
             var summary = VMSummary(entry: entry)
+            let busy = liveIDs.contains(entry.id) || previous[entry.id].map { [.installing, .starting, .downloading].contains($0.state) } == true
             if let old = previous[entry.id] {
-                // A leftover note is only true for the start that wrote it (the files may be gone).
-                summary.note = old.note?.hasPrefix(VMQuickInstallNote.leftoverPrefix) == true ? nil : old.note
-                if liveIDs.contains(entry.id) || [.installing, .starting, .downloading].contains(old.state) {
+                // A busy VM keeps its note; otherwise the leftover part is worked out again below.
+                summary.note = busy ? old.note : withoutLeftoverNote(old.note)
+                if busy {
                     summary.state = old.state
                     summary.progress = old.progress
                     summary.startedAt = old.startedAt
@@ -58,6 +59,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             }
             if summary.note == nil, !liveIDs.contains(entry.id), let ran = quickInstallRan(summary) {
                 summary.note = ran ? VMQuickInstallNote.finishedPending : VMQuickInstallNote.stoppedEarly
+            }
+            if !busy, let leftovers = removeQuickInstallLeftovers(bundle: VMBundle(url: entry.url)) {
+                summary.note = joinedNote([summary.note, leftovers])
             }
             return summary
         }
@@ -78,9 +82,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     enum QuickInstallStart: Equatable { case none, finishFirst, resetStatusDisk }
 
     /// A finished Quick Install whose volume or status disk is still there, because deleting it
-    /// failed: deleted now. Only at a start (and right after a finish), never from a scan, and
-    /// judged from the settings on disk: a VM still waiting for its image or with a seed attached
-    /// is left alone. Returns what couldn't be deleted, in plain words, or nil.
+    /// failed: deleted now (at every scan of a VM that isn't busy, and at a start). Judged from the
+    /// settings on disk, never a scan's copy: a VM still waiting for its image, with a seed
+    /// attached (`createBundle` writes that before the seed exists) or an installer is left alone.
+    /// Returns what couldn't be deleted, in plain words, or nil.
     nonisolated static func removeQuickInstallLeftovers(bundle: VMBundle) -> String? {
         guard let config = try? bundle.readConfig(), config.pendingImageID == nil,
               !config.quickInstallSeed, config.installerPath == nil else { return nil }
@@ -91,7 +96,19 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             if (try? fm.removeItem(at: url)) == nil { stuck.append(label) }
         }
         guard !stuck.isEmpty else { return nil }
-        return "\(VMQuickInstallNote.leftoverPrefix) \(stuck.joined(separator: " and ")) (\(bundle.url.lastPathComponent)); delete it by hand, it holds the password hash."
+        let why = stuck.contains("Quick Install volume") ? ", it holds the password hash" : ""
+        return "\(VMQuickInstallNote.leftoverPrefix) \(stuck.joined(separator: " and ")) (\(bundle.url.lastPathComponent)); delete it by hand\(why)."
+    }
+
+    /// A note without its leftover-files part (wherever it is in the note); nil when nothing is left.
+    nonisolated static func withoutLeftoverNote(_ note: String?) -> String? {
+        guard let note, let range = note.range(of: VMQuickInstallNote.leftoverPrefix) else { return note }
+        let rest = note[range.lowerBound...]
+        let end = rest.range(of: "delete it by hand")
+            .flatMap { hand in rest[hand.upperBound...].firstIndex(of: ".").map { rest.index(after: $0) } } ?? note.endIndex
+        let kept = (note[..<range.lowerBound] + note[end...]).trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "  ", with: " ")
+        return kept.isEmpty ? nil : kept
     }
 
     /// The parts of a start's note that apply, in order, as one line; nil when none.
@@ -321,7 +338,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             if let coldNote {
                 refresh()
                 // After a finish, its files may still be there: try once more and say so.
-                finishedNote = Self.removeQuickInstallLeftovers(bundle: bundle) ?? coldNote
+                finishedNote = Self.joinedNote([coldNote, Self.removeQuickInstallLeftovers(bundle: bundle)])
             }
         }
         update(id) { $0.state = .starting; $0.note = nil; $0.startedAt = Date() }

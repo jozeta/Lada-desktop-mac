@@ -6,6 +6,20 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.8] - 2026-12-13
+
+### Fixed
+
+- Leftover Quick Install files are retried at every scan of a VM that isn't running (judged from
+  its saved settings, so a VM being created or waiting for its image is left alone), and the
+  warning shows only while they are still there; it no longer repeats or lingers after a restore
+- The warning mentions the password hash only when the Quick Install volume is among the stuck
+  files
+- A guest read still under way when sampling stops is never recorded as a failure and doesn't
+  delay the next read
+- Correction to 1.34.6: a command cancelled before launch never starts; one cancelled while
+  launching is stopped at once
+
 ## [1.34.7] - 2026-12-13
 
 ### Fixed
@@ -30,7 +44,7 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
   the VM says so if it still can't be
 - Streamed lines (logs, builds) arrive in order and all of them before the command counts as
   finished
-- A command cancelled before launch never starts; one cancelled while launching is stopped at once
+- A cancelled command never starts, also when it is cancelled while being launched
 - SIGKILL after a stop goes only to a command that hasn't exited (tracked by Låda, not by pid)
 - A VM workspace opened after the last check is checked too, so a deleted VM's shell still ends
 - The total guest charts let a VM's latest reading stand in for up to 1.5 times that VM's own

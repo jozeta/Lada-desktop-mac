@@ -98,6 +98,9 @@ public final class MockVMGuestShell: VMGuestShell, @unchecked Sendable {
     public var procOverride: String?
     /// When set, every call throws this (e.g. a `CancellationError`).
     public var thrown: Error?
+    /// When set, every call takes this long and answers anyway, also when cancelled (like an ssh
+    /// read whose answer was already on its way).
+    public var delay: Duration?
     public private(set) var commands: [[String]] = []
 
     public init() {}
@@ -119,6 +122,7 @@ public final class MockVMGuestShell: VMGuestShell, @unchecked Sendable {
             if command == VMGuestProc.command { reads += 1 }
             return (self.failure, self.thrown, reads)
         }
+        if let delay { try? await Task.sleep(for: delay) }
         if let thrown { throw thrown }
         if let failure { return Self.result(status: 255, stdout: "", stderr: failure) }
         if command == VMGuestProc.command {

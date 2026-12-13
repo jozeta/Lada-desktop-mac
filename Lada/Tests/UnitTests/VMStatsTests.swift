@@ -880,6 +880,27 @@ final class VMTelemetryTests: XCTestCase {
         XCTAssertEqual(telemetry.guestState(for: vm.id), .connected)
     }
 
+    /// Sampling stopped while a read was under way: its late answer isn't recorded either.
+    func testAReadCancelledMidFlightIsNotRecorded() async throws {
+        let vm = makeVM(1)
+        vms = [vm]
+        addresses = [vm.id: "192.168.64.9"]
+        shell.failure = "lada@192.168.64.9: Permission denied (publickey)."
+        shell.delay = .seconds(5)
+        let telemetry = makeTelemetry()
+        let tick = Task { await telemetry.tick(now: Date(timeIntervalSince1970: 0)) }
+        for _ in 0..<10_000 where shell.commands.isEmpty { await Task.yield() }
+        XCTAssertFalse(shell.commands.isEmpty, "the read started")
+        tick.cancel()
+        await tick.value
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .connecting, "no failure recorded")
+        shell.failure = nil
+        shell.delay = nil
+        let tries = shell.commands.count
+        await telemetry.tick(now: Date(timeIntervalSince1970: 2))
+        XCTAssertGreaterThan(shell.commands.count, tries, "no retry delay")
+    }
+
     func testAFailedConnectionSaysWhyAndWaitsBeforeTryingAgain() async throws {
         let vm = makeVM(1)
         vms = [vm]
