@@ -563,7 +563,7 @@ struct NetworkMapView: View {
             }
             .font(.system(size: 11))
             if zone.kind == .containerNetwork, !zone.hasUplink {
-                Text(NetworkModel.internalOutboundNote).font(.system(size: 10.5)).foregroundStyle(NordicTheme.statusAmber)
+                Text(NetworkModel.internalOutboundNote).font(.system(size: 10.5)).foregroundStyle(NordicTheme.secondaryText)
             }
         }
         .padding(12)

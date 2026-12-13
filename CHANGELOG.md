@@ -6,6 +6,22 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.32.1] - 2026-12-13
+
+### Fixed
+
+- Activity → Verify follows the chain itself across the monthly files instead of their names, and
+  never reports a log with a file dated in the future as intact: it says the log can't be fully
+  verified and names the file. A future-dated file whose entries were edited, or one renamed to a
+  future month, is no longer accepted as a side branch
+- The activity log records its first entry (`activity-genesis`), so a log replaced by a new chain
+  is reported. Removing whole oldest month files still can't be told from retention
+- A second Quit (or an update) while Låda waits for a VM snapshot is ignored and brings the
+  waiting window forward, instead of asking again and answering the first Quit twice
+- The internal network note now says what was measured on container 1.7.1: containers on an
+  `--internal` network reached no outside address and got no DNS answers (it said outbound TCP
+  still worked, apple/container #2062)
+
 ## [1.32.0] - 2026-12-13
 
 ### Added

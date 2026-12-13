@@ -25,12 +25,39 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let appState, !appState.virtualMachinesSettledForQuit else { return .terminateNow }
         let service = appState.virtualMachines
+        return Self.terminateReply(service, inFlight: Self.quitInFlight,
+                                   ask: { Self.askAboutActiveMachines($0, purpose: .quit) },
+                                   settle: { await Self.settleActiveMachines(service, choice: $0) },
+                                   reply: { NSApp.reply(toApplicationShouldTerminate: $0) })
+    }
+
+    /// The one quit or update settling the VMs.
+    static let quitInFlight = QuitInFlight()
+
+    /// Asks about running VMs and settles them as chosen, replying once. A second Quit while the
+    /// first still waits (for a snapshot, say) is refused and brings the waiting window forward, so
+    /// there is never a second question or a second reply.
+    static func terminateReply(_ service: any VirtualMachineService, inFlight: QuitInFlight,
+                               ask: ([VMSummary]) -> ActiveMachinesChoice,
+                               settle: @escaping @MainActor (ActiveMachinesChoice) async -> Bool,
+                               reply: @escaping @MainActor (Bool) -> Void) -> NSApplication.TerminateReply {
+        guard !inFlight.active else {
+            SnapshotWaitPanel.bringForward()
+            return .terminateCancel
+        }
         let active = service.activeMachines
         guard !active.isEmpty else { return .terminateNow }
-
-        let choice = Self.askAboutActiveMachines(active, purpose: .quit)
-        guard choice != .cancel else { return .terminateCancel }
-        Task { NSApp.reply(toApplicationShouldTerminate: await Self.settleActiveMachines(service, choice: choice)) }
+        _ = inFlight.begin()
+        let choice = ask(active)
+        guard choice != .cancel else {
+            inFlight.end()
+            return .terminateCancel
+        }
+        Task {
+            let quit = await settle(choice)
+            inFlight.end()
+            reply(quit)
+        }
         return .terminateLater
     }
 
@@ -84,9 +111,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Before an update replaces Låda: asks about running VMs and saves or stops them. False
     /// when the user cancels, so nothing is installed.
-    static func prepareActiveMachinesForUpdate(_ service: any VirtualMachineService) async -> Bool {
+    static func prepareActiveMachinesForUpdate(_ service: any VirtualMachineService,
+                                               inFlight: QuitInFlight = quitInFlight) async -> Bool {
         let active = service.activeMachines
         guard !active.isEmpty else { return true }
+        // A quit is already settling the VMs.
+        guard inFlight.begin() else {
+            SnapshotWaitPanel.bringForward()
+            return false
+        }
+        defer { inFlight.end() }
         let choice = askAboutActiveMachines(active, purpose: .update)
         return await settleActiveMachines(service, choice: choice)
     }

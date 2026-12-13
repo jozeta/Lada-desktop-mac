@@ -38,11 +38,34 @@ public protocol SnapshotWaitPresenter: AnyObject {
     func askAfterTimeout(_ names: [String]) async -> SnapshotWaitDecision
 }
 
+/// Whether a quit (or an update) is settling the running VMs right now.
+@MainActor
+final class QuitInFlight {
+    private(set) var active = false
+
+    /// False when one is already in flight.
+    func begin() -> Bool {
+        guard !active else { return false }
+        active = true
+        return true
+    }
+
+    func end() { active = false }
+}
+
 /// A small window with a spinner and Cancel, and an alert when the wait runs out.
 @MainActor
 final class SnapshotWaitPanel: SnapshotWaitPresenter {
     private var panel: NSPanel?
     private(set) var cancelRequested = false
+    private static weak var shown: SnapshotWaitPanel?
+
+    /// A second Quit while waiting: show the waiting window again.
+    static func bringForward() {
+        guard let panel = shown?.panel else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
 
     func showProgress(_ names: [String]) {
         let view = SnapshotWaitView(text: SnapshotWaitDecision.progressText(names)) { [weak self] in
@@ -57,6 +80,7 @@ final class SnapshotWaitPanel: SnapshotWaitPresenter {
         panel.center()
         panel.makeKeyAndOrderFront(nil)
         self.panel = panel
+        Self.shown = self
     }
 
     func hideProgress() {

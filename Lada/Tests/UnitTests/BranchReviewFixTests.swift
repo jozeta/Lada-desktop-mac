@@ -160,6 +160,56 @@ final class QuitSnapshotWaitTests: XCTestCase {
     }
 }
 
+// MARK: - A second Quit while the first one waits
+
+@MainActor
+final class QuitInFlightTests: XCTestCase {
+    func testASecondQuitWhileTheFirstWaitsIsRefusedAndRepliedOnce() async throws {
+        let service = MockVirtualMachineService.withSampleMachines(networks: MockVMNetworkService())
+        XCTAssertFalse(service.activeMachines.isEmpty)
+        let inFlight = QuitInFlight()
+        var asked = 0
+        var replies: [Bool] = []
+        var release: CheckedContinuation<Void, Never>?
+        func quit() -> NSApplication.TerminateReply {
+            AppDelegate.terminateReply(service, inFlight: inFlight,
+                                       ask: { _ in asked += 1; return .save },
+                                       settle: { _ in
+                                           await withCheckedContinuation { release = $0 }
+                                           return true
+                                       },
+                                       reply: { replies.append($0) })
+        }
+
+        XCTAssertEqual(quit(), .terminateLater)
+        while release == nil { await Task.yield() }
+        XCTAssertEqual(quit(), .terminateCancel, "a second Quit while waiting")
+        XCTAssertEqual(asked, 1, "no second Save / Stop question")
+        release?.resume()
+        while replies.isEmpty { await Task.yield() }
+        XCTAssertEqual(replies, [true])
+        XCTAssertFalse(inFlight.active)
+    }
+
+    func testCancellingTheQuestionEndsTheQuit() {
+        let service = MockVirtualMachineService.withSampleMachines(networks: MockVMNetworkService())
+        let inFlight = QuitInFlight()
+        let reply = AppDelegate.terminateReply(service, inFlight: inFlight, ask: { _ in .cancel },
+                                               settle: { _ in true }, reply: { _ in XCTFail("no reply after Cancel") })
+        XCTAssertEqual(reply, .terminateCancel)
+        XCTAssertFalse(inFlight.active)
+    }
+
+    func testAnUpdateWhileAQuitWaitsIsRefused() async {
+        let service = MockVirtualMachineService.withSampleMachines(networks: MockVMNetworkService())
+        let inFlight = QuitInFlight()
+        XCTAssertTrue(inFlight.begin())
+        let ok = await AppDelegate.prepareActiveMachinesForUpdate(service, inFlight: inFlight)
+        XCTAssertFalse(ok)
+        XCTAssertTrue(inFlight.active, "the waiting quit still owns it")
+    }
+}
+
 // MARK: - I2, N2: duplicating
 
 @MainActor
@@ -277,26 +327,109 @@ final class ActivityFutureMonthTests: XCTestCase {
         let storage = FileActivityLogStorage(folder: folder)
         XCTAssertEqual(try storage.months(), ["2026-12", "2027-06"])
         XCTAssertEqual(try storage.lines(month: "2027-06").count, 2, "later entries aren't captured by the future file")
+        // Every line follows the one written before it, but a file dated in the future is never "intact".
         let result = await log(at: today).verify()
-        XCTAssertEqual(result, .intact(entries: 5))
+        XCTAssertEqual(result, .futureDated(files: ["activity-2027-06.jsonl"], entries: 5))
+        XCTAssertFalse(result.isIntact)
+        XCTAssertTrue(result.message.contains("activity-2027-06.jsonl"), result.message)
     }
 
-    func testVerifyIsIntactRightAfterTheClockIsFixed() async {
+    func testRightAfterTheClockIsFixedTheFutureFileIsNamed() async {
         await record("before", at: today)
         await record("clock ahead", at: ahead)
         let result = await log(at: today).verify()
-        XCTAssertEqual(result, .intact(entries: 2))
+        XCTAssertEqual(result, .futureDated(files: ["activity-2027-06.jsonl"], entries: 2))
     }
 
-    func testAClockSetBackBeforeEveryFileStillVerifies() async {
+    func testAllFilesFutureDatedIsNotIntact() async {
         await record("first", at: ahead)
         await record("second", at: ahead)
         await record("clock back", at: today)
         let result = await log(at: today).verify()
+        XCTAssertFalse(result.isIntact, "\(result)")
+    }
+
+    func testARenamedToFutureFileWithAnEditedTailIsNotIntact() async throws {
+        await record("one", at: today)
+        await record("two", at: today)
+        await record("three", at: today)
+        let fm = FileManager.default
+        try fm.moveItem(at: folder.appendingPathComponent("activity-2026-12.jsonl"),
+                        to: folder.appendingPathComponent("activity-2027-06.jsonl"))
+        await record("after the rename", at: today)
+        let url = folder.appendingPathComponent("activity-2027-06.jsonl")
+        let text = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "three", with: "THREE")
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        let result = await log(at: today).verify()
+        guard case .broken = result else { return XCTFail("\(result)") }
+    }
+
+    func testAnUntouchedRenamedToFutureFileIsStillNotIntact() async throws {
+        await record("one", at: today)
+        await record("two", at: today)
+        try FileManager.default.moveItem(at: folder.appendingPathComponent("activity-2026-12.jsonl"),
+                                         to: folder.appendingPathComponent("activity-2027-06.jsonl"))
+        await record("after the rename", at: today)
+        let result = await log(at: today).verify()
+        XCTAssertEqual(result, .futureDated(files: ["activity-2027-06.jsonl"], entries: 3))
+    }
+
+    func testANormalMonthRolloverIsIntact() async {
+        let lastOfNovember = Date(timeIntervalSince1970: 1_796_083_199)   // 2026-11-30T23:59:59Z
+        await record("november", at: lastOfNovember)
+        await record("december 1", at: today)
+        await record("december 2", at: today)
+        let result = await log(at: today).verify()
         XCTAssertEqual(result, .intact(entries: 3))
     }
 
-    func testAnEditedBranchEntryIsStillReported() async throws {
+    func testAChainStartedAgainIsDetected() async throws {
+        await record("first ever", at: today)
+        await record("second", at: today)
+        // Replace the whole log with a new chain (the head and every file), keeping the genesis.
+        let storage = FileActivityLogStorage(folder: folder)
+        try storage.deleteMonth("2026-12")
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("activity-head"))
+        await record("forged first", at: today)
+        let result = await log(at: today).verify()
+        guard case .broken = result else { return XCTFail("\(result)") }
+    }
+
+    func testDeleteLogStartsANewGenesis() async throws {
+        await record("first", at: today)
+        try await log(at: today).deleteAll()
+        await record("new first", at: today)
+        let result = await log(at: today).verify()
+        XCTAssertEqual(result, .intact(entries: 1))
+    }
+
+    func testALogFromBeforeTheGenesisFileGetsOneFromItsFirstEntry() async throws {
+        await record("first", at: today)
+        await record("second", at: today)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("activity-genesis"))
+        await record("third", at: today)
+        let storage = FileActivityLogStorage(folder: folder)
+        let first = try XCTUnwrap(storage.lines(month: "2026-12").first)
+        XCTAssertEqual(storage.readGenesis(), ActivityAuditLog.hash(first))
+        let result = await log(at: today).verify()
+        XCTAssertEqual(result, .intact(entries: 3))
+    }
+
+    func testAHeadOneBehindAFutureFileIsRepaired() async throws {
+        await record("before", at: today)
+        await record("clock ahead", at: ahead)
+        await record("fixed 1", at: today)
+        // Låda stopped after writing "fixed 1", before the head: the head is one entry behind, and
+        // that entry is in this month's file, not the newest-named one.
+        let storage = FileActivityLogStorage(folder: folder)
+        let ahead = try XCTUnwrap(storage.lines(month: "2027-06").first)
+        try storage.writeHead(ActivityAuditLog.hash(ahead))
+        await record("fixed 2", at: today)
+        let result = await log(at: today).verify()
+        XCTAssertEqual(result, .futureDated(files: ["activity-2027-06.jsonl"], entries: 4))
+    }
+
+    func testAnEditedEntryInAFutureFileIsReported() async throws {
         await record("before", at: today)
         await record("clock ahead 1", at: ahead)
         await record("clock ahead 2", at: ahead)

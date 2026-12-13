@@ -127,8 +127,7 @@ final class FeatureRoundBatch1Tests: XCTestCase {
     func testInternalNetworkIsRecognisedFromItsMode() {
         XCTAssertTrue(NetworkModel(id: "n", mode: "hostOnly", ipv4Subnet: "10.0.0.0/24").isInternal)
         XCTAssertFalse(NetworkModel(id: "n", mode: "nat", ipv4Subnet: "10.0.0.0/24").isInternal)
-        XCTAssertEqual(NetworkModel.internalOutboundNote,
-                       "Outbound TCP still works on container ≤ 1.7.1 (apple/container #2062)")
+        XCTAssertEqual(NetworkModel.internalOutboundNote, "Checked on container 1.7.1: containers on an internal network reached no outside address (TCP, HTTP and ping) and got no DNS answers. apple/container #2062 reported outbound TCP getting through on internal networks.")
     }
 
     // MARK: Build options

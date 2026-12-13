@@ -80,7 +80,9 @@ extension NetworkModel {
         ["hostonly", "host-only", "internal"].contains(mode.lowercased())
     }
 
-    public static let internalOutboundNote = "Outbound TCP still works on container ≤ 1.7.1 (apple/container #2062)"
+    /// Measured on this Mac with container 1.7.1 (a throwaway Alpine container on a throwaway
+    /// `--internal` network, 2026-12-13).
+    public static let internalOutboundNote = "Checked on container 1.7.1: containers on an internal network reached no outside address (TCP, HTTP and ping) and got no DNS answers. apple/container #2062 reported outbound TCP getting through on internal networks."
 }
 
 // MARK: - Advanced build options

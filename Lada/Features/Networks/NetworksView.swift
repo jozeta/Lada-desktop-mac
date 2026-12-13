@@ -274,9 +274,9 @@ public struct NetworksView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if network.isInternal {
-                        Label(NetworkModel.internalOutboundNote, systemImage: "exclamationmark.triangle")
+                        Label(NetworkModel.internalOutboundNote, systemImage: "info.circle")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(NordicTheme.statusAmber)
+                            .foregroundStyle(NordicTheme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier(AccessibilityID.networkInternalNote)
                     }
@@ -388,7 +388,7 @@ public struct NetworksView: View {
                             .font(.system(size: 11)).foregroundStyle(NordicTheme.secondaryText)
                         if createInternal {
                             Text(NetworkModel.internalOutboundNote)
-                                .font(.system(size: 11)).foregroundStyle(NordicTheme.statusAmber)
+                                .font(.system(size: 11)).foregroundStyle(NordicTheme.secondaryText)
                                 .accessibilityIdentifier(AccessibilityID.networkInternalNote)
                         }
                     }

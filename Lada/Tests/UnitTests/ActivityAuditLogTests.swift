@@ -91,7 +91,7 @@ final class ActivityAuditLogTests: XCTestCase {
 
         XCTAssertEqual(try storage.months(), ["2026-11", "2026-12"])
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
-        XCTAssertEqual(names, [".lock", "activity-2026-11.jsonl", "activity-2026-12.jsonl", "activity-head"])
+        XCTAssertEqual(names, [".lock", "activity-2026-11.jsonl", "activity-2026-12.jsonl", "activity-genesis", "activity-head"])
         let folderMode = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
         XCTAssertEqual(folderMode, 0o700)
         for name in names {
