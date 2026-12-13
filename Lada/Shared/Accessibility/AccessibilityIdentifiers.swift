@@ -134,6 +134,8 @@ public enum AccessibilityID {
     public static let vmLibraryAddCustom = "lada.vmLibrary.addCustom"
     public static let vmLibraryShowInFinder = "lada.vmLibrary.showInFinder"
     public static let vmLibraryConfirmDelete = "lada.vmLibrary.confirmDelete"
+    public static let vmLibraryUnsupported = "lada.vmLibrary.unsupported"
+    public static let vmLibraryUnsupportedLink = "lada.vmLibrary.unsupported.link"
     public static let vmPendingDelete = "lada.vms.pendingDelete"
     public static let vmOverviewPage = "lada.vmOverview.page"
     public static let vmOverviewNewVM = "lada.vmOverview.newVM"

@@ -833,7 +833,7 @@ public struct ContainerCreateRequest: Codable, Sendable, Equatable {
         if let at = repo.firstIndex(of: "@") { repo = String(repo[..<at]) }
         if let slash = repo.lastIndex(of: "/") { repo = String(repo[repo.index(after: slash)...]) }
         if let colon = repo.firstIndex(of: ":") { repo = String(repo[..<colon]) }
-        return ["alpine", "ubuntu", "debian", "busybox", "fedora", "golang", "rust", "swift", "python", "node", "ruby", "php", "eclipse-temurin"].contains(repo)
+        return ["alpine", "ubuntu", "debian", "busybox", "fedora", "golang", "rust", "swift", "python", "node", "ruby", "php", "eclipse-temurin", "kali-rolling"].contains(repo)
     }
 
     /// Generates the exact `container` CLI argument array (`run -d` or `create`)

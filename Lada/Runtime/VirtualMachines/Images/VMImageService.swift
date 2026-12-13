@@ -117,13 +117,25 @@ enum VMImageCatalogComposer {
 
     /// A catalog entry for the file a checksum list named. The size is filled in later from a HEAD
     /// request, if the server reports one.
-    static func linuxEntry(source: LinuxImageSource, fileName: String, sha256: String) -> VMImageCatalogEntry {
+    /// `folder`: where the checksum file was found after a publisher's redirect (NixOS), else the
+    /// source's own folder.
+    static func linuxEntry(source: LinuxImageSource, fileName: String, hash: String, folder: URL? = nil) -> VMImageCatalogEntry {
         let stripped = fileName.replacingOccurrences(of: "aarch64", with: "").replacingOccurrences(of: "arm64", with: "")
         let version = stripped.range(of: #"\d+(?:[.-]\d+)*"#, options: .regularExpression).map { String(stripped[$0]) } ?? ""
         return VMImageCatalogEntry(
             id: source.id, kind: .linux, displayName: source.displayName, version: version, build: nil,
-            downloadURL: source.folderURL.appendingPathComponent(fileName), fileName: fileName,
-            sizeBytes: nil, checksum: .sha256(sha256))
+            downloadURL: (folder ?? source.folderURL).appendingPathComponent(fileName), fileName: fileName,
+            sizeBytes: nil, checksum: source.algorithm == .sha512 ? .sha512(hash) : .sha256(hash))
+    }
+
+    /// The newest file of a folder listing whose whole name matches `pattern` (Alpine's releases).
+    /// Links into other folders are ignored.
+    static func newestFile(inFolderListing html: String, matching pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"href="(?:\./)?([A-Za-z0-9._+-]+)""#) else { return nil }
+        let names = regex.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap { match in
+            Range(match.range(at: 1), in: html).map { String(html[$0]) }
+        }
+        return LinuxCatalogResolver.newest(in: names.map { ($0, "") }, matching: pattern)?.fileName
     }
 }
 
@@ -140,21 +152,32 @@ enum VMImageNetworkPolicy {
 
     static let allowedHosts: Set<String> = [
         "mesu.apple.com", "updates.cdn-apple.com", "cdimage.ubuntu.com",
-        "dl.fedoraproject.org", "cdimage.debian.org"
+        "dl.fedoraproject.org", "cdimage.debian.org", "download.rockylinux.org", "repo.almalinux.org",
+        "download.opensuse.org", "dl-cdn.alpinelinux.org", "kali.download", "channels.nixos.org", "releases.nixos.org"
     ]
     /// Hosts that hand image downloads out to HTTPS mirrors elsewhere.
-    static let mirrorRedirectHosts: Set<String> = ["cdimage.debian.org"]
+    static let mirrorRedirectHosts: Set<String> = ["cdimage.debian.org", "download.opensuse.org"]
+    /// The only redirects a checksum file may follow: within one publisher's own servers (NixOS's
+    /// channel names its current release folder; openSUSE's "Current" names the dated snapshot).
+    static let trustAnchorRedirects: [String: Set<String>] = [
+        "channels.nixos.org": ["releases.nixos.org"],
+        "download.opensuse.org": ["download.opensuse.org"]
+    ]
 
     static func allows(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
         return allowedHosts.contains(host)
     }
 
-    /// A redirect is HTTPS only. Trust anchors follow none; an image may go to any HTTPS mirror
-    /// when the request started at a mirror-handing host, else only to an allowed host.
+    /// A redirect is HTTPS only. Trust anchors follow only `trustAnchorRedirects`; an image may go
+    /// to any HTTPS mirror when the request started at a mirror-handing host, else only to an allowed host.
     static func allowsRedirect(from original: URL?, to target: URL?, purpose: Purpose) -> Bool {
-        guard purpose == .image, let target, target.scheme?.lowercased() == "https",
+        guard let target, target.scheme?.lowercased() == "https",
               let host = target.host?.lowercased(), !host.isEmpty else { return false }
+        if purpose == .trustAnchor {
+            guard original?.scheme?.lowercased() == "https", let origin = original?.host?.lowercased() else { return false }
+            return trustAnchorRedirects[origin]?.contains(host) == true
+        }
         if let origin = original?.host?.lowercased(), original?.scheme?.lowercased() == "https",
            mirrorRedirectHosts.contains(origin) {
             return true

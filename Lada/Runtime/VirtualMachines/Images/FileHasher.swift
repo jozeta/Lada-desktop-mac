@@ -19,6 +19,11 @@ enum FileHasher {
             try stream(handle, isCancelled) { hasher.update(data: $0) }
             digest = hex(of: hasher.finalize())
             expected = value
+        case .sha512(let value):
+            var hasher = SHA512()
+            try stream(handle, isCancelled) { hasher.update(data: $0) }
+            digest = hex(of: hasher.finalize())
+            expected = value
         case .sha1(let value):
             var hasher = Insecure.SHA1()
             try stream(handle, isCancelled) { hasher.update(data: $0) }

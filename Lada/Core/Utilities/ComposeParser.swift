@@ -91,6 +91,8 @@ public struct ParsedComposeStack: Sendable, Equatable {
     public var unsupportedKeys: [String]
     /// Sizes given in the file for named volumes (`driver_opts: size:`), by volume name.
     public var volumeSizes: [String: String]
+    /// Top-level networks with `internal: true`.
+    public var internalNetworks: [String]
 
     public init(
         projectName: String,
@@ -99,7 +101,8 @@ public struct ParsedComposeStack: Sendable, Equatable {
         declaredVolumes: [String] = [],
         warnings: [String] = [],
         unsupportedKeys: [String] = [],
-        volumeSizes: [String: String] = [:]
+        volumeSizes: [String: String] = [:],
+        internalNetworks: [String] = []
     ) {
         self.projectName = projectName
         self.services = services
@@ -108,10 +111,23 @@ public struct ParsedComposeStack: Sendable, Equatable {
         self.warnings = warnings
         self.unsupportedKeys = unsupportedKeys
         self.volumeSizes = volumeSizes
+        self.internalNetworks = internalNetworks
     }
 
     /// The stack's own network, named the way Compose names it: `<project>_default`.
     public var networkName: String { "\(projectName)_default" }
+
+    /// Låda puts a stack on one network, so it is internal (host-only, `--internal`) only when
+    /// every network the file declares is.
+    public var usesInternalNetwork: Bool {
+        !declaredNetworks.isEmpty && declaredNetworks.allSatisfy(internalNetworks.contains)
+    }
+
+    public func networkCreateRequest(name: String) -> NetworkCreateRequest {
+        NetworkCreateRequest(
+            name: name, isInternal: usesInternalNetwork,
+            labels: [KeyValueEntry(key: "com.lada.compose.project", value: projectName)])
+    }
 
     /// `volume create` for a named volume: a size only when the file gives one, otherwise the
     /// runtime's default.
@@ -149,6 +165,8 @@ public struct ComposeStackTemplate: Identifiable, Sendable {
     public let subtitle: String
     public let projectName: String
     public let yamlContent: String
+    /// Intentionally vulnerable (a training target); its card says so and its network is internal.
+    public var isVulnerableLab = false
 
     public static let allTemplates: [ComposeStackTemplate] = [
         ComposeStackTemplate(
@@ -1017,6 +1035,147 @@ public struct ComposeStackTemplate: Identifiable, Sendable {
                 depends_on:
                   - app
             """
+        ),
+        ComposeStackTemplate(
+            id: "vulnerable-web-lab",
+            title: "Vulnerable web lab (Juice Shop + DVWA + ZAP)",
+            subtitle: "Intentionally vulnerable: Juice Shop, DVWA and ZAP on an internal network, reachable from this Mac only",
+            projectName: "vuln-lab",
+            yamlContent: """
+            name: vuln-lab
+
+            # Intentionally vulnerable training targets. Keep them on the internal network below and
+            # never publish their ports beyond 127.0.0.1.
+            services:
+              juice-shop:
+                image: docker.io/bkimminich/juice-shop:v20.5.0
+                container_name: vuln-lab-juice-shop
+                ports:
+                  - "127.0.0.1:3010:3000"
+
+              dvwa-db:
+                image: docker.io/library/mariadb:11.8
+                container_name: vuln-lab-dvwa-db
+                command: --datadir=/var/lib/mysql/data
+                environment:
+                  MARIADB_ROOT_PASSWORD: {{secret:root}}
+                  MARIADB_DATABASE: dvwa
+                  MARIADB_USER: dvwa
+                  MARIADB_PASSWORD: {{secret:dvwa}}
+                volumes:
+                  - dvwa_db:/var/lib/mysql
+
+              dvwa:
+                image: ghcr.io/digininja/dvwa:5c41a21
+                container_name: vuln-lab-dvwa
+                ports:
+                  - "127.0.0.1:4280:80"
+                environment:
+                  DB_SERVER: dvwa-db
+                  DB_DATABASE: dvwa
+                  DB_USER: dvwa
+                  DB_PASSWORD: {{secret:dvwa}}
+                depends_on:
+                  - dvwa-db
+
+              zap:
+                image: docker.io/zaproxy/zap-stable:2.17.1
+                container_name: vuln-lab-zap
+                command: zap-webswing.sh
+                mem_limit: 2g
+                ports:
+                  - "127.0.0.1:8075:8080"
+
+            networks:
+              default:
+                internal: true
+
+            volumes:
+              dvwa_db:
+            """,
+            isVulnerableLab: true
+        ),
+        ComposeStackTemplate(
+            id: "security-scanners",
+            title: "Security scanners (Trivy + Nuclei + Gitleaks + Nmap)",
+            subtitle: "A Trivy server on port 4955 with Nuclei, Gitleaks and Nmap ready in the Terminal tab",
+            projectName: "sec-scan",
+            yamlContent: """
+            name: sec-scan
+
+            # The command-line tools sleep so their containers stay up: open one in the Terminal tab
+            # and run the tool there. Copy files to scan into /work with the Files tab (a volume
+            # attaches to one running container, so each tool has its own).
+            services:
+              trivy:
+                image: docker.io/aquasec/trivy:0.77.0
+                container_name: sec-scan-trivy
+                command: server --listen 0.0.0.0:4954
+                ports:
+                  - "127.0.0.1:4955:4954"
+                volumes:
+                  - trivy_cache:/root/.cache
+
+              nuclei:
+                image: docker.io/projectdiscovery/nuclei:v3.11.1
+                container_name: sec-scan-nuclei
+                entrypoint: ["sleep"]
+                command: ["infinity"]
+                volumes:
+                  - nuclei_work:/work
+
+              gitleaks:
+                image: docker.io/zricethezav/gitleaks:v8.30.1
+                container_name: sec-scan-gitleaks
+                entrypoint: ["sleep"]
+                command: ["infinity"]
+                volumes:
+                  - gitleaks_work:/work
+
+              nmap:
+                image: docker.io/instrumentisto/nmap:7.98
+                container_name: sec-scan-nmap
+                entrypoint: ["sleep"]
+                command: ["infinity"]
+
+            volumes:
+              trivy_cache:
+              nuclei_work:
+              gitleaks_work:
+            """
+        ),
+        ComposeStackTemplate(
+            id: "network-forensics",
+            title: "Network forensics (Zeek + Suricata)",
+            subtitle: "Zeek and Suricata for packet captures, each with a /pcap volume, ready in the Terminal tab",
+            projectName: "net-forensics",
+            yamlContent: """
+            name: net-forensics
+
+            # Copy a capture into a tool's /pcap with the Files tab, then run `zeek -r /pcap/<file>`
+            # or `suricata -r /pcap/<file> -l /pcap` in its Terminal tab. A volume attaches to one
+            # running container, so each tool has its own.
+            services:
+              zeek:
+                image: docker.io/zeek/zeek:9.0.2
+                container_name: net-forensics-zeek
+                entrypoint: ["sleep"]
+                command: ["infinity"]
+                volumes:
+                  - zeek_pcap:/pcap
+
+              suricata:
+                image: docker.io/jasonish/suricata:8.0.8
+                container_name: net-forensics-suricata
+                entrypoint: ["sleep"]
+                command: ["infinity"]
+                volumes:
+                  - suricata_pcap:/pcap
+
+            volumes:
+              zeek_pcap:
+              suricata_pcap:
+            """
         )
     ]
 
@@ -1073,6 +1232,8 @@ public enum ComposeParser {
         var warnings: [String] = []
         var unsupportedKeys: [String] = []
         var volumeSizes: [String: String] = [:]
+        var internalNetworks: [String] = []
+        var currentNetwork: String?
 
         enum TopSection {
             case none
@@ -1238,6 +1399,7 @@ public enum ComposeParser {
                 subSection = .none
                 sectionNameIndent = nil
                 currentVolume = nil
+                currentNetwork = nil
                 inDriverOpts = false
                 let key = String(trimmed[..<(trimmed.firstIndex(of: ":") ?? trimmed.endIndex)])
                 if trimmed.hasPrefix("name:") {
@@ -1264,9 +1426,15 @@ public enum ComposeParser {
                 if sectionNameIndent == nil { sectionNameIndent = indent }
                 if indent == sectionNameIndent, let colon = trimmed.firstIndex(of: ":") {
                     let netName = unquote(trimmed[..<colon])
+                    currentNetwork = netName
                     if !netName.isEmpty && !declaredNetworks.contains(netName) {
                         declaredNetworks.append(netName)
                     }
+                } else if let network = currentNetwork, let colon = trimmed.firstIndex(of: ":"),
+                          trimmed[..<colon].trimmingCharacters(in: .whitespaces) == "internal",
+                          unquote(trimmed[trimmed.index(after: colon)...]).lowercased() == "true",
+                          !internalNetworks.contains(network) {
+                    internalNetworks.append(network)
                 }
             case .volumes:
                 if sectionNameIndent == nil { sectionNameIndent = indent }
@@ -1604,7 +1772,8 @@ public enum ComposeParser {
             declaredVolumes: declaredVolumes,
             warnings: warnings,
             unsupportedKeys: unsupportedKeys,
-            volumeSizes: volumeSizes
+            volumeSizes: volumeSizes,
+            internalNetworks: internalNetworks
         )
     }
 
@@ -1757,7 +1926,8 @@ public enum ComposeParser {
             return (existing, "Services of this stack already run on network '\(existing)', so new ones join it too.")
         }
         guard networksSupported else {
-            return ("default", "This Mac doesn't support separate networks (macOS 26 or later), so the stack uses the 'default' network.")
+            let internalNote = stack.usesInternalNetwork ? " The file asks for an internal network; 'default' isn't one." : ""
+            return ("default", "This Mac doesn't support separate networks (macOS 26 or later), so the stack uses the 'default' network.\(internalNote)")
         }
         guard ValidationUtils.isValidNetworkName(stack.networkName) else {
             return ("default", "'\(stack.networkName)' isn't a valid network name, so the stack uses the 'default' network.")

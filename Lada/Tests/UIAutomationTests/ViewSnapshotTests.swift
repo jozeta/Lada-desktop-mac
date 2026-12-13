@@ -491,6 +491,20 @@ final class ViewSnapshotTests: XCTestCase {
 
     /// The VM display window's compact toolbar (the real window chrome, `.unifiedCompact`) and the
     /// USB menu's entries (an open menu can't be drawn off screen, so they render as a panel).
+    /// The VM Library page whole (every distribution and the greyed Windows card), the Image
+    /// Library's Security category and every stack template (the security ones last).
+    func testSecurityAndDistributionSnapshots() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        await seedVMImageLibrary(state)
+        try snapshot(VMLibraryView(appState: state, title: "VM Library", layout: .cards).nordicPageBackground(),
+                     name: "r7-vm-library", size: CGSize(width: 1180, height: 1700), settle: 0.8)
+        try snapshot(ImageLibraryView(appState: state, category: .security).nordicPageBackground(),
+                     name: "r7-image-library-security", size: CGSize(width: 1180, height: 820), settle: 0.8)
+        try snapshot(StacksView(appState: state).nordicPageBackground(),
+                     name: "r7-stack-templates", size: CGSize(width: 1180, height: 1950), settle: 0.8)
+    }
+
     func testVMDisplayToolbarSnapshots() async throws {
         let dir = try outputDirectory()
         let state = await makeAppState()

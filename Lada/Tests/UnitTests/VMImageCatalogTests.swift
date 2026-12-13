@@ -13,9 +13,9 @@ final class VMImageCatalogTests: XCTestCase {
         let parsed = ChecksumListParser.parse(text)
         XCTAssertEqual(parsed.count, 2)
         XCTAssertEqual(parsed[0].fileName, "ubuntu-26.04-live-server-arm64.iso")
-        XCTAssertEqual(parsed[0].sha256, "c9aa567e6560b2eddae3af03fc686002e35b6fee96f97fd5df3271e846439fdd")
+        XCTAssertEqual(parsed[0].hash, "c9aa567e6560b2eddae3af03fc686002e35b6fee96f97fd5df3271e846439fdd")
         XCTAssertEqual(parsed[1].fileName, "debian-13.8.0-arm64-netinst.iso")
-        XCTAssertEqual(parsed[1].sha256, "f4e05f67b5c74e3ff7b24c2a8f889960f9eb31fe0c1ac8513d27d5656958b6b3")
+        XCTAssertEqual(parsed[1].hash, "f4e05f67b5c74e3ff7b24c2a8f889960f9eb31fe0c1ac8513d27d5656958b6b3")
     }
 
     func testBSDLineParses() {
@@ -29,7 +29,7 @@ final class VMImageCatalogTests: XCTestCase {
         let parsed = ChecksumListParser.parse(text)
         XCTAssertEqual(parsed.count, 1)
         XCTAssertEqual(parsed[0].fileName, "Fedora-Workstation-Live-43-1.6.aarch64.iso")
-        XCTAssertEqual(parsed[0].sha256, "73e91eb64022b59ed0b19fb706dc2053034dc0abbaec03f59fc7754a29777cfb")
+        XCTAssertEqual(parsed[0].hash, "73e91eb64022b59ed0b19fb706dc2053034dc0abbaec03f59fc7754a29777cfb")
     }
 
     func testPathInNameRejected() {
@@ -40,7 +40,7 @@ final class VMImageCatalogTests: XCTestCase {
 
     // MARK: Linux resolution
 
-    private func list(_ names: [String]) -> [(fileName: String, sha256: String)] {
+    private func list(_ names: [String]) -> [(fileName: String, hash: String)] {
         names.map { ($0, String(repeating: "b", count: 64)) }
     }
 
@@ -87,7 +87,9 @@ final class VMImageCatalogTests: XCTestCase {
     func testLinuxSourcesTable() {
         XCTAssertEqual(LinuxImageSource.all.map(\.id), [
             "ubuntu-26.04-desktop", "ubuntu-26.04-server", "ubuntu-24.04-server",
-            "fedora-workstation-43", "debian-13-netinst"
+            "fedora-workstation-43", "fedora-server-45", "debian-13-netinst",
+            "rocky-10-minimal", "almalinux-10-minimal", "opensuse-leap-16.1", "opensuse-tumbleweed",
+            "alpine-virt", "kali-installer", "nixos-26.11-minimal"
         ])
         let fedora = LinuxImageSource.all.first { $0.id == "fedora-workstation-43" }
         XCTAssertNil(fedora?.checksumListURL)
@@ -238,4 +240,138 @@ final class VMImageCatalogTests: XCTestCase {
 </dict>
 </plist>
 """
+
+    // MARK: More distributions (1.32)
+
+    private func source(_ id: String) throws -> LinuxImageSource {
+        try XCTUnwrap(LinuxImageSource.all.first { $0.id == id }, id)
+    }
+
+    private func picks(_ id: String, _ names: [String]) throws -> String? {
+        LinuxCatalogResolver.newest(in: list(names), matching: try source(id).filePattern)?.fileName
+    }
+
+    /// File names as each publisher's checksum file or folder lists them (checked 2026-12-13).
+    func testEachNewSourcePicksItsInstaller() throws {
+        XCTAssertEqual(try picks("fedora-server-45", [
+            "Fedora-Server-dvd-aarch64-45-1.4.iso", "Fedora-Server-netinst-aarch64-45-1.4.iso"
+        ]), "Fedora-Server-netinst-aarch64-45-1.4.iso")
+        XCTAssertEqual(try picks("rocky-10-minimal", [
+            "Rocky-10.3-20261113.0-aarch64-minimal.iso", "Rocky-10.3-aarch64-minimal.iso",
+            "Rocky-10-latest-aarch64-minimal.iso", "Rocky-10.3-aarch64-dvd1.iso", "Rocky-10.2-aarch64-minimal.iso"
+        ]), "Rocky-10.3-aarch64-minimal.iso")
+        XCTAssertEqual(try picks("almalinux-10-minimal", [
+            "AlmaLinux-10.3-aarch64-minimal.iso", "AlmaLinux-10-latest-aarch64-minimal.iso", "AlmaLinux-10.3-aarch64-boot.iso"
+        ]), "AlmaLinux-10.3-aarch64-minimal.iso")
+        XCTAssertEqual(try picks("opensuse-leap-16.1", [
+            "Leap-16.1-offline-installer-aarch64.install.iso", "Leap-16.1-online-installer-aarch64.install.iso"
+        ]), "Leap-16.1-offline-installer-aarch64.install.iso")
+        XCTAssertEqual(try picks("opensuse-tumbleweed", [
+            "openSUSE-Tumbleweed-NET-aarch64-Snapshot20261207-Media.iso", "openSUSE-MicroOS-DVD-aarch64-Snapshot20261207-Media.iso"
+        ]), "openSUSE-Tumbleweed-NET-aarch64-Snapshot20261207-Media.iso")
+        XCTAssertEqual(try picks("alpine-virt", [
+            "alpine-virt-3.25.0-aarch64.iso", "alpine-virt-3.25.0_rc2-aarch64.iso", "alpine-standard-3.25.0-aarch64.iso",
+            "alpine-virt-3.24.4-aarch64.iso"
+        ]), "alpine-virt-3.25.0-aarch64.iso")
+        XCTAssertEqual(try picks("kali-installer", [
+            "kali-linux-2026.3-installer-arm64.iso", "kali-linux-2026.3-installer-netinst-arm64.iso",
+            "kali-linux-2026.3-live-arm64.iso", "kali-linux-2026.3-installer-arm64.iso.torrent"
+        ]), "kali-linux-2026.3-installer-arm64.iso")
+        XCTAssertEqual(try picks("nixos-26.11-minimal", [
+            "nixos-minimal-26.11.2320.ff8c1669a92f-aarch64-linux.iso", "nixos-minimal-26.11.2320.ff8c1669a92f-x86_64-linux.iso"
+        ]), "nixos-minimal-26.11.2320.ff8c1669a92f-aarch64-linux.iso")
+    }
+
+    func testEveryNewSourceIsOnTheAllowlist() throws {
+        for source in LinuxImageSource.all {
+            XCTAssertTrue(VMImageNetworkPolicy.allows(source.folderURL), source.id)
+            if let url = source.checksumListURL { XCTAssertTrue(VMImageNetworkPolicy.allows(url), source.id) }
+        }
+        XCTAssertEqual(try source("opensuse-leap-16.1").algorithm, .sha512)
+        XCTAssertEqual(try source("alpine-virt").checksum, .perFile(suffix: ".sha256"))
+        XCTAssertEqual(try source("fedora-server-45").checksum, .folderChecksumFile)
+        XCTAssertEqual(try source("nixos-26.11-minimal").checksumListURL?.absoluteString,
+                       "https://channels.nixos.org/nixos-26.11/latest-nixos-minimal-aarch64-linux.iso.sha256")
+    }
+
+    func testSHA512ListsParse() {
+        let hash = String(repeating: "3f", count: 64)
+        let parsed = ChecksumListParser.parse("\(hash)  Leap-16.1-offline-installer-aarch64.install.iso\n", algorithm: .sha512)
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed.first?.hash, hash)
+        let bsd = ChecksumListParser.parse("SHA512 (a.iso) = \(hash.uppercased())\n", algorithm: .sha512)
+        XCTAssertEqual(bsd.first?.fileName, "a.iso")
+        XCTAssertEqual(bsd.first?.hash, hash)
+        // A SHA-256 line isn't read as SHA-512, nor the other way round.
+        XCTAssertTrue(ChecksumListParser.parse("\(String(repeating: "a", count: 64))  a.iso", algorithm: .sha512).isEmpty)
+        XCTAssertTrue(ChecksumListParser.parse("\(hash)  a.iso").isEmpty)
+    }
+
+    func testSHA512FileHash() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lada-sha512-\(UUID().uuidString)")
+        try Data("abc".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let abc = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        XCTAssertTrue(try FileHasher.hash(of: url, algorithm: .sha512(abc.uppercased())))
+        XCTAssertFalse(try FileHasher.hash(of: url, algorithm: .sha512(String(repeating: "0", count: 128))))
+    }
+
+    func testNewestFileInAFolderListing() {
+        let html = """
+        <a href="alpine-virt-3.24.4-aarch64.iso">x</a>
+        <a href="./alpine-virt-3.25.0-aarch64.iso">x</a>
+        <a href="alpine-virt-3.25.0-aarch64.iso.sha256">x</a>
+        <a href="alpine-virt-3.25.0_rc2-aarch64.iso">x</a>
+        <a href="../evil/alpine-virt-9.9.9-aarch64.iso">x</a>
+        """
+        XCTAssertEqual(VMImageCatalogComposer.newestFile(inFolderListing: html, matching: #"alpine-virt-\d+\.\d+\.\d+-aarch64\.iso"#),
+                       "alpine-virt-3.25.0-aarch64.iso")
+        XCTAssertNil(VMImageCatalogComposer.newestFile(inFolderListing: "<html></html>", matching: ".*"))
+    }
+
+    /// NixOS's channel hands the checksum out from its release folder: the image is downloaded from there.
+    func testEntryUsesTheFolderTheChecksumCameFrom() throws {
+        let folder = URL(string: "https://releases.nixos.org/nixos/26.11/nixos-26.11.2320.ff8c1669a92f/")!
+        let name = "nixos-minimal-26.11.2320.ff8c1669a92f-aarch64-linux.iso"
+        let entry = VMImageCatalogComposer.linuxEntry(source: try source("nixos-26.11-minimal"), fileName: name,
+                                                      hash: String(repeating: "e", count: 64), folder: folder)
+        XCTAssertEqual(entry.downloadURL.absoluteString, folder.absoluteString + name)
+        XCTAssertEqual(entry.version, "26.11.2320")
+        let leap = VMImageCatalogComposer.linuxEntry(source: try source("opensuse-leap-16.1"),
+                                                     fileName: "Leap-16.1-offline-installer-aarch64.install.iso",
+                                                     hash: String(repeating: "f", count: 128))
+        XCTAssertEqual(leap.checksum, .sha512(String(repeating: "f", count: 128)))
+        XCTAssertEqual(leap.version, "16.1")
+    }
+
+    func testOnlyPublisherRedirectsAreFollowedForChecksums() {
+        func redirect(_ from: String, _ to: String) -> Bool {
+            VMImageNetworkPolicy.allowsRedirect(from: URL(string: from), to: URL(string: to), purpose: .trustAnchor)
+        }
+        XCTAssertTrue(redirect("https://channels.nixos.org/nixos-26.11/latest-nixos-minimal-aarch64-linux.iso.sha256",
+                               "https://releases.nixos.org/nixos/26.11/nixos-26.11.2320.ff8c1669a92f/x.iso.sha256"))
+        XCTAssertTrue(redirect("https://download.opensuse.org/ports/aarch64/tumbleweed/iso/openSUSE-Tumbleweed-NET-aarch64-Current.iso.sha256",
+                               "https://download.opensuse.org/ports/aarch64/tumbleweed/iso/x-Media.iso.sha256"))
+        XCTAssertFalse(redirect("https://download.opensuse.org/a.sha256", "https://mirror.example.org/a.sha256"))
+        XCTAssertFalse(redirect("https://channels.nixos.org/a.sha256", "http://releases.nixos.org/a.sha256"))
+        XCTAssertFalse(redirect("https://channels.nixos.org/a.sha256", "https://evil.example.com/a.sha256"))
+        XCTAssertFalse(redirect("https://cdimage.debian.org/SHA256SUMS", "https://cdimage.debian.org/other/SHA256SUMS"))
+        // Images from openSUSE's download host go to its HTTPS mirrors, as Debian's do.
+        XCTAssertTrue(VMImageNetworkPolicy.allowsRedirect(
+            from: URL(string: "https://download.opensuse.org/distribution/leap/16.1/offline/x.iso"),
+            to: URL(string: "https://ftp.acc.umu.se/mirror/opensuse.org/x.iso"), purpose: .image))
+    }
+
+    // MARK: Windows
+
+    func testWindowsIsListedAsUnsupportedWithItsReason() {
+        let windows = VMUnsupportedSystem.windows11
+        XCTAssertEqual(windows.title, "Windows 11 on Arm")
+        XCTAssertTrue(windows.reason.contains("Apple's Virtualization framework doesn't support Windows"), windows.reason)
+        XCTAssertTrue(windows.reason.contains("TPM 2.0"), windows.reason)
+        XCTAssertLessThanOrEqual(windows.summary.count, 110, "fits the card's two lines")
+        XCTAssertEqual(windows.linkURL.host, "www.microsoft.com")
+        XCTAssertEqual(windows.linkURL.scheme, "https")
+        XCTAssertEqual(VMUnsupportedSystem.all, [windows])
+    }
 }

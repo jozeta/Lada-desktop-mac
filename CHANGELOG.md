@@ -6,6 +6,34 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.32.0] - 2026-12-13
+
+### Added
+
+- VM Library: Fedora Server 45 (netinst), Rocky Linux 10 and AlmaLinux 10 (minimal), openSUSE
+  Leap 16.1 and Tumbleweed (network installer), Alpine Linux (virtual), Kali Linux (installer)
+  and NixOS 26.11 (minimal), all arm64. Each is resolved from its publisher's checksum file
+  (SHA-256, or SHA-512 for openSUSE Leap) and kept only when the download matches; sizes are the
+  ones the servers report. Låda now also contacts download.rockylinux.org, repo.almalinux.org,
+  download.opensuse.org (and the HTTPS mirrors it sends downloads to), dl-cdn.alpinelinux.org,
+  kali.download, channels.nixos.org and releases.nixos.org
+- VM Library: Windows 11 on Arm is listed greyed out with the reason (Apple's Virtualization
+  framework doesn't support Windows and has no TPM 2.0 device) and a link to Microsoft's
+  Windows 11 Arm64 download page
+- Image Library: a **Security** category with OWASP ZAP (its desktop in the browser), OWASP
+  Juice Shop, CyberChef, a Trivy server, mitmproxy (mitmweb), Kali Linux, Nmap, Nuclei, Gitleaks,
+  Zeek, Suricata and Vaultwarden, every tag checked for an arm64 build. Command-line tools are
+  kept running for the Terminal tab
+- Intentionally vulnerable images (Juice Shop) carry an "Intentionally vulnerable" badge and
+  deploy on the internal network `lada-lab`, which Låda creates when it is missing (macOS 26+);
+  their ports are published on 127.0.0.1 only
+- Compose Stacks: three templates: **Vulnerable web lab** (Juice Shop, DVWA with MariaDB, ZAP;
+  intentionally vulnerable, on an internal network, ports on 127.0.0.1), **Security scanners** (a
+  Trivy server with Nuclei, Gitleaks and Nmap) and **Network forensics** (Zeek and Suricata,
+  each with a volume for packet captures)
+- Compose files: `networks: <name>: internal: true` is read; when every network the file
+  declares is internal, the stack's network is created with `--internal`
+
 ## [1.31.3] - 2026-12-13
 
 ### Fixed

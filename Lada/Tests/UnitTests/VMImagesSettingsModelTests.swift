@@ -147,7 +147,7 @@ final class VMImagesSettingsModelTests: XCTestCase {
     func testUsedSpaceAndServersNote() {
         XCTAssertEqual(VMLibraryModel.usedText(19_800_000_000), "19.8 GB used")
         XCTAssertEqual(VMLibraryModel.usedText(0), "Nothing downloaded yet")
-        for host in ["mesu.apple.com", "updates.cdn-apple.com", "cdimage.ubuntu.com", "dl.fedoraproject.org", "cdimage.debian.org"] {
+        for host in VMImageNetworkPolicy.allowedHosts {
             XCTAssertTrue(VMLibraryModel.serversNote.contains(host), host)
         }
     }

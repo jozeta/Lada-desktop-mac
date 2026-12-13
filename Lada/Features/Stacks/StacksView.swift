@@ -504,6 +504,7 @@ public struct StacksView: View {
                 LibraryCard(
                     systemImage: card.isRecent ? "doc.text" : "square.stack.3d.up",
                     title: card.title,
+                    badge: card.badge.map { LibraryCardBadge(title: $0, color: NordicTheme.statusAmber) },
                     description: card.description,
                     metaLine: card.metaLine,
                     accent: accent,

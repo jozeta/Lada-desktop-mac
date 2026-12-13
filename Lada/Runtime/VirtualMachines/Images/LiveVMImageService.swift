@@ -357,32 +357,56 @@ enum VMImageCatalogLoader {
     }
 
     private static func get(_ url: URL, _ session: URLSession) async throws -> Data {
+        try await fetch(url, session).data
+    }
+
+    /// The body and the URL it finally came from (after a redirect the policy allowed).
+    private static func fetch(_ url: URL, _ session: URLSession) async throws -> (data: Data, url: URL) {
         guard VMImageNetworkPolicy.allows(url) else { throw URLError(.unsupportedURL) }
         let (data, response) = try await session.data(from: url)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return data
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let final = http.url, VMImageNetworkPolicy.allows(final) else { throw URLError(.badServerResponse) }
+        return (data, final)
+    }
+
+    private struct ChecksumList {
+        var entries: [(fileName: String, hash: String)]
+        /// Where the list was found; the images are beside it.
+        var folder: URL
     }
 
     private static func linuxEntries(_ session: URLSession) async -> [VMImageCatalogEntry] {
         // Sources sharing a checksum file (Ubuntu desktop and server) fetch it once.
-        var lists: [URL: [(fileName: String, sha256: String)]] = [:]
+        var lists: [URL: ChecksumList] = [:]
         var found: [VMImageCatalogEntry] = []
         for source in LinuxImageSource.all {
             guard let listURL = await checksumListURL(for: source, session) else { continue }
-            if lists[listURL] == nil, let data = try? await get(listURL, session) {
-                lists[listURL] = ChecksumListParser.parse(String(decoding: data, as: UTF8.self))
+            if lists[listURL] == nil, let (data, final) = try? await fetch(listURL, session) {
+                lists[listURL] = ChecksumList(
+                    entries: ChecksumListParser.parse(String(decoding: data, as: UTF8.self), algorithm: source.algorithm),
+                    folder: final.deletingLastPathComponent())
             }
-            guard let list = lists[listURL], let newest = LinuxCatalogResolver.newest(in: list, matching: source.filePattern) else { continue }
-            found.append(VMImageCatalogComposer.linuxEntry(source: source, fileName: newest.fileName, sha256: newest.sha256))
+            guard let list = lists[listURL],
+                  let newest = LinuxCatalogResolver.newest(in: list.entries, matching: source.filePattern) else { continue }
+            found.append(VMImageCatalogComposer.linuxEntry(source: source, fileName: newest.fileName, hash: newest.hash, folder: list.folder))
         }
         return found
     }
 
     private static func checksumListURL(for source: LinuxImageSource, _ session: URLSession) async -> URL? {
-        if let url = source.checksumListURL { return url }
-        guard let data = try? await get(source.folderURL, session),
-              let name = VMImageCatalogComposer.checksumFileName(inFolderListing: String(decoding: data, as: UTF8.self)) else { return nil }
-        return source.folderURL.appendingPathComponent(name)
+        switch source.checksum {
+        case .list(let url):
+            return url
+        case .folderChecksumFile:
+            guard let data = try? await get(source.folderURL, session),
+                  let name = VMImageCatalogComposer.checksumFileName(inFolderListing: String(decoding: data, as: UTF8.self)) else { return nil }
+            return source.folderURL.appendingPathComponent(name)
+        case .perFile(let suffix):
+            guard let data = try? await get(source.folderURL, session),
+                  let name = VMImageCatalogComposer.newestFile(inFolderListing: String(decoding: data, as: UTF8.self),
+                                                               matching: source.filePattern) else { return nil }
+            return source.folderURL.appendingPathComponent(name + suffix)
+        }
     }
 
     private static func withSizes(_ entries: [VMImageCatalogEntry], _ session: URLSession) async -> [VMImageCatalogEntry] {

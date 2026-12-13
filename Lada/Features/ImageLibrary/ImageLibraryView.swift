@@ -17,6 +17,12 @@ public struct ImageLibraryView: View {
         self.appState = appState
     }
 
+    /// Opens on one category (screenshots).
+    init(appState: AppState, category: DockerHubCategory) {
+        self.appState = appState
+        _selectedCategory = State(initialValue: category)
+    }
+
     private var filteredAndSortedRepositories: [DockerHubRepositoryItem] {
         var list = repositories
 
@@ -216,7 +222,7 @@ public struct ImageLibraryView: View {
     private func badgeColor(_ badge: ImageLibraryCardModel.Badge) -> Color {
         switch badge {
         case .verified: return NordicTheme.statusGreen
-        case .amd64Only: return NordicTheme.statusAmber
+        case .amd64Only, .vulnerableLab: return NordicTheme.statusAmber
         }
     }
 
@@ -261,13 +267,19 @@ public struct ImageLibraryView: View {
     }
 
     private func deployRepository(item: DockerHubRepositoryItem, tag: String) {
-        let req = item.buildDeployRequest(
+        var req = item.buildDeployRequest(
             selectedTag: tag,
             defaultCPUs: appState.preferences.defaultContainerCPUs,
             defaultMemoryMB: appState.preferences.defaultContainerMemoryMB
         )
-        let resolved = appState.resolveCreateRequestConflicts(req)
-        appState.presentCreateContainer(with: resolved)
+        guard item.isVulnerableLab else {
+            appState.presentCreateContainer(with: appState.resolveCreateRequestConflicts(req))
+            return
+        }
+        Task {
+            req.networkName = await appState.prepareVulnerableLabNetwork()
+            appState.presentCreateContainer(with: appState.resolveCreateRequestConflicts(req))
+        }
     }
 
     private func pullImageDirectly(item: DockerHubRepositoryItem, tag: String) {

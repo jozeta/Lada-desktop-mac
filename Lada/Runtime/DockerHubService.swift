@@ -7,6 +7,7 @@ public enum DockerHubCategory: String, CaseIterable, Codable, Sendable, Identifi
     case languages = "Languages & Runtimes"
     case cachingAndQueues = "Caching & Queues"
     case devOpsAndTools = "DevOps & Utilities"
+    case security = "Security"
     case baseOS = "Base OS"
 
     public var id: String { rawValue }
@@ -49,6 +50,12 @@ public struct DockerHubRepositoryItem: Identifiable, Codable, Sendable, Equatabl
     public let defaultCommand: [String]
     /// `--user` for the preset, when the image's own user cannot write a fresh named volume.
     public let recommendedUser: String?
+    /// `--entrypoint` for the preset: `sleep` keeps a command-line tool's container up for the Terminal tab.
+    public let entrypoint: String?
+    /// Memory the preset needs at least, when the app's default is too little.
+    public let recommendedMemoryMB: Int?
+    /// Intentionally vulnerable (a training target): deployed on the internal `lada-lab` network.
+    public let isVulnerableLab: Bool
     public let updatedAt: Date
 
     public init(
@@ -68,6 +75,9 @@ public struct DockerHubRepositoryItem: Identifiable, Codable, Sendable, Equatabl
         recommendedVolumes: [MountAttachment] = [],
         defaultCommand: [String] = [],
         recommendedUser: String? = nil,
+        entrypoint: String? = nil,
+        recommendedMemoryMB: Int? = nil,
+        isVulnerableLab: Bool = false,
         updatedAt: Date = Date()
     ) {
         self.slug = slug
@@ -86,6 +96,9 @@ public struct DockerHubRepositoryItem: Identifiable, Codable, Sendable, Equatabl
         self.recommendedVolumes = recommendedVolumes
         self.defaultCommand = defaultCommand
         self.recommendedUser = recommendedUser
+        self.entrypoint = entrypoint
+        self.recommendedMemoryMB = recommendedMemoryMB
+        self.isVulnerableLab = isVulnerableLab
         self.updatedAt = updatedAt
     }
 
@@ -120,10 +133,11 @@ public struct DockerHubRepositoryItem: Identifiable, Codable, Sendable, Equatabl
         let sanitizedName = name
             .lowercased()
             .replacingOccurrences(of: "[^a-z0-9_.-]", with: "-", options: .regularExpression)
-        return ContainerCreateRequest(
+        var request = ContainerCreateRequest(
             name: sanitizedName,
             imageReference: imageReference(forTag: selectedTag),
             startImmediately: true,
+            entrypointOverride: entrypoint ?? "",
             commandArguments: defaultCommand,
             userSpec: recommendedUser ?? "",
             // Services run detached without a terminal; shell images get `-t` from the builder.
@@ -137,8 +151,35 @@ public struct DockerHubRepositoryItem: Identifiable, Codable, Sendable, Equatabl
                 return KeyValueEntry(key: entry.key, value: SecretGenerator.password(), isSecret: true)
             },
             cpus: defaultCPUs,
-            memoryMB: defaultMemoryMB
+            memoryMB: max(defaultMemoryMB, recommendedMemoryMB ?? 0)
         )
+        if isVulnerableLab { request.networkName = VulnerableLab.networkName }
+        return request
+    }
+}
+
+/// Intentionally vulnerable images and stacks (training targets) run on an internal network.
+public enum VulnerableLab {
+    public static let networkName = "lada-lab"
+    public static let badge = "Intentionally vulnerable"
+    public static let note = "Intentionally vulnerable: keep it on an internal network and never publish it beyond this Mac."
+
+    /// Which network a lab container joins, and whether Låda must create it first.
+    public static func networkPlan(
+        existing: [NetworkModel],
+        networksSupported: Bool
+    ) -> (name: String, create: NetworkCreateRequest?, note: String?) {
+        guard networksSupported else {
+            return ("default", nil, "Separate networks need macOS 26 or later, so the lab runs on the 'default' network, "
+                    + "which isn't internal. Keep its ports on 127.0.0.1.")
+        }
+        if let network = existing.first(where: { $0.id == networkName }) {
+            return (networkName, nil, network.isInternal ? nil
+                    : "The network '\(networkName)' already exists and isn't internal. Delete it to let Låda create an internal one.")
+        }
+        return (networkName, NetworkCreateRequest(
+            name: networkName, isInternal: true,
+            labels: [KeyValueEntry(key: "com.lada.purpose", value: "vulnerable-lab")]), nil)
     }
 }
 
@@ -878,6 +919,204 @@ public actor DockerHubService {
             architectures: ["arm64", "amd64"],
             availableTags: ["44", "43", "latest"],
             updatedAt: DockerHubService.hubDate("2026-08-26")
+        ),
+        // Security (Docker Hub snapshot of 2026-12-13; every tag listed has an arm64 build).
+        DockerHubRepositoryItem(
+            slug: "zaproxy/zap-stable",
+            name: "zap-stable",
+            namespace: "zaproxy",
+            description: "OWASP ZAP web app scanner. Opens the ZAP desktop in your browser at http://127.0.0.1:8070/zap/ (needs 2 GB of memory).",
+            starCount: 25,
+            pullCount: 2386614,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["2.17.1", "2.17.0", "latest"],
+            recommendedPorts: [
+                PortMapping(hostAddress: "127.0.0.1", hostPort: 8070, containerPort: 8080, proto: "tcp")
+            ],
+            defaultCommand: ["zap-webswing.sh"],
+            recommendedMemoryMB: 2048,
+            updatedAt: DockerHubService.hubDate("2026-11-29")
+        ),
+        DockerHubRepositoryItem(
+            slug: "bkimminich/juice-shop",
+            name: "juice-shop",
+            namespace: "bkimminich",
+            description: "Intentionally vulnerable: keep it on an internal network. OWASP Juice Shop, an insecure web shop for security training; Låda deploys it on the internal network 'lada-lab', at http://127.0.0.1:3000 on this Mac only.",
+            starCount: 233,
+            pullCount: 88514068,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["v20.5.0", "v20.4.0", "latest"],
+            recommendedPorts: [
+                PortMapping(hostAddress: "127.0.0.1", hostPort: 3000, containerPort: 3000, proto: "tcp")
+            ],
+            isVulnerableLab: true,
+            updatedAt: DockerHubService.hubDate("2026-12-08")
+        ),
+        DockerHubRepositoryItem(
+            slug: "mpepping/cyberchef",
+            name: "cyberchef",
+            namespace: "mpepping",
+            description: "CyberChef, GCHQ's tool for encoding, decoding, encryption and data analysis, served at http://127.0.0.1:8071.",
+            starCount: 53,
+            pullCount: 12678389,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["v11.7.0", "v11.6.0", "latest"],
+            recommendedPorts: [
+                PortMapping(hostAddress: "127.0.0.1", hostPort: 8071, containerPort: 8000, proto: "tcp")
+            ],
+            updatedAt: DockerHubService.hubDate("2026-12-08")
+        ),
+        DockerHubRepositoryItem(
+            slug: "aquasec/trivy",
+            name: "trivy",
+            namespace: "aquasec",
+            description: "Trivy vulnerability and misconfiguration scanner, run as a server on port 4954 (`trivy image --server http://127.0.0.1:4954 …`). Its database is kept in a volume.",
+            starCount: 97,
+            pullCount: 155569149,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["0.77.0", "0.76.2", "latest"],
+            recommendedPorts: [
+                PortMapping(hostAddress: "127.0.0.1", hostPort: 4954, containerPort: 4954, proto: "tcp")
+            ],
+            recommendedVolumes: [
+                MountAttachment(kind: .volume, source: "trivy-cache", destination: "/root/.cache", readOnly: false, volumeName: "trivy-cache")
+            ],
+            defaultCommand: ["server", "--listen", "0.0.0.0:4954"],
+            updatedAt: DockerHubService.hubDate("2026-12-11")
+        ),
+        DockerHubRepositoryItem(
+            slug: "mitmproxy/mitmproxy",
+            name: "mitmproxy",
+            namespace: "mitmproxy",
+            description: "mitmproxy, an interactive HTTPS proxy. The proxy listens on 127.0.0.1:8072 and the web interface on 127.0.0.1:8073; its login link is in the container's logs.",
+            starCount: 190,
+            pullCount: 30086523,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["12.3.1", "12.2.3", "latest"],
+            recommendedPorts: [
+                PortMapping(hostAddress: "127.0.0.1", hostPort: 8072, containerPort: 8080, proto: "tcp"),
+                PortMapping(hostAddress: "127.0.0.1", hostPort: 8073, containerPort: 8081, proto: "tcp")
+            ],
+            recommendedEnv: [KeyValueEntry(key: "PYTHONUNBUFFERED", value: "1")],
+            defaultCommand: ["mitmweb", "--web-host", "0.0.0.0"],
+            updatedAt: DockerHubService.hubDate("2026-12-08")
+        ),
+        DockerHubRepositoryItem(
+            slug: "kalilinux/kali-rolling",
+            name: "kali-rolling",
+            namespace: "kalilinux",
+            description: "Kali Linux rolling base image for penetration testing. Starts a shell; install tools with apt (for example kali-linux-headless).",
+            starCount: 1035,
+            pullCount: 9825511,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["latest"],
+            updatedAt: DockerHubService.hubDate("2026-12-13")
+        ),
+        DockerHubRepositoryItem(
+            slug: "instrumentisto/nmap",
+            name: "nmap",
+            namespace: "instrumentisto",
+            description: "Nmap network scanner. Kept running for the Terminal tab: run nmap there.",
+            starCount: 32,
+            pullCount: 9466317,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["7.98", "7", "latest"],
+            defaultCommand: ["infinity"],
+            entrypoint: "sleep",
+            updatedAt: DockerHubService.hubDate("2026-01-29")
+        ),
+        DockerHubRepositoryItem(
+            slug: "projectdiscovery/nuclei",
+            name: "nuclei",
+            namespace: "projectdiscovery",
+            description: "Nuclei template-based vulnerability scanner. Kept running for the Terminal tab: run nuclei there.",
+            starCount: 60,
+            pullCount: 1770998,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["v3.11.1", "v3", "latest"],
+            defaultCommand: ["infinity"],
+            entrypoint: "sleep",
+            updatedAt: DockerHubService.hubDate("2026-08-08")
+        ),
+        DockerHubRepositoryItem(
+            slug: "zricethezav/gitleaks",
+            name: "gitleaks",
+            namespace: "zricethezav",
+            description: "Gitleaks finds secrets in git repositories and files. Kept running for the Terminal tab: run gitleaks there.",
+            starCount: 69,
+            pullCount: 52594922,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["v8.30.1", "v8.30.0", "latest"],
+            defaultCommand: ["infinity"],
+            entrypoint: "sleep",
+            updatedAt: DockerHubService.hubDate("2026-03-21")
+        ),
+        DockerHubRepositoryItem(
+            slug: "zeek/zeek",
+            name: "zeek",
+            namespace: "zeek",
+            description: "Zeek network security monitor for analysing packet captures. Kept running for the Terminal tab: run zeek -r <file.pcap> there.",
+            starCount: 15,
+            pullCount: 1363570,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["9.0.2", "8.0.12", "latest"],
+            defaultCommand: ["infinity"],
+            entrypoint: "sleep",
+            updatedAt: DockerHubService.hubDate("2026-12-02")
+        ),
+        DockerHubRepositoryItem(
+            slug: "jasonish/suricata",
+            name: "suricata",
+            namespace: "jasonish",
+            description: "Suricata IDS/IPS engine for analysing packet captures. Kept running for the Terminal tab: run suricata -r <file.pcap> there.",
+            starCount: 31,
+            pullCount: 3346062,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["8.0.8", "8.0", "latest"],
+            defaultCommand: ["infinity"],
+            entrypoint: "sleep",
+            updatedAt: DockerHubService.hubDate("2026-10-29")
+        ),
+        DockerHubRepositoryItem(
+            slug: "vaultwarden/server",
+            name: "server",
+            namespace: "vaultwarden",
+            description: "Vaultwarden, a lightweight Bitwarden-compatible password manager server, at http://127.0.0.1:8074. Its data is kept in a volume.",
+            starCount: 1519,
+            pullCount: 378067372,
+            isOfficial: false,
+            category: .security,
+            architectures: ["arm64", "amd64"],
+            availableTags: ["1.37.5", "1.37.5-alpine", "latest"],
+            recommendedPorts: [
+                PortMapping(hostAddress: "127.0.0.1", hostPort: 8074, containerPort: 80, proto: "tcp")
+            ],
+            recommendedVolumes: [
+                MountAttachment(kind: .volume, source: "vaultwarden-data", destination: "/data", readOnly: false, volumeName: "vaultwarden-data")
+            ],
+            updatedAt: DockerHubService.hubDate("2026-12-10")
         )
     ]
 }

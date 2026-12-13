@@ -1,13 +1,14 @@
 import Foundation
 
-/// Reads SHA-256 checksum lists in GNU (`hash  name`, `hash *name`) and BSD (`SHA256 (name) = hash`) form.
-/// Other lines (signatures, comments) are ignored, and names containing `/` are rejected.
+/// Reads checksum lists in GNU (`hash  name`, `hash *name`) and BSD (`SHA256 (name) = hash`) form,
+/// for SHA-256 or SHA-512. Other lines (signatures, comments, the other algorithm) are ignored,
+/// and names containing `/` are rejected.
 enum ChecksumListParser {
-    private static let gnu = try? NSRegularExpression(pattern: #"^([0-9a-fA-F]{64}) [ *](.+)$"#)
-    private static let bsd = try? NSRegularExpression(pattern: #"^SHA256 \((.+)\) = ([0-9a-fA-F]{64})$"#)
-
-    static func parse(_ text: String) -> [(fileName: String, sha256: String)] {
-        var result: [(fileName: String, sha256: String)] = []
+    static func parse(_ text: String, algorithm: LinuxImageSource.Algorithm = .sha256) -> [(fileName: String, hash: String)] {
+        let (digits, tag) = algorithm == .sha256 ? (64, "SHA256") : (128, "SHA512")
+        let gnu = try? NSRegularExpression(pattern: "^([0-9a-fA-F]{\(digits)}) [ *](.+)$")
+        let bsd = try? NSRegularExpression(pattern: "^\(tag) \\((.+)\\) = ([0-9a-fA-F]{\(digits)})$")
+        var result: [(fileName: String, hash: String)] = []
         for rawLine in text.split(whereSeparator: \.isNewline) {
             let line = String(rawLine).trimmingCharacters(in: .whitespaces)
             let parsed: (name: String, hash: String)?

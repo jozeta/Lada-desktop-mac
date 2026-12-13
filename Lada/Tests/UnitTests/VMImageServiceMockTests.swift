@@ -225,7 +225,7 @@ final class VMImageServiceMockTests: XCTestCase {
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "http://cdimage.ubuntu.com/a.iso")!))
         // Fedora images come from dl.fedoraproject.org; its mirror-handing host isn't used at all.
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "https://download.fedoraproject.org/pub/a.iso")!))
-        XCTAssertEqual(VMImageNetworkPolicy.mirrorRedirectHosts, ["cdimage.debian.org"])
+        XCTAssertEqual(VMImageNetworkPolicy.mirrorRedirectHosts, ["cdimage.debian.org", "download.opensuse.org"])
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "https://example.com/a.iso")!))
         XCTAssertFalse(VMImageNetworkPolicy.allows(URL(string: "https://cdimage.ubuntu.com.example.com/a.iso")!))
     }
@@ -277,7 +277,7 @@ final class VMImageServiceMockTests: XCTestCase {
         let note = VMLibraryModel.serversNote
         // Fedora images come from dl.fedoraproject.org only; only Debian hands out mirrors.
         XCTAssertFalse(note.contains("Fedora and Debian"), note)
-        XCTAssertTrue(note.contains("the HTTPS mirrors Debian sends downloads to"), note)
+        XCTAssertTrue(note.contains("the HTTPS mirrors Debian and openSUSE send downloads to"), note)
         XCTAssertFalse(LinuxImageSource.all.contains { VMImageNetworkPolicy.mirrorRedirectHosts.contains($0.folderURL.host ?? "") && $0.id.hasPrefix("fedora") })
     }
 
@@ -330,7 +330,7 @@ final class VMImageServiceMockTests: XCTestCase {
     func testLinuxEntryFromResolvedFile() throws {
         let source = try XCTUnwrap(LinuxImageSource.all.first { $0.id == "fedora-workstation-43" })
         let entry = VMImageCatalogComposer.linuxEntry(
-            source: source, fileName: "Fedora-Workstation-Live-43-1.6.aarch64.iso", sha256: String(repeating: "d", count: 64))
+            source: source, fileName: "Fedora-Workstation-Live-43-1.6.aarch64.iso", hash: String(repeating: "d", count: 64))
         XCTAssertEqual(entry.downloadURL.absoluteString,
                        "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Workstation/aarch64/iso/Fedora-Workstation-Live-43-1.6.aarch64.iso")
         XCTAssertEqual(entry.version, "43-1.6")

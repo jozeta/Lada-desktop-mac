@@ -1626,6 +1626,28 @@ public final class AppState: ObservableObject {
         selectedSection = .virtualMachines
     }
 
+    /// The network a vulnerable lab joins: the internal `lada-lab` network, created when missing.
+    /// What happened is written to the activity log; on failure the lab gets the 'default' network.
+    func prepareVulnerableLabNetwork() async -> String {
+        let plan = VulnerableLab.networkPlan(existing: networks, networksSupported: capabilities.networkManagement.isEnabledByDefault)
+        if let note = plan.note {
+            recordActivity(category: "Networks", title: "Vulnerable lab network", detail: note)
+        }
+        guard let request = plan.create else { return plan.name }
+        var created = false
+        await performOperation(
+            category: "Networks",
+            title: "Create Internal Lab Network",
+            redactedCommand: SecretRedactor.formatCommandPreview(
+                executable: installation.executablePath ?? "container", arguments: request.buildCLIArguments())
+        ) {
+            try await runtimeService.createNetwork(request: request)
+            created = true
+            return "Created the internal network '\(request.name)' for intentionally vulnerable labs."
+        }
+        return created ? plan.name : "default"
+    }
+
     public func presentCreateContainer(with request: ContainerCreateRequest? = nil) {
         self.createContainerInitialRequest = request
         self.showCreateContainerSheet = true

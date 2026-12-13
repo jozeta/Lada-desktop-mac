@@ -256,13 +256,14 @@ public final class StackWorkspace: ObservableObject {
             runningMemberNetworks: runningNetworks
         )
         if let note = network.note { consoleLines.append("    ! \(note)") }
+        if stack.usesInternalNetwork, network.name != "default",
+           let existing = appState.networks.first(where: { $0.id == network.name }), !existing.isInternal {
+            consoleLines.append("    ! The file asks for an internal network, but '\(network.name)' already exists and isn't internal. Delete it to start the stack on an internal one.")
+        }
         if network.name != "default" && !appState.networks.contains(where: { $0.id == network.name }) {
-            consoleLines.append("==> Creating network '\(network.name)'…")
+            consoleLines.append("==> Creating \(stack.usesInternalNetwork ? "internal " : "")network '\(network.name)'…")
             do {
-                try await appState.runtimeService.createNetwork(request: NetworkCreateRequest(
-                    name: network.name,
-                    labels: [KeyValueEntry(key: "com.lada.compose.project", value: stack.projectName)]
-                ))
+                try await appState.runtimeService.createNetwork(request: stack.networkCreateRequest(name: network.name))
             } catch {
                 consoleLines.append("    ! Could not create network '\(network.name)': \(SecretRedactor.redact(error.localizedDescription)) The stack uses the 'default' network instead.")
                 network = ("default", nil)

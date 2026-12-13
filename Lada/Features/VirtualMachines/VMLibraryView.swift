@@ -123,6 +123,7 @@ struct VMLibraryView: View {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(AccessibilityID.vmLibraryList)
+                    unsupportedSystems
                     Text(VMLibraryModel.serversNote)
                         .font(.system(size: 11))
                         .foregroundStyle(NordicTheme.secondaryText)
@@ -218,6 +219,34 @@ struct VMLibraryView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AccessibilityID.vmLibraryRow)
+    }
+
+    /// Systems people ask for that Apple's framework can't run (Windows), greyed out with the reason.
+    private var unsupportedSystems: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            LibrarySectionHeader("Windows", count: VMUnsupportedSystem.all.count)
+            LazyVGrid(columns: LibraryCardGrid.columns, spacing: LibraryCardGrid.spacing) {
+                ForEach(VMUnsupportedSystem.all) { system in
+                    LibraryCard(
+                        systemImage: "nosign",
+                        title: system.title,
+                        badge: LibraryCardBadge(title: "Not supported", color: NordicTheme.secondaryText),
+                        description: system.summary,
+                        metaLine: "arm64 · runs in other virtualization apps",
+                        accent: accent,
+                        actions: [LibraryCardAction(
+                            title: system.linkTitle, systemImage: "arrow.up.right.square",
+                            help: system.linkURL.absoluteString,
+                            accessibilityID: AccessibilityID.vmLibraryUnsupportedLink,
+                            perform: { NSWorkspace.shared.open(system.linkURL) })],
+                        isDimmed: true
+                    )
+                    .help(system.reason)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(AccessibilityID.vmLibraryUnsupported)
+                }
+            }
+        }
     }
 
     private func badgeColor(_ badge: VMLibraryCardModel.Badge) -> Color {

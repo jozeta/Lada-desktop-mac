@@ -21,6 +21,8 @@ struct StackLibraryCardModel: Identifiable, Equatable {
     let title: String
     let description: String
     let metaLine: String
+    /// "Intentionally vulnerable" for lab templates.
+    var badge: String?
 
     var isRecent: Bool {
         if case .recent = source { return true }
@@ -40,6 +42,7 @@ struct StackLibraryCardModel: Identifiable, Equatable {
         source = .template(template.id)
         title = template.title
         description = template.subtitle
+        badge = template.isVulnerableLab ? VulnerableLab.badge : nil
         metaLine = Self.metaLine(serviceCount: services.count,
                                  hostPorts: services.flatMap { $0.publishedPorts.map(\.hostPort) })
     }

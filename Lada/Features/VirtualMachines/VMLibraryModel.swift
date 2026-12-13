@@ -175,7 +175,9 @@ enum VMLibraryModel {
 
     /// Which servers the list and its downloads contact, and when.
     static let serversNote = "Låda contacts Apple (mesu.apple.com, updates.cdn-apple.com) and the distributions "
-        + "(cdimage.ubuntu.com, dl.fedoraproject.org, cdimage.debian.org, and the HTTPS mirrors Debian sends "
-        + "downloads to) only while this list is open and when you download an image. "
+        + "(cdimage.ubuntu.com, dl.fedoraproject.org, cdimage.debian.org, download.rockylinux.org, repo.almalinux.org, "
+        + "download.opensuse.org, dl-cdn.alpinelinux.org, kali.download, channels.nixos.org and releases.nixos.org, "
+        + "and the HTTPS mirrors Debian and openSUSE send downloads to) only while this list is open and when you "
+        + "download an image. "
         + "Every download is checked against the checksum its publisher lists before it's kept."
 }

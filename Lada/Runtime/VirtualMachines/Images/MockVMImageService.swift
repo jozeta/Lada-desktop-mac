@@ -42,7 +42,18 @@ final class MockVMImageService: VMImageService {
         mockLinux("ubuntu-26.04-server", "Ubuntu 26.04 LTS Server", "26.04", "ubuntu-26.04-live-server-arm64.iso", 2_680_000_000),
         mockLinux("ubuntu-24.04-server", "Ubuntu 24.04 LTS Server", "24.04.3", "ubuntu-24.04.3-live-server-arm64.iso", 2_870_000_000),
         mockLinux("fedora-workstation-43", "Fedora Workstation 43", "43-1.6", "Fedora-Workstation-Live-43-1.6.aarch64.iso", 2_610_000_000),
-        mockLinux("debian-13-netinst", "Debian 13 (netinst)", "13.2.0", "debian-13.2.0-arm64-netinst.iso", 762_000_000)
+        mockLinux("fedora-server-45", "Fedora Server 45 (netinst)", "45-1.4", "Fedora-Server-netinst-aarch64-45-1.4.iso", 1_436_913_664),
+        mockLinux("debian-13-netinst", "Debian 13 (netinst)", "13.2.0", "debian-13.2.0-arm64-netinst.iso", 762_000_000),
+        // Names and sizes as the publishers' servers reported them on 2026-12-13.
+        mockLinux("rocky-10-minimal", "Rocky Linux 10 (minimal)", "10.3", "Rocky-10.3-aarch64-minimal.iso", 1_646_985_216),
+        mockLinux("almalinux-10-minimal", "AlmaLinux 10 (minimal)", "10.3", "AlmaLinux-10.3-aarch64-minimal.iso", 1_618_739_200),
+        mockLinux("opensuse-leap-16.1", "openSUSE Leap 16.1", "16.1", "Leap-16.1-offline-installer-aarch64.install.iso", 4_607_442_944),
+        mockLinux("opensuse-tumbleweed", "openSUSE Tumbleweed (network installer)", "20261207",
+                  "openSUSE-Tumbleweed-NET-aarch64-Snapshot20261207-Media.iso", 459_735_040),
+        mockLinux("alpine-virt", "Alpine Linux (virtual)", "3.25.0", "alpine-virt-3.25.0-aarch64.iso", 106_803_200),
+        mockLinux("kali-installer", "Kali Linux (installer)", "2026.3", "kali-linux-2026.3-installer-arm64.iso", 4_051_513_344),
+        mockLinux("nixos-26.11-minimal", "NixOS 26.11 (minimal)", "26.11.2320",
+                  "nixos-minimal-26.11.2320.ff8c1669a92f-aarch64-linux.iso", 1_842_065_408)
     ] + MacOSRestoreCatalog.builtIn
 
     private static func mockLinux(_ id: String, _ name: String, _ version: String, _ fileName: String, _ size: Int64) -> VMImageCatalogEntry {
