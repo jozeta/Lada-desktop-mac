@@ -16,9 +16,39 @@ public enum BulkSelection {
                 for member in group.members where wholeStack || selection.contains(member.id) {
                     if seen.insert(member.id).inserted { ids.append(member.id) }
                 }
+            case .folder:
+                continue
             }
         }
         return ids
+    }
+
+    /// The arrow key behind a selection change (nil: a click, type-select or anything else).
+    public enum Arrow: Sendable { case up, down }
+
+    /// Folder rows group rows and aren't selected themselves. The selection to use instead of
+    /// `new` when it holds a folder row. After an arrow key the folder is stepped over: the nearest
+    /// row past it in the arrow's direction in `visibleRowIDs` (the table's rows top to bottom)
+    /// replaces it, so arrows move through folder headers, and ⇧-arrow extends past them. Anything
+    /// else (a click, a double-click to rename, type-select) drops the folder: what else was picked
+    /// stays, and a folder alone keeps the earlier selection. No row that way: the folder is just
+    /// dropped. Nil when `new` holds no folder.
+    public static func withoutFolderRows(old: Set<String>, new: Set<String>, visibleRowIDs: [String],
+                                         arrow: Arrow?) -> Set<String>? {
+        let folders = new.filter(ContainerListRow.isFolderID)
+        guard !folders.isEmpty else { return nil }
+        let rows = new.subtracting(folders)
+        guard let arrow else { return rows.isEmpty ? old : rows }
+        let isRow: (String) -> Bool = { !ContainerListRow.isFolderID($0) }
+        var result = rows
+        for folder in folders {
+            guard let index = visibleRowIDs.firstIndex(of: folder) else { continue }
+            let past = arrow == .down
+                ? visibleRowIDs[(index + 1)...].first(where: isRow)
+                : visibleRowIDs[..<index].last(where: isRow)
+            if let past { result.insert(past) }
+        }
+        return result.isEmpty ? old : result
     }
 
     /// Keeps only the IDs that still exist (rows and stack members), so a selection never points

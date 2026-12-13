@@ -6,6 +6,22 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.36.0] - 2026-12-13
+
+### Added
+
+- Container folders: **New Folder** on the Containers page groups containers and whole stacks in
+  collapsible folders. Drag a container or stack row onto a folder (or any row in it) to move it
+  in, onto the "take it out" bar or a row outside the folders to move it out; right-click has
+  **Move to Folder** and **Remove from Folder**, and a folder's menu **Rename…** and **Delete
+  Folder** (its rows go back to the top level; no container is touched). Folders sort by name
+  before the other rows, rows inside keep the table's sort, filters hide folders with nothing
+  matching. Only Låda's own deletes take items out of folders: a container deleted in Låda
+  (Delete, bulk Delete, Prune Stopped, Reclaim Space) leaves its folder, and a stack leaves when
+  Låda deletes its last container; a stack or Dockerfile redeploy keeps its place. Containers
+  removed outside Låda keep their folder entry, so one created again with the same name returns
+  to its folder; a folder's **Remove Missing Items (N)** takes such entries out. Saved in `ContainerFolders.json`, separate from the VM folders
+
 ## [1.35.0] - 2026-12-13
 
 ### Added

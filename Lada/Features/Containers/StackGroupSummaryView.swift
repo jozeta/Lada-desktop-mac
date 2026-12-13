@@ -7,19 +7,73 @@ public struct ContainerStackGroup: Equatable, Sendable {
     public var runningCount: Int { members.filter { $0.state == .running }.count }
 }
 
-/// A row in the Containers list: a single container, or a collapsible stack group.
+/// A user folder in the Containers list with the rows it shows (already filtered and sorted).
+public struct ContainerFolderGroup: Equatable, Sendable {
+    public let folder: ContainerFolder
+    public let rows: [ContainerListRow]
+
+    /// Every container the folder shows, stacks counted by their members.
+    public var containers: [ContainerModel] {
+        rows.flatMap { row -> [ContainerModel] in
+            switch row {
+            case .container(let c): return [c]
+            case .stack(let g): return g.members
+            case .folder: return []
+            }
+        }
+    }
+}
+
+/// A row in the Containers list: a single container, a collapsible stack group, or a user folder
+/// holding containers and stacks.
 public enum ContainerListRow: Identifiable, Equatable, Sendable {
     case container(ContainerModel)
     case stack(ContainerStackGroup)
+    case folder(ContainerFolderGroup)
 
     static let stackPrefix = "stack:"
+    static let folderPrefix = "folder:"
 
-    /// A container's own ID, or `stack:<name>` (selection uses the same IDs).
+    /// A container's own ID, `stack:<name>` or `folder:<UUID>` (selection uses the same IDs).
+    /// Container names can't contain a colon, so the three never collide.
     public var id: String {
         switch self {
         case .container(let c): return c.id
         case .stack(let g): return Self.stackPrefix + g.name
+        case .folder(let f): return Self.folderPrefix + f.folder.id.uuidString
         }
+    }
+
+    public static func isFolderID(_ id: String) -> Bool {
+        id.hasPrefix(folderPrefix)
+    }
+
+    /// Every row the table shows, top to bottom: folder rows, the rows in open folders, and the
+    /// members of stacks that aren't collapsed (`collapsedStacks`, by stack name).
+    public static func visibleRowIDs(in rows: [ContainerListRow], collapsedStacks: Set<String>) -> [String] {
+        rows.flatMap { row -> [String] in
+            switch row {
+            case .container(let c):
+                return [c.id]
+            case .stack(let g):
+                return [row.id] + (collapsedStacks.contains(g.name) ? [] : g.members.map(\.id))
+            case .folder(let f):
+                return [row.id] + (f.folder.collapsed ? [] : visibleRowIDs(in: f.rows, collapsedStacks: collapsedStacks))
+            }
+        }
+    }
+
+    /// The first row the table shows that isn't a folder: inside open folders, never inside
+    /// collapsed ones.
+    public static func firstVisibleItemID(in rows: [ContainerListRow]) -> String? {
+        for row in rows {
+            if case .folder(let group) = row {
+                if !group.folder.collapsed, let first = group.rows.first { return first.id }
+            } else {
+                return row.id
+            }
+        }
+        return nil
     }
 
     public var container: ContainerModel? {
@@ -32,6 +86,7 @@ public enum ContainerListRow: Identifiable, Equatable, Sendable {
         switch self {
         case .container(let c): return c.id
         case .stack(let g): return g.name
+        case .folder(let f): return f.folder.name
         }
     }
 
@@ -39,6 +94,7 @@ public enum ContainerListRow: Identifiable, Equatable, Sendable {
         switch self {
         case .container(let c): return c.rawState
         case .stack(let g): return g.runningCount > 0 ? "running" : "stopped"
+        case .folder(let f): return f.containers.contains { $0.state == .running } ? "running" : "stopped"
         }
     }
 
@@ -46,6 +102,7 @@ public enum ContainerListRow: Identifiable, Equatable, Sendable {
         switch self {
         case .container(let c): return c.shortImageReference
         case .stack(let g): return "\(g.members.count) containers"
+        case .folder(let f): return "\(f.containers.count) containers"
         }
     }
 }

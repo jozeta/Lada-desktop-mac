@@ -31,11 +31,19 @@ extension AppState {
     }
 
     /// `container delete`; on success the container's restart policy goes with it, so a new
-    /// container with the same name (a stack or Dockerfile redeploy) doesn't inherit it.
-    public func deleteContainer(id: String, force: Bool) async throws {
+    /// container with the same name (a stack or Dockerfile redeploy) doesn't inherit it. It also
+    /// leaves its folder in the Containers list (with its stack, when it was the stack's last
+    /// container), unless `keepFolderPlace` (a redeploy that puts a container with the same name
+    /// back). A batch passes `checkStack: false` and calls `forgetFolderItemsGone` once at the end.
+    public func deleteContainer(id: String, force: Bool, keepFolderPlace: Bool = false, checkStack: Bool = true) async throws {
+        let deleted = containers.first { $0.id == id }
         noteStopRequested(ids: [id])
         try await runtimeService.deleteContainer(id: id, force: force)
         noteContainersDeleted(ids: [id])
+        guard !keepFolderPlace else { return }
+        containerFolders.forget([id])
+        // The last container of a stack takes the stack out of its folder too.
+        if checkStack, let deleted, deleted.composeProject != nil { await forgetFolderItemsGone([deleted]) }
     }
 
     /// Records stops (and kills, restarts) requested in Låda, so the supervisor never restarts a

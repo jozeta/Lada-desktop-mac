@@ -21,7 +21,7 @@ public struct VMFolder: Codable, Equatable, Identifiable, Sendable {
 /// Låda) are ignored when the list is built; VMs not mentioned here show at the top level in the
 /// VM service's order, after the ones the user placed.
 public struct VMFolderLayout: Codable, Equatable, Sendable {
-    public static let maxNameLength = 64
+    public static let maxNameLength = FolderNameRules.maxLength
 
     public var folders: [VMFolder] = []
     /// The top-level VMs the user placed, in order.
@@ -39,24 +39,12 @@ public struct VMFolderLayout: Codable, Equatable, Sendable {
 
     /// What's wrong with a folder name, in plain words, or nil (`excluding`: the folder being renamed).
     public static func problem(name: String, excluding: UUID?, folders: [VMFolder]) -> String? {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return "Give the folder a name." }
-        if trimmed.count > maxNameLength { return "Use at most \(maxNameLength) characters for the folder name." }
-        if folders.contains(where: { $0.id != excluding && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            return "A folder named “\(trimmed)” already exists."
-        }
-        return nil
+        FolderNameRules.problem(name: name, excluding: excluding, existing: folders.map { ($0.id, $0.name) })
     }
 
     /// "New Folder", or "New Folder 2", 3… when that is taken.
     public func suggestedName() -> String {
-        var name = "New Folder"
-        var number = 2
-        while Self.problem(name: name, excluding: nil, folders: folders) != nil {
-            name = "New Folder \(number)"
-            number += 1
-        }
-        return name
+        FolderNameRules.suggestedName(existing: folders.map { ($0.id, $0.name) })
     }
 
     @discardableResult
@@ -172,30 +160,12 @@ public struct VMFolderStore: Sendable {
     /// `VMFolders.damaged-<time>.json` (so the next save can't overwrite it) and the list starts
     /// without folders, with a problem in plain words that says where the file went.
     public func load(now: Date = Date()) -> (layout: VMFolderLayout, problem: String?) {
-        guard FileManager.default.fileExists(atPath: url.path) else { return (VMFolderLayout(), nil) }
-        do {
-            return (try JSONDecoder().decode(VMFolderLayout.self, from: Data(contentsOf: url)).sanitized(), nil)
-        } catch {
-            let reason = error.localizedDescription
-            let stamp = now.formatted(Date.VerbatimFormatStyle(
-                format: "\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)\(second: .twoDigits)",
-                timeZone: .current, calendar: Calendar(identifier: .gregorian)))
-            let aside = url.deletingLastPathComponent().appendingPathComponent("VMFolders.damaged-\(stamp).json")
-            let shown = aside.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-            do {
-                try FileManager.default.moveItem(at: url, to: aside)
-                return (VMFolderLayout(), "The VM folders (\(url.lastPathComponent)) couldn't be read (\(reason)), so the list starts without folders. The damaged file was kept as \(shown).")
-            } catch {
-                return (VMFolderLayout(), "The VM folders (\(url.lastPathComponent)) couldn't be read (\(reason)) or moved aside (\(error.localizedDescription)), so the list starts without folders and the file is left as it is.")
-            }
-        }
+        let loaded = FolderFile.load(VMFolderLayout.self, from: url, label: "VM folders", empty: VMFolderLayout(), now: now)
+        return (loaded.layout.sanitized(), loaded.problem)
     }
 
     public func save(_ layout: VMFolderLayout) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(layout).write(to: url, options: .atomic)
+        try FolderFile.save(layout, to: url)
     }
 }
 

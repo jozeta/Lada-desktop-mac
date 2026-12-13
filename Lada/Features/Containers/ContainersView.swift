@@ -13,6 +13,11 @@ public struct ContainersView: View {
     /// the inspector as before (`appState.selectedContainerID`); two or more switch to bulk actions.
     @State private var selection: Set<String> = []
     @State private var confirmBulkDelete = false
+    /// The New Folder / Rename prompt, and the text in its field.
+    /// Kept while the prompt closes, so its title and button don't change on the way out.
+    @State private var folderPrompt: ContainerFolderPrompt = .new
+    @State private var showFolderPrompt = false
+    @State private var folderNameText = ""
 
     // MARK: - Stack group cells
 
@@ -250,6 +255,185 @@ public struct ContainersView: View {
         .accessibilityIdentifier(AccessibilityID.containerBulkDelete)
     }
 
+    // MARK: - Folders
+
+    private var accent: Color { NordicTheme.accent(for: appState.preferences.accentThemeChoice) }
+
+    /// A container or stack row, draggable into a folder; dropping on it moves the dragged rows to
+    /// where it is (`folder`, or the top level). Stack members stay in their stack: they aren't
+    /// draggable, and a drop on one goes to the stack's place.
+    @TableRowBuilder<ContainerListRow>
+    private func itemRow(_ row: ContainerListRow, folder: UUID?) -> some TableRowContent<ContainerListRow> {
+        if case .stack(let stack) = row {
+            DisclosureTableRow(row, isExpanded: expandedBinding(for: stack.name)) {
+                ForEach(stack.members) { member in
+                    TableRow(ContainerListRow.container(member))
+                        .dropDestination(for: ContainerDragItem.self) { drop($0, into: folder) }
+                }
+            }
+            .draggable(ContainerDragItem(id: row.id))
+            .dropDestination(for: ContainerDragItem.self) { drop($0, into: folder) }
+        } else {
+            TableRow(row)
+                .draggable(ContainerDragItem(id: row.id))
+                .dropDestination(for: ContainerDragItem.self) { drop($0, into: folder) }
+        }
+    }
+
+    private func drop(_ items: [ContainerDragItem], into folder: UUID?) {
+        for item in items { folders.move(item.id, to: folder) }
+    }
+
+    private func folderExpandedBinding(_ folder: ContainerFolder) -> Binding<Bool> {
+        Binding(
+            get: { !(folders.layout.folders.first { $0.id == folder.id }?.collapsed ?? folder.collapsed) },
+            set: { expanded in folders.setCollapsed(folder.id, !expanded) }
+        )
+    }
+
+    /// "1/3 running" like a stack row; nothing for an empty folder.
+    @ViewBuilder
+    private func folderStatusCell(_ group: ContainerFolderGroup) -> some View {
+        let total = group.containers.count
+        let running = group.containers.filter { $0.state == .running }.count
+        if total > 0 {
+            NordicStatusBadge(label: "\(running)/\(total) running",
+                              tone: running == total ? .positive : (running > 0 ? .warning : .neutral))
+        } else {
+            // Something to double-click on an empty folder's row too.
+            Color.clear
+        }
+    }
+
+    private func folderNameCell(_ folder: ContainerFolder) -> some View {
+        ContainerFolderNameCell(folder: folder, accent: accent) { startRename(folder) }
+    }
+
+    /// The folder when the right-click is on one folder row (the table passes the clicked row,
+    /// which is never selected).
+    private func soleFolder(in ids: Set<String>) -> ContainerFolder? {
+        guard ids.count == 1, let id = ids.first, ContainerListRow.isFolderID(id) else { return nil }
+        return folders.layout.folders.first { ContainerListRow.folderPrefix + $0.id.uuidString == id }
+    }
+
+    /// The direction a navigation key moves the table (↑, Page Up, Home: up; ↓, Page Down, End:
+    /// down), or nil for any other event.
+    static func arrowKey(_ event: NSEvent?) -> BulkSelection.Arrow? {
+        guard let event, event.type == .keyDown else { return nil }
+        return arrowKey(event.specialKey)
+    }
+
+    static func arrowKey(_ key: NSEvent.SpecialKey?) -> BulkSelection.Arrow? {
+        switch key {
+        case .upArrow?, .pageUp?, .home?: return .up
+        case .downArrow?, .pageDown?, .end?: return .down
+        default: return nil
+        }
+    }
+
+    /// A folder item's id in plain words ("stack shop" for a stack's id).
+    static func folderItemName(_ id: String) -> String {
+        id.hasPrefix(ContainerListRow.stackPrefix) ? "stack " + id.dropFirst(ContainerListRow.stackPrefix.count) : id
+    }
+
+    @ViewBuilder
+    private func folderContextMenu(_ folder: ContainerFolder) -> some View {
+        Button("Rename…") { startRename(folder) }
+            .accessibilityIdentifier(AccessibilityID.containerFolderRename)
+        Button("Delete Folder") { folders.deleteFolder(folder.id) }
+            .help("The folder goes; its containers and stacks move out of it, nothing else changes")
+            .accessibilityIdentifier(AccessibilityID.containerFolderDelete)
+        // Containers removed outside Låda keep their entry; this lets them go. Only offered while a
+        // running runtime lists containers, so a runtime that is down never makes items look missing.
+        if appState.systemStatus.state == .running, !appState.containers.isEmpty {
+            let missing = folders.layout.missingItems(in: folder.id, known: appState.containerFolderItems)
+            if !missing.isEmpty {
+                Button("Remove Missing Items (\(missing.count))") {
+                    // Only what the menu listed, and only if still missing from a list a running
+                    // runtime gave: a container created since the menu opened stays.
+                    guard appState.systemStatus.state == .running, !appState.containers.isEmpty else { return }
+                    folders.removeMissingItems(in: folder.id, listed: missing, known: appState.containerFolderItems)
+                }
+                .help("Takes out \(missing.map(Self.folderItemName).joined(separator: ", ")): no container or stack by that name exists now")
+                .accessibilityIdentifier(AccessibilityID.containerFolderRemoveMissing)
+            }
+        }
+    }
+
+    /// Move to Folder / Remove from Folder for the rows that can go in a folder (containers outside
+    /// stacks, and whole stacks).
+    @ViewBuilder
+    private func moveToFolderMenu(for ids: Set<String>) -> some View {
+        let movable = ids.intersection(appState.containerFolderItems).sorted()
+        let all = folders.layout.folders.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        if !movable.isEmpty, !all.isEmpty {
+            let current = Set(movable.map { folders.layout.folder(of: $0)?.id })
+            Divider()
+            Menu("Move to Folder") {
+                ForEach(all) { folder in
+                    Button(folder.name) { for id in movable { folders.move(id, to: folder.id) } }
+                        .disabled(current == [folder.id])
+                        .accessibilityIdentifier(AccessibilityID.containerMenuMoveToFolderItem)
+                }
+            }
+            .accessibilityIdentifier(AccessibilityID.containerMenuMoveToFolder)
+            if current.contains(where: { $0 != nil }) {
+                Button("Remove from Folder") { for id in movable { folders.move(id, to: nil) } }
+                    .accessibilityIdentifier(AccessibilityID.containerMenuRemoveFromFolder)
+            }
+        }
+    }
+
+    /// Above the table while there are folders: a save or name problem, and the drop target for
+    /// taking rows out of their folders.
+    @ViewBuilder
+    private var folderBars: some View {
+        if let problem = folders.problem {
+            Label(problem, systemImage: "exclamationmark.triangle")
+                .font(.system(size: 11.5))
+                .foregroundStyle(NordicTheme.statusRed)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+                .accessibilityIdentifier(AccessibilityID.containerFolderProblem)
+        }
+        if !folders.layout.folders.isEmpty {
+            ContainerTopLevelDropBar(accent: accent) { folders.move($0, to: nil) }
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+        }
+    }
+
+    private func newFolder() {
+        openFolderPrompt(.new, name: folders.layout.suggestedName())
+    }
+
+    private func startRename(_ folder: ContainerFolder) {
+        openFolderPrompt(.rename(folder.id), name: folder.name)
+    }
+
+    private func openFolderPrompt(_ kind: ContainerFolderPrompt, name: String) {
+        // An earlier refusal is old news once the prompt opens again.
+        folders.clearRefusal()
+        folderNameText = name
+        folderPrompt = kind
+        showFolderPrompt = true
+    }
+
+    /// A refused name leaves things as they were; the reason shows above the table.
+    private func commitFolderPrompt() {
+        switch folderPrompt {
+        case .new:
+            if folders.addFolder(named: folderNameText) != nil {
+                // A new folder is empty: with a filter on it wouldn't show.
+                stateFilter = .all
+            }
+        case .rename(let id):
+            folders.rename(id, to: folderNameText)
+        }
+        showFolderPrompt = false
+    }
+
     public enum StateFilter: String, CaseIterable, Identifiable {
         case all = "All"
         case running = "Running"
@@ -265,9 +449,13 @@ public struct ContainersView: View {
         StateFilter.allCases.filter { $0 != .unknown || stateFilter == .unknown || appState.containers.contains { $0.state == .unknown } }
     }
 
-    public init(appState: AppState) {
+    public init(appState: AppState, stateFilter: StateFilter = .all) {
         self.appState = appState
+        // Snapshots open with a filter on.
+        _stateFilter = State(initialValue: stateFilter)
     }
+
+    private var folders: ContainerFolderModel { appState.containerFolders }
 
     private var filteredContainers: [ContainerModel] {
         appState.containers
@@ -302,6 +490,14 @@ public struct ContainersView: View {
             ))
         }
         return (stackRows + singles).sorted(using: sortOrder)
+    }
+
+    /// What the table shows: the folders (by name, each with its rows in the table's sort order),
+    /// then the rows outside them. Empty folders show unless a filter is on.
+    private var tableRows: [ContainerListRow] {
+        let grouped = folders.layout.grouped(listRows, hideEmptyFolders: stateFilter != .all)
+        return grouped.folders.map { ContainerListRow.folder(ContainerFolderGroup(folder: $0.folder, rows: $0.items)) }
+            + grouped.loose
     }
 
     private func isValidSelection(_ id: String?) -> Bool {
@@ -367,6 +563,17 @@ public struct ContainersView: View {
 
                     Spacer()
 
+                    Button {
+                        newFolder()
+                    } label: {
+                        Label("New Folder", systemImage: "folder.badge.plus")
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(appState.containers.isEmpty)
+                    .help("Add a folder to group containers and stacks; drag rows onto it")
+                    .accessibilityIdentifier(AccessibilityID.containerNewFolder)
+
                     Button("Prune Stopped…") {
                         confirmPruneStopped = true
                     }
@@ -389,6 +596,10 @@ public struct ContainersView: View {
                 .overlay(alignment: .bottom) {
                     Divider().overlay(NordicTheme.borderSubtle)
                 }
+                }
+
+                if !filteredContainers.isEmpty {
+                    folderBars
                 }
 
                 if filteredContainers.isEmpty {
@@ -424,6 +635,8 @@ public struct ContainersView: View {
                                     checkbox(for: row, title: "stack \(stack.name)")
                                     stackNameCell(stack)
                                 }
+                            case .folder(let group):
+                                folderNameCell(group.folder)
                             }
                         }
                         .width(min: 130, ideal: 160)
@@ -434,6 +647,9 @@ public struct ContainersView: View {
                             NordicStatusBadge(containerState: container.state)
                             case .stack(let stack):
                                 stackStatusCell(stack)
+                            case .folder(let group):
+                                folderStatusCell(group)
+                                    .folderCellRenames { startRename(group.folder) }
                             }
                         }
                         .width(min: 90, ideal: 95)
@@ -449,6 +665,12 @@ public struct ContainersView: View {
                                 .help(container.imageReference)
                             case .stack(let stack):
                                 stackImageCell(stack)
+                            case .folder(let group):
+                                Text(ContainerFolderLayout.countText(containers: group.containers.count))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(NordicTheme.secondaryText)
+                                    .lineLimit(1)
+                                    .folderCellRenames { startRename(group.folder) }
                             }
                         }
                         .width(min: 110, ideal: 150)
@@ -476,6 +698,8 @@ public struct ContainersView: View {
                             }
                             case .stack(let stack):
                                 stackPortsCell(stack)
+                            case .folder(let group):
+                                Color.clear.folderCellRenames { startRename(group.folder) }
                             }
                         }
                         .width(min: 90, ideal: 110)
@@ -486,24 +710,32 @@ public struct ContainersView: View {
                                 containerActionsCell(container)
                             case .stack(let stack):
                                 stackActionsCell(stack)
+                            case .folder(let group):
+                                Color.clear.folderCellRenames { startRename(group.folder) }
                             }
                         }
                         .width(Self.actionsWidth)
                     } rows: {
-                        ForEach(listRows) { row in
-                            if case .stack(let stack) = row {
-                                DisclosureTableRow(row, isExpanded: expandedBinding(for: stack.name)) {
-                                    ForEach(stack.members) { member in
-                                        TableRow(ContainerListRow.container(member))
+                        ForEach(tableRows) { row in
+                            if case .folder(let group) = row {
+                                DisclosureTableRow(row, isExpanded: folderExpandedBinding(group.folder)) {
+                                    ForEach(group.rows) { child in
+                                        itemRow(child, folder: group.folder.id)
                                     }
                                 }
+                                .dropDestination(for: ContainerDragItem.self) { drop($0, into: group.folder.id) }
                             } else {
-                                TableRow(row)
+                                itemRow(row, folder: nil)
                             }
                         }
                     }
                     .contextMenu(forSelectionType: String.self) { ids in
-                        rowContextMenu(for: ids)
+                        if let folder = soleFolder(in: ids) {
+                            folderContextMenu(folder)
+                        } else {
+                            rowContextMenu(for: ids)
+                            moveToFolderMenu(for: ids)
+                        }
                     }
                     // No striped filler rows below the last container: a calmer, flat list.
                     .nordicTransparentTable()
@@ -543,7 +775,7 @@ public struct ContainersView: View {
         }
         .onAppear {
             if !isValidSelection(appState.selectedContainerID) {
-                appState.selectedContainerID = listRows.first?.id
+                appState.selectedContainerID = ContainerListRow.firstVisibleItemID(in: tableRows)
             }
             selection = appState.selectedContainerID.map { [$0] } ?? []
         }
@@ -551,11 +783,18 @@ public struct ContainersView: View {
             let kept = BulkSelection.pruned(selection, rows: listRows)
             if kept != selection { selection = kept }
             if !isBulkSelection, !isValidSelection(appState.selectedContainerID) {
-                appState.selectedContainerID = listRows.first?.id
+                appState.selectedContainerID = ContainerListRow.firstVisibleItemID(in: tableRows)
             }
         }
         // A single selected row drives the inspector; with several, the bulk panel takes over.
         .onChange(of: selection) { oldValue, newValue in
+            // Folder rows group rows; they aren't selected themselves.
+            let visible = ContainerListRow.visibleRowIDs(in: tableRows, collapsedStacks: appState.collapsedContainerStacks)
+            if let rows = BulkSelection.withoutFolderRows(old: oldValue, new: newValue, visibleRowIDs: visible,
+                                                          arrow: Self.arrowKey(NSApplication.shared.currentEvent)) {
+                selection = rows
+                return
+            }
             // Selecting a stack selects its containers too (and deselecting it, them).
             let cascaded = BulkSelection.cascade(from: oldValue, to: newValue, rows: listRows)
             if cascaded != newValue {
@@ -577,6 +816,17 @@ public struct ContainersView: View {
             } else if newValue == nil, !isBulkSelection {
                 selection = []
             }
+        }
+        .alert(folderPrompt == .new ? "New Folder" : "Rename Folder", isPresented: $showFolderPrompt) {
+            TextField("Folder name", text: $folderNameText)
+                .accessibilityIdentifier(AccessibilityID.containerFolderNameField)
+            Button(folderPrompt == .new ? "Create" : "Rename") { commitFolderPrompt() }
+            Button("Cancel", role: .cancel) {
+                folders.clearRefusal()
+                showFolderPrompt = false
+            }
+        } message: {
+            Text("Drag containers and stacks onto a folder to put them in it.")
         }
         .confirmationDialog(
             "Delete \(selectedContainers.count) Containers?",
@@ -630,7 +880,7 @@ public struct ContainersView: View {
                         title: "Prune Stopped Containers",
                         redactedCommand: "container prune"
                     ) {
-                        try await appState.runtimeService.pruneContainers()
+                        try await appState.pruneStoppedContainers()
                     }
                 }
             }

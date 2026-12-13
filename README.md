@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.35.0** · [Changelog](CHANGELOG.md)
+**Version: 1.36.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.35.0
+## What's new in 1.36.0
 
-This section covers 1.17.0 to 1.35.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.36.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **1.36.0:** folders on the Containers page: drag containers and whole stacks into folders, rename, collapse, Remove Missing Items.
 - **1.35.0:** physical USB devices (macOS 27): allow a device from the Accessory Access menu, then attach it to a running VM from its USB menu (needs the Claim USB Accessory capability, see below).
 - **1.34.10:** the New VM wizard asks for the name first; Delete VM no longer fails on a Quick Install volume that can't be deleted; a damaged VM folder that still holds one says so; finish notes keep the guest's error and name leftover files after a failed restore.
 - **Fixes (1.34.9):** a finished install whose Quick Install volume can't be deleted says it finished and what is left, and scans leave damaged bundles alone.
@@ -215,6 +216,7 @@ A snapshot keeps a VM's disk, boot storage (NVRAM or macOS auxiliary storage), i
 ### 2. Containers & Live Port Health
 
 - **Container Table with Stack Groups**: Containers started from a stack are grouped under the stack's name in a collapsible row, with Start All / Stop All and Open in Stacks.
+- **Container Folders**: **New Folder** groups containers and whole stacks in your own collapsible folders (one level; separate from the VM folders). Drag a container or stack row onto a folder or any row in it to move it in; drag it onto the "take it out of its folder" bar or a row outside the folders to move it out (a stack moves as a whole; its containers stay in it). Right-click a row for **Move to Folder** / **Remove from Folder**, a folder for **Rename…** (or double-click it) and **Delete Folder**, which only removes the folder. Folders sort by name above the other rows, rows inside them follow the table's sort, and with a status filter on only folders with matching rows show. Låda takes items out of folders only when it deletes them itself: a container deleted in Låda (Delete, bulk Delete, Prune Stopped, Reclaim Space) leaves its folder, and a stack leaves when Låda deletes its last container; a stack or Dockerfile redeploy keeps its place. Containers removed outside Låda (the `container` CLI, another tool) keep their folder entry, so a container created again with the same name returns to its folder. A folder's right-click **Remove Missing Items (N)** takes out the entries that match no current container or stack (offered only while the runtime is running and lists containers). Saved in `~/Library/Application Support/Lada/ContainerFolders.json` (the Mock Sandbox keeps them in memory only).
 - **Select Several at Once**: Tick the row checkboxes (or ⌘-click / ⇧-click, ⌘A) to start, stop or delete many containers in one go; a stack row stands for all its members. The Images list works the same way for deleting images. Row actions (terminal · start · stop · delete) sit in four fixed columns, greyed out where they don't apply, so each icon lines up down the list.
 - **8-Tab Inspector**: **Overview**, **Logs**, **Terminal**, **Files**, **Config**, **Network**, **Storage** and **Env**. Each container keeps its own tab, terminal session, folder and logs when you switch containers or sections.
 - **Per-Container Disk Donut**: How much space the container's root filesystem image really uses on this Mac, and how much it can still grow (the smaller of the image's size and the Mac's free space). It is measured from the sparse `rootfs.ext4`, so it works for stopped containers too.

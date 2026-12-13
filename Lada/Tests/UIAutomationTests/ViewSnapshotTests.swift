@@ -332,6 +332,43 @@ final class ViewSnapshotTests: XCTestCase {
         try networkMapSnapshot(state, name: "main-networks-map-crossing")
     }
 
+    /// Containers with two folders (one holding a container and a whole stack, one collapsed), an
+    /// empty folder and loose rows, then filtered to stopped containers (snapshot data only).
+    func testContainerFolderSnapshots() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        func box(_ id: String, _ image: String, _ running: Bool, stack: String? = nil, service: String? = nil) -> ContainerModel {
+            var labels: [String: String] = [:]
+            if let stack { labels["com.lada.compose.project"] = stack }
+            if let service { labels["com.lada.compose.service"] = service }
+            return ContainerModel(id: id, imageReference: image, state: running ? .running : .stopped,
+                                  configuration: ContainerConfigurationModel(labels: labels))
+        }
+        state.containers = [
+            box("api-gateway", "docker.io/library/nginx:1.27-alpine", true),
+            box("shop-web", "docker.io/library/nginx:1.27-alpine", true, stack: "shop", service: "web"),
+            box("shop-db", "docker.io/library/postgres:17-alpine", false, stack: "shop", service: "db"),
+            box("redis-cache", "docker.io/library/redis:7-alpine", true),
+            box("scratchpad", "docker.io/library/alpine:3.22", false),
+            box("metrics", "docker.io/prom/prometheus:latest", true)
+        ]
+        let folders = state.containerFolders
+        let web = try XCTUnwrap(folders.addFolder(named: "Web Shop"))
+        let infra = try XCTUnwrap(folders.addFolder(named: "Infrastructure"))
+        _ = try XCTUnwrap(folders.addFolder(named: "Experiments"))
+        folders.move("api-gateway", to: web.id)
+        folders.move(ContainerFolderLayout.itemID(stack: "shop"), to: web.id)
+        folders.move("redis-cache", to: infra.id)
+        folders.move("metrics", to: infra.id)
+        folders.setCollapsed(infra.id, true)
+        state.selectedSection = .containers
+        state.selectedContainerID = "api-gateway"
+        try snapshot(MainWindowView(appState: state), name: "main-containers-folders", size: CGSize(width: 1400, height: 900))
+        // With a filter on, only folders with matching rows show (no empty Experiments).
+        try snapshot(ContainersView(appState: state, stateFilter: .stopped).nordicPageBackground(),
+                     name: "containers-folders-filtered", size: CGSize(width: 1100, height: 760))
+    }
+
     /// VM Overview with a VM downloading its image (42 %) and some VM activity, then with no VMs.
     /// Virtual Machines with two folders (one collapsed), a VM outside them, a drop onto a folder
     /// in progress and a folder being renamed; VM Overview grouped by folder.

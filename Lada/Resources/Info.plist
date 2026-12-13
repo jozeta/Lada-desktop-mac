@@ -19,9 +19,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.35.0</string>
+	<string>1.36.0</string>
 	<key>CFBundleVersion</key>
-	<string>236</string>
+	<string>237</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>NSAppleEventsUsageDescription</key>
@@ -45,6 +45,16 @@
 			<string>Låda Virtual Machine</string>
 			<key>UTTypeIdentifier</key>
 			<string>app.lada.desktop.virtual-machine</string>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Låda Container</string>
+			<key>UTTypeIdentifier</key>
+			<string>app.lada.desktop.container</string>
 		</dict>
 	</array>
 </dict>

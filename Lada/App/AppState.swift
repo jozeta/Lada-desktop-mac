@@ -211,6 +211,9 @@ public final class AppState: ObservableObject {
     public let usbAccessories: any USBAccessorySource
     /// Folders in the Virtual Machines list (in memory under the mock runtime).
     public let vmFolders: VMFolderModel
+    /// Folders in the Containers list (their own file, never mixed with the VM folders; in memory
+    /// under the mock runtime).
+    public let containerFolders: ContainerFolderModel
     /// Installer images for VMs: catalog, library and downloads (owned here so VMs can wait on them).
     public let vmImages: any VMImageService
     /// Quick Install profiles (Settings → Quick Install) and the types given to custom ISOs.
@@ -338,6 +341,8 @@ public final class AppState: ObservableObject {
             ?? (injectedService is MockContainerRuntimeService ? MockVMNetworkService() : LiveVMNetworkService())
         self.vmNetworks = networks
         self.vmFolders = VMFolderModel(store: injectedService is MockContainerRuntimeService ? nil : VMFolderStore())
+        self.containerFolders = ContainerFolderModel(
+            store: injectedService is MockContainerRuntimeService ? nil : ContainerFolderStore())
         self.virtualMachines = virtualMachineService
             ?? (injectedService is MockContainerRuntimeService
                 ? MockVirtualMachineService.withSampleMachines(networks: networks)
@@ -403,6 +408,7 @@ public final class AppState: ObservableObject {
         }
 
         vmFolders.knownVMs = { [weak self] in Set(self?.virtualMachines.machines.map(\.id) ?? []) }
+        containerFolders.knownItems = { [weak self] in self?.containerFolderItems ?? [] }
         reconcileVMWorkspacesOnChange()
         // A device unplugged from the Mac leaves the VM that had it.
         usbAccessories.onDisconnect = { [weak self] deviceID in
@@ -545,6 +551,9 @@ public final class AppState: ObservableObject {
         }
         if firstVMLaunch, let problem = vmFolders.loadProblem {
             recordActivity(category: "Virtual Machines", title: "VM Folders Reset", detail: problem, outcome: .warning)
+        }
+        if firstVMLaunch, let problem = containerFolders.loadProblem {
+            recordActivity(category: "Containers", title: "Container Folders Reset", detail: problem, outcome: .warning)
         }
         virtualMachines.refresh()
         vmCreation.resumePendingAtLaunch()
@@ -726,7 +735,7 @@ public final class AppState: ObservableObject {
                     case .volumes: try await service.deleteVolume(name: item.target)
                     case .networks: try await service.deleteNetwork(name: item.target)
                     // Through the supervisor's choke point: the policy goes with the container.
-                    case .containers: try await deleteContainer(id: item.target, force: false)
+                    case .containers: try await deleteContainer(id: item.target, force: false, checkStack: false)
                     }
                     outcome.removed.append(item)
                     recordActivity(category: item.step.category, title: item.step.title, detail: "Deleted '\(item.label)'.",
@@ -740,6 +749,9 @@ public final class AppState: ObservableObject {
                                    outcome: .failure, durationMs: Int(Date().timeIntervalSince(started) * 1000), startedAt: started)
                 }
             }
+            // One list for the whole run: a stack whose containers are all gone leaves its folder.
+            let removedContainers = Set(outcome.removed.filter { $0.step == .containers }.map(\.target))
+            await forgetFolderItemsGone((c + managed).filter { removedContainers.contains($0.id) && $0.composeProject != nil })
         } else {
             outcome.skipped = confirmed
         }
@@ -2179,10 +2191,13 @@ public final class AppState: ObservableObject {
     /// Deletes containers; running ones are force-deleted (the confirmation says so).
     public func deleteContainers(ids: [String]) async {
         let running = Set(containers.filter { $0.state == .running }.map(\.id))
+        let stackMembers = containers.filter { ids.contains($0.id) && $0.composeProject != nil }
         await bulkOperation(category: "Containers", verb: "Deleted", title: "Delete", noun: "container", items: ids,
                             command: { "container delete \(running.contains($0) ? "--force " : "")\($0)" }) { id in
-            try await self.deleteContainer(id: id, force: running.contains(id))
+            try await self.deleteContainer(id: id, force: running.contains(id), checkStack: false)
         }
+        // One list for the whole batch: a stack whose containers are all gone leaves its folder.
+        await forgetFolderItemsGone(stackMembers)
         if let selected = selectedContainerID, ids.contains(selected) { selectedContainerID = nil }
     }
 

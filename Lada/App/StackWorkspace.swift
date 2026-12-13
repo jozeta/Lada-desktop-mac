@@ -335,7 +335,7 @@ public final class StackWorkspace: ObservableObject {
 
             if let existing = appState.containers.first(where: { $0.id == svc.containerName }), existing.state != .running {
                 consoleLines.append("==> Removing stopped container '\(svc.containerName)' before re-creating…")
-                try? await appState.deleteContainer(id: svc.containerName, force: true)
+                try? await appState.deleteContainer(id: svc.containerName, force: true, keepFolderPlace: true)
             }
 
             // Give each service its name (plus Compose `aliases:`) as DNS aliases so peers can
@@ -464,11 +464,14 @@ public final class StackWorkspace: ObservableObject {
         consoleLines.append("==> Deleting all containers in stack '\(parsed.projectName)'…")
         defer { isDeploying = false }
 
-        for svc in parsed.topologicalServices.reversed()
-        where appState.containers.contains(where: { $0.id == svc.containerName }) {
-            consoleLines.append("==> Deleting '\(svc.containerName)'…")
-            try? await appState.deleteContainer(id: svc.containerName, force: true)
+        let members = parsed.topologicalServices.reversed()
+            .compactMap { svc in appState.containers.first { $0.id == svc.containerName } }
+        for member in members {
+            consoleLines.append("==> Deleting '\(member.id)'…")
+            try? await appState.deleteContainer(id: member.id, force: true, checkStack: false)
         }
+        // Once for the whole stack: it leaves its folder when none of its containers is left.
+        await appState.forgetFolderItemsGone(members)
         await appState.refreshAfterChange()
         consoleLines.append("==> Stack containers deleted.")
 
