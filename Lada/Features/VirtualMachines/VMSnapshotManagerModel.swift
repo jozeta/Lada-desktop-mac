@@ -162,7 +162,7 @@ enum VMSnapshotManagerText {
             return result
         }
         result.revert = VMSnapshotRules.revertProblem(vm)
-        result.delete = vm.snapshotsDamageReason
+        result.delete = VMSnapshotRules.deleteProblem(vm, snapshotID: id)
         result.rename = vm.snapshotsDamageReason
         result.clone = VMSnapshotRules.cloneProblem(vm)
         return result

@@ -569,7 +569,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func revert(id: UUID, to snapshotID: UUID, current: VMCurrentStateChoice) async throws {
         let vm = try existing(id)
-        if let problem = VMSnapshotRules.revertProblem(vm) { throw VMErrors.failure(problem) }
+        var keeping = false
+        if case .snapshotFirst = current { keeping = true }
+        if let problem = VMSnapshotRules.revertProblem(vm, keepingCurrent: keeping) { throw VMErrors.failure(problem) }
         try await withSnapshotLock(id, name: vm.name) {
             let store = snapshotStore(id)
             guard try store.readTree().snapshot(snapshotID) != nil else { throw VMErrors.failure("That snapshot no longer exists.") }
@@ -582,8 +584,15 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func deleteSnapshot(id: UUID, snapshotID: UUID) async throws {
         let vm = try existing(id)
-        if let reason = vm.snapshotsDamageReason { throw VMErrors.failure(reason) }
+        if let reason = VMSnapshotRules.deleteProblem(vm, snapshotID: snapshotID) { throw VMErrors.failure(reason) }
         try await withSnapshotLock(id, name: vm.name) { try snapshotStore(id).delete(snapshotID) }
+    }
+
+    public func keepCurrentFiles(id: UUID) async throws {
+        let vm = try existing(id)
+        guard vm.interruptedRevertID != nil else { return }
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "keep the files of", vm.state) }
+        try await withSnapshotLock(id, name: vm.name) { try snapshotStore(id).clearInterruptedRevert() }
     }
 
     public func updateSnapshot(id: UUID, snapshotID: UUID, name: String, note: String) async throws {

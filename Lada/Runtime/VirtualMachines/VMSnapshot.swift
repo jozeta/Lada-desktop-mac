@@ -222,8 +222,14 @@ public enum VMSnapshotRules {
     /// Set when a revert stopped half-way: what to do, in plain words.
     public static func interruptedRevertProblem(_ vm: VMSummary) -> String? {
         guard let id = vm.interruptedRevertID else { return nil }
-        let name = vm.snapshots.snapshot(id)?.name
-        return "Reverting “\(vm.name)” to \(name.map { "“\($0)”" } ?? "a snapshot") was interrupted, so its files may be mixed. Revert it again before starting it."
+        let target = vm.snapshots.snapshot(id).map { "“\($0.name)”" } ?? "a snapshot that no longer exists"
+        return "Reverting “\(vm.name)” to \(target) was interrupted, so its files may be mixed. Revert it to a snapshot again, or keep its current files, before starting it."
+    }
+
+    /// The confirmation for keeping the files an interrupted revert left behind.
+    public static func keepCurrentFilesWarning(_ vm: VMSummary) -> String {
+        "Låda stopped while it was replacing the files of “\(vm.name)”, so its disk, boot storage and settings may come from two different states. "
+            + "Keeping them lets it start again, but the guest may find a damaged disk or fail to boot. Reverting to a snapshot is the safe way back."
     }
 
     /// Why a snapshot can't be taken now, or nil. Stopped (with or without a saved state), running
@@ -240,17 +246,36 @@ public enum VMSnapshotRules {
     }
 
     /// Why the VM can't be reverted now, or nil: only a stopped VM (a saved one counts) can.
-    public static func revertProblem(_ vm: VMSummary) -> String? {
+    /// `keepingCurrent`: the current state is to be kept as a snapshot first, which is refused
+    /// while an interrupted revert may have left mixed files (a revert that discards them is the way out).
+    public static func revertProblem(_ vm: VMSummary, keepingCurrent: Bool = false) -> String? {
         if let problem = usableProblem(vm) { return problem }
         guard vm.state == .stopped else { return "Shut down or save “\(vm.name)” before reverting it to a snapshot." }
+        if keepingCurrent, vm.interruptedRevertID != nil {
+            return "After an interrupted revert the files of “\(vm.name)” may be mixed, so they can't be kept as a snapshot. Revert and discard them instead."
+        }
+        return nil
+    }
+
+    /// Why this snapshot can't be deleted now, or nil. The snapshot an interrupted revert was
+    /// restoring stays until the VM is reverted again: it is the way back to consistent files.
+    public static func deleteProblem(_ vm: VMSummary, snapshotID: UUID) -> String? {
+        if let reason = vm.snapshotsDamageReason { return reason }
+        if vm.interruptedRevertID == snapshotID {
+            return "An interrupted revert was restoring this snapshot. Revert “\(vm.name)” to it (or another snapshot) first."
+        }
         return nil
     }
 
     /// What a revert throws away unless the current state is kept as a snapshot first.
     public static func revertLoses(_ vm: VMSummary) -> String {
-        vm.hasSavedState
-            ? "Changes to “\(vm.name)” since its last snapshot, and its saved state, are lost unless you take a snapshot of the current state first."
-            : "Changes to “\(vm.name)” since its last snapshot are lost unless you take a snapshot of the current state first."
+        if vm.interruptedRevertID != nil {
+            return "The files an interrupted revert left behind are replaced; they may be mixed, so they can't be kept as a snapshot."
+        }
+        let since = vm.snapshots.currentParentID.flatMap { vm.snapshots.snapshot($0) }.map { "since “\($0.name)”" } ?? "since its base"
+        return vm.hasSavedState
+            ? "Changes to “\(vm.name)” \(since), and its saved state, are lost unless you take a snapshot of the current state first."
+            : "Changes to “\(vm.name)” \(since) are lost unless you take a snapshot of the current state first."
     }
 
     /// Why a snapshot of this VM can't be cloned into a new VM, or nil (snapshots don't change, so
@@ -379,6 +404,14 @@ public struct VMSnapshotStore: Sendable {
         return UUID(uuidString: text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? UUID(uuid: UUID_NULL)
     }
 
+    /// Keeps the files an interrupted revert left behind: removes the marker (the caller has
+    /// confirmed, knowing they may be mixed).
+    public func clearInterruptedRevert() throws {
+        let url = interruptedRevertURL
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        removeStaleStagingFolders()
+    }
+
     /// Staging folders a revert left behind when Låda stopped mid-way.
     func removeStaleStagingFolders() {
         let fm = FileManager.default
@@ -407,6 +440,11 @@ public struct VMSnapshotStore: Sendable {
     /// saved state, if any, is cloned. On failure the folder is removed and the tree is unchanged.
     public func capture(name: String, note: String, date: Date, id: UUID = UUID()) throws -> VMSnapshot {
         if let problem = VMSnapshotRules.nameProblem(name) ?? VMSnapshotRules.noteProblem(note) { throw VMErrors.failure(problem) }
+        // The files may be a mix of two states: never keep them as a snapshot.
+        if interruptedRevert() != nil {
+            throw VMErrors.failure("After an interrupted revert the virtual machine's files may be mixed, so no snapshot is taken of them.",
+                                   remedy: "Revert it to a snapshot again first.")
+        }
         var tree = try readTree()
         let fm = FileManager.default
         let target = try prepareFolder(for: id)
@@ -521,6 +559,10 @@ public struct VMSnapshotStore: Sendable {
     public func delete(_ id: UUID) throws {
         var tree = try readTree()
         guard let snapshot = tree.snapshot(id) else { throw VMErrors.failure("That snapshot no longer exists.") }
+        if interruptedRevert() == id {
+            throw VMErrors.failure("An interrupted revert was restoring “\(snapshot.name)”, so it is kept until the virtual machine is reverted again.",
+                                   remedy: "Revert to it (or another snapshot) first.")
+        }
         tree.remove(id)
         try writeTree(tree)
         do {

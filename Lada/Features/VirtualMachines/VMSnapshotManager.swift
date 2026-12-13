@@ -56,6 +56,7 @@ struct VMSnapshotManagerSheet: View {
                 selection = snapshot.parentID.map { .snapshot($0) } ?? .base
                 Task { await VMSnapshotActions.delete(appState: appState, id: id, snapshotID: snapshot.id) }
             }
+            .accessibilityIdentifier(AccessibilityID.vmSnapshotDeleteConfirm)
             Button("Cancel", role: .cancel) {}
         } message: { snapshot in
             Text(vm.map { VMSnapshotManagerText.deleteMessage(snapshot, in: $0.snapshots) } ?? "")
@@ -65,7 +66,10 @@ struct VMSnapshotManagerSheet: View {
     @ViewBuilder
     private func content(_ vm: VMSummary) -> some View {
         let geometry = VMSnapshotTreeGeometry(tree: vm.snapshots)
-        VMSnapshotTreeView(vm: vm, selection: $selection, accent: accent, onOpen: { kind in
+        if vm.interruptedRevertID != nil {
+            VMInterruptedRevertNotice(appState: appState, vm: vm)
+        }
+        VMSnapshotTreeView(vm: vm, selection: $selection, accent: accent, focusOnAppear: true, onOpen: { kind in
             if case .snapshot(let snapshotID) = kind, let snapshot = vm.snapshots.snapshot(snapshotID) { renaming = snapshot }
         })
         .frame(height: max(150, min(geometry.size.height, 300)))
@@ -81,7 +85,7 @@ struct VMSnapshotManagerSheet: View {
             Button { showTake = true } label: { Label("Take Snapshot…", systemImage: "camera") }
                 .disabled(actions.take != nil)
                 .help(actions.take ?? "Keep the current state; it's added after “You are here”'s parent")
-                .accessibilityIdentifier(AccessibilityID.vmTakeSnapshot)
+                .accessibilityIdentifier(AccessibilityID.vmSnapshotManagerTake)
             Button { reverting = snapshot } label: { Label("Revert to…", systemImage: "clock.arrow.circlepath") }
                 .disabled(actions.revert != nil)
                 .help(actions.revert ?? "Put the VM back to this snapshot")
@@ -328,14 +332,19 @@ extension View {
         return confirmationDialog(snapshot.wrappedValue.map { "Revert “\(vm?.name ?? "VM")” to “\($0.name)”?" } ?? "",
                                   isPresented: Binding(get: { snapshot.wrappedValue != nil }, set: { if !$0 { snapshot.wrappedValue = nil } }),
                                   presenting: snapshot.wrappedValue) { target in
-            Button("Take Snapshot, Then Revert") {
-                let keep = "Before reverting to \(target.name)"
-                Task { await VMSnapshotActions.revert(appState: appState, id: vmID, snapshotID: target.id,
-                                                      current: .snapshotFirst(name: String(keep.prefix(VMSnapshotRules.maximumNameLength)), note: "")) }
+            // After an interrupted revert the files may be mixed: they are never kept as a snapshot.
+            if vm?.interruptedRevertID == nil {
+                Button("Take Snapshot, Then Revert") {
+                    let keep = "Before reverting to \(target.name)"
+                    Task { await VMSnapshotActions.revert(appState: appState, id: vmID, snapshotID: target.id,
+                                                          current: .snapshotFirst(name: String(keep.prefix(VMSnapshotRules.maximumNameLength)), note: "")) }
+                }
+                .accessibilityIdentifier(AccessibilityID.vmSnapshotRevertKeep)
             }
-            Button("Revert and Discard Changes", role: .destructive) {
+            Button(vm?.interruptedRevertID == nil ? "Revert and Discard Changes" : "Revert Again", role: .destructive) {
                 Task { await VMSnapshotActions.revert(appState: appState, id: vmID, snapshotID: target.id, current: .discard) }
             }
+            .accessibilityIdentifier(AccessibilityID.vmSnapshotRevertDiscard)
             Button("Cancel", role: .cancel) {}
         } message: { target in
             Text((vm.map { VMSnapshotRules.revertLoses($0) } ?? "")

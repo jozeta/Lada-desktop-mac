@@ -44,6 +44,15 @@ enum VMSnapshotActions {
         }
     }
 
+    /// After an interrupted revert: keeps the files as they are (the user confirmed the risk).
+    static func keepCurrentFiles(appState: AppState, id: UUID) async {
+        let vmName = name(appState, id)
+        await VMActions.run(appState, "Keep current files of \(vmName)") {
+            try await appState.virtualMachines.keepCurrentFiles(id: id)
+            return "Kept the files of “\(vmName)” as an interrupted revert left them; it can start again."
+        }
+    }
+
     static func rename(appState: AppState, id: UUID, snapshotID: UUID, name newName: String, note: String) async {
         let service = appState.virtualMachines
         let vmName = name(appState, id)
@@ -80,8 +89,11 @@ enum VMSnapshotActions {
                 throw error
             }
         }
-        // The clone sheet shows the reason with its full-copy offer; no second alert.
-        if case .needsFullCopy = outcome { appState.activeError = nil }
+        // The clone sheet shows the reason with its full-copy offer; no second alert (any other
+        // error that is showing stays).
+        if case .needsFullCopy = outcome, let shown = appState.activeError, VMErrors.isCloneUnsupported(shown) {
+            appState.activeError = nil
+        }
         return outcome
     }
 }

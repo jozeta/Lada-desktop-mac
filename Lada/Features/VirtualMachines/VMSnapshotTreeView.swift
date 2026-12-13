@@ -10,7 +10,9 @@ struct VMSnapshotTreeView: View {
     let vm: VMSummary
     @Binding var selection: Kind?
     var accent: Color
-    /// Double-click (or Return) on a node.
+    /// Takes the keyboard focus when it appears (the Snapshot Manager), so the arrow keys work at once.
+    var focusOnAppear = false
+    /// Double-click (or Return) on a snapshot.
     var onOpen: (Kind) -> Void = { _ in }
     @FocusState private var focused: Bool
 
@@ -49,10 +51,12 @@ struct VMSnapshotTreeView: View {
         .onKeyPress(.upArrow) { move(.up, geometry) }
         .onKeyPress(.downArrow) { move(.down, geometry) }
         .onKeyPress(.return) {
-            guard let selection else { return .ignored }
+            // Only snapshots open; on Base and "You are here" Return goes on to the default button.
+            guard case .snapshot = selection, let selection else { return .ignored }
             onOpen(selection)
             return .handled
         }
+        .onAppear { if focusOnAppear { focused = true } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Snapshots of \(vm.name)")
         .accessibilityHint("Use the arrow keys to move between snapshots.")
@@ -172,7 +176,7 @@ struct VMSnapshotTreeView: View {
         case .snapshot(let id):
             let snapshot = vm.snapshots.snapshot(id)
             let state = snapshot?.hasState == true ? "Holds the memory too: reverting resumes from that moment." : "Disk only (taken while shut down)."
-            return [snapshot?.note, state].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: "\n")
+            return [snapshot?.name, snapshot?.note, state].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: "\n")
         case .current: return "The virtual machine's current state; a new snapshot is added here."
         }
     }
@@ -216,10 +220,8 @@ struct VMSnapshotsSection: View {
                 Label(reason, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(NordicTheme.statusAmber)
-            } else if let reason = VMSnapshotRules.interruptedRevertProblem(vm) {
-                Label(reason, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(NordicTheme.statusAmber)
+            } else if vm.interruptedRevertID != nil {
+                VMInterruptedRevertNotice(appState: appState, vm: vm)
             }
             if vm.snapshots.isEmpty {
                 Text("No snapshots yet. Take one before trying something risky; you can come back to it later.")
@@ -303,6 +305,36 @@ struct VMSnapshotsSection: View {
             + (vm.snapshots.roots.count > 1 ? 1 : 0)
         if forks > 0 { text += " · \(forks) fork\(forks == 1 ? "" : "s")" }
         return text + ". The Snapshot Manager shows the whole tree."
+    }
+}
+
+/// An interrupted revert: what happened, and the last way out besides reverting again (keep the
+/// files as they are, after a plain-words confirmation).
+struct VMInterruptedRevertNotice: View {
+    @ObservedObject var appState: AppState
+    let vm: VMSummary
+    @State private var confirmKeep = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(VMSnapshotRules.interruptedRevertProblem(vm) ?? "", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(NordicTheme.statusAmber)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Keep Current Files…") { confirmKeep = true }
+                .disabled(vm.state != .stopped)
+                .help("Let the VM start with the files as they are, without reverting")
+                .accessibilityIdentifier(AccessibilityID.vmSnapshotKeepCurrentFiles)
+        }
+        .confirmationDialog("Keep the current files of “\(vm.name)”?", isPresented: $confirmKeep) {
+            Button("Keep Current Files", role: .destructive) {
+                Task { await VMSnapshotActions.keepCurrentFiles(appState: appState, id: vm.id) }
+            }
+            .accessibilityIdentifier(AccessibilityID.vmSnapshotKeepCurrentFilesConfirm)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(VMSnapshotRules.keepCurrentFilesWarning(vm))
+        }
     }
 }
 

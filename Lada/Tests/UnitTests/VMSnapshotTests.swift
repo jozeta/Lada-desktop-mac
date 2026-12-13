@@ -134,9 +134,17 @@ final class VMSnapshotRulesTests: XCTestCase {
 
     func testWhatARevertWouldLoseIsSpelledOut() {
         XCTAssertEqual(VMSnapshotRules.revertLoses(vm(.stopped)),
-                       "Changes to “ubuntu-dev” since its last snapshot are lost unless you take a snapshot of the current state first.")
+                       "Changes to “ubuntu-dev” since its base are lost unless you take a snapshot of the current state first.")
         XCTAssertEqual(VMSnapshotRules.revertLoses(vm(.stopped, saved: true)),
-                       "Changes to “ubuntu-dev” since its last snapshot, and its saved state, are lost unless you take a snapshot of the current state first.")
+                       "Changes to “ubuntu-dev” since its base, and its saved state, are lost unless you take a snapshot of the current state first.")
+        var tree = VMSnapshotTree()
+        let parent = tree.adding(name: "Clean", note: "", date: Date(), hasState: false, id: UUID())
+        var withParent = vm(.stopped)
+        withParent.snapshots = tree
+        XCTAssertEqual(VMSnapshotRules.revertLoses(withParent),
+                       "Changes to “ubuntu-dev” since “Clean” are lost unless you take a snapshot of the current state first.")
+        withParent.interruptedRevertID = parent.id
+        XCTAssertTrue(VMSnapshotRules.revertLoses(withParent).contains("can't be kept as a snapshot"))
     }
 }
 
@@ -707,7 +715,7 @@ final class VMSnapshotStoreHardeningTests: XCTestCase {
         let vm = try XCTUnwrap(service.machine(config.id))
         XCTAssertEqual(vm.interruptedRevertID, snapshot.id)
         XCTAssertEqual(VMSnapshotRules.interruptedRevertProblem(vm),
-                       "Reverting “ubuntu-dev” to “A” was interrupted, so its files may be mixed. Revert it again before starting it.")
+                       "Reverting “ubuntu-dev” to “A” was interrupted, so its files may be mixed. Revert it to a snapshot again, or keep its current files, before starting it.")
         XCTAssertNotNil(VMSnapshotRules.takeProblem(vm))
         XCTAssertNil(VMSnapshotRules.revertProblem(vm), "reverting again is the way out")
         do {
@@ -807,5 +815,148 @@ final class MockSandboxConfigTests: XCTestCase {
         XCTAssertTrue(sandbox.contains("sandbox"), sandbox)
         XCTAssertEqual(state.loadContainerDNSDefaults().nameservers, ["1.1.1.1"])
         XCTAssertFalse(state.containerConfigPathForDisplay.contains("real.toml"))
+    }
+}
+
+// MARK: - Recovering from an interrupted revert (never stranded)
+
+@MainActor
+final class VMInterruptedRevertRecoveryTests: XCTestCase {
+    private var root: URL!
+    private var service: LiveVirtualMachineService!
+    private var config: VMConfig!
+    private var bundle: VMBundle!
+    private var store: VMSnapshotStore { VMSnapshotStore(bundle: bundle) }
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("lada-vm-recover-\(UUID().uuidString)", isDirectory: true)
+        service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
+        config = VMConfigTests.linux()
+        config.diskGB = 8
+        try await service.create(config)
+        bundle = VMBundle(url: VMBundle.url(for: config.id, in: root))
+        try Data("disk-a".utf8).write(to: bundle.diskURL)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// Låda stopped half-way through a revert to `target`.
+    private func interrupt(to target: UUID) throws {
+        try target.uuidString.write(to: store.interruptedRevertURL, atomically: true, encoding: .utf8)
+        service.refresh()
+        XCTAssertEqual(service.machine(config.id)?.interruptedRevertID, target)
+    }
+
+    private func text(_ url: URL) -> String? { (try? Data(contentsOf: url)).map { String(decoding: $0, as: UTF8.self) } }
+
+    func testRevertingToAnyOtherIntactSnapshotRecovers() async throws {
+        let a = try store.capture(name: "A", note: "", date: Date())
+        try Data("disk-b".utf8).write(to: bundle.diskURL)
+        let b = try store.capture(name: "B", note: "", date: Date())
+        try interrupt(to: b.id)
+        try await service.revert(id: config.id, to: a.id, current: .discard)
+        XCTAssertNil(service.machine(config.id)?.interruptedRevertID)
+        XCTAssertEqual(text(bundle.diskURL), "disk-a")
+    }
+
+    func testTheInterruptedTargetCantBeDeletedButOthersCan() async throws {
+        let a = try store.capture(name: "A", note: "", date: Date())
+        let b = try store.capture(name: "B", note: "", date: Date())
+        try interrupt(to: a.id)
+        XCTAssertThrowsError(try store.delete(a.id), "engine guard")
+        do {
+            try await service.deleteSnapshot(id: config.id, snapshotID: a.id)
+            XCTFail("the way back must stay")
+        } catch {
+            XCTAssertTrue((error as? LadaError)?.explanation.contains("interrupted revert") == true, "\(error)")
+        }
+        XCTAssertNotNil(service.machine(config.id)?.snapshots.snapshot(a.id))
+        try await service.deleteSnapshot(id: config.id, snapshotID: b.id)
+        XCTAssertNil(service.machine(config.id)?.snapshots.snapshot(b.id))
+    }
+
+    func testMixedFilesAreNeverKeptAsASnapshot() async throws {
+        let a = try store.capture(name: "A", note: "", date: Date())
+        try interrupt(to: a.id)
+        do {
+            try await service.revert(id: config.id, to: a.id, current: .snapshotFirst(name: "Keep", note: ""))
+            XCTFail("snapshot first must be refused while the files may be mixed")
+        } catch {
+            XCTAssertTrue((error as? LadaError)?.explanation.contains("can't be kept as a snapshot") == true, "\(error)")
+        }
+        XCTAssertThrowsError(try store.capture(name: "x", note: "", date: Date()), "engine guard")
+        XCTAssertEqual(service.machine(config.id)?.snapshots.snapshots.count, 1)
+        try await service.revert(id: config.id, to: a.id, current: .discard)
+        XCTAssertNil(service.machine(config.id)?.interruptedRevertID)
+    }
+
+    func testATargetDeletedOutsideLadaCanStillBeRecovered() async throws {
+        let a = try store.capture(name: "A", note: "", date: Date())
+        let b = try store.capture(name: "B", note: "", date: Date())
+        try interrupt(to: b.id)
+        // Someone removed B's folder and entry in Finder.
+        var tree = try store.readTree()
+        tree.remove(b.id)
+        try store.writeTree(tree)
+        try FileManager.default.removeItem(at: store.folder(for: b.id))
+        service.refresh()
+        let vm = try XCTUnwrap(service.machine(config.id))
+        XCTAssertTrue(VMSnapshotRules.interruptedRevertProblem(vm)?.contains("a snapshot that no longer exists") == true)
+        // Another snapshot is a way back …
+        try await service.revert(id: config.id, to: a.id, current: .discard)
+        XCTAssertNil(service.machine(config.id)?.interruptedRevertID)
+    }
+
+    func testKeepingTheCurrentFilesIsTheLastWayOut() async throws {
+        let a = try store.capture(name: "A", note: "", date: Date())
+        try interrupt(to: a.id)
+        // The only snapshot can't be reverted to (its disk is gone) and can't be deleted.
+        try FileManager.default.removeItem(at: store.folder(for: a.id).appendingPathComponent("Disk.img"))
+        do {
+            try await service.revert(id: config.id, to: a.id, current: .discard)
+            XCTFail("a snapshot without a disk can't be restored")
+        } catch {}
+        XCTAssertNotNil(service.machine(config.id)?.interruptedRevertID)
+        try await service.keepCurrentFiles(id: config.id)
+        let vm = try XCTUnwrap(service.machine(config.id))
+        XCTAssertNil(vm.interruptedRevertID)
+        XCTAssertNil(VMSnapshotRules.takeProblem(vm), "snapshots work again")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.interruptedRevertURL.path))
+        do {
+            try await service.start(id: config.id)
+        } catch {
+            XCTAssertFalse((error as? LadaError)?.explanation.contains("interrupted") == true, "start no longer refuses for the revert: \(error)")
+        }
+        try await service.deleteSnapshot(id: config.id, snapshotID: a.id)
+    }
+
+    func testAScanRemovesStaleStagingFolders() throws {
+        let stale = bundle.snapshotsFolderURL.appendingPathComponent(".revert-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+        let snapshot = try store.capture(name: "A", note: "", date: Date())
+        service.refresh()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.folder(for: snapshot.id).path), "snapshots are untouched")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.snapshotsIndexURL.path))
+    }
+
+    func testTheMockFollowsTheSameRecoveryRules() async throws {
+        let vms = MockVirtualMachineService.withSampleMachines()
+        let vm = try XCTUnwrap(vms.machines.first { $0.state == .stopped })
+        let a = try await vms.takeSnapshot(id: vm.id, name: "A", note: "")
+        vms.simulateInterruptedRevert(id: vm.id, snapshotID: a.id)
+        do { try await vms.start(id: vm.id); XCTFail("start refused") } catch {}
+        do { try await vms.deleteSnapshot(id: vm.id, snapshotID: a.id); XCTFail("target kept") } catch {}
+        do {
+            try await vms.revert(id: vm.id, to: a.id, current: .snapshotFirst(name: "k", note: ""))
+            XCTFail("snapshot first refused")
+        } catch {}
+        try await vms.keepCurrentFiles(id: vm.id)
+        XCTAssertNil(vms.machine(vm.id)?.interruptedRevertID)
+        vms.simulateInterruptedRevert(id: vm.id, snapshotID: a.id)
+        try await vms.revert(id: vm.id, to: a.id, current: .discard)
+        XCTAssertNil(vms.machine(vm.id)?.interruptedRevertID)
     }
 }

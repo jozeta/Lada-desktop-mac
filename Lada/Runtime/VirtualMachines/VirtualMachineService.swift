@@ -61,7 +61,11 @@ public protocol VirtualMachineService: AnyObject {
     /// Puts a stopped VM back to a snapshot. `current` says what happens to the current state:
     /// kept as a snapshot first, or discarded (the caller asks the user; never implicit).
     func revert(id: UUID, to snapshotID: UUID, current: VMCurrentStateChoice) async throws
-    /// Deletes one snapshot's files; its children move to its parent. Allowed in any VM state.
+    /// After an interrupted revert (`VMSummary.interruptedRevertID`): keeps the files as they are
+    /// and lets the VM start again. Only after the user confirmed `VMSnapshotRules.keepCurrentFilesWarning`.
+    func keepCurrentFiles(id: UUID) async throws
+    /// Deletes one snapshot's files; its children move to its parent. Allowed in any VM state,
+    /// except for the snapshot an interrupted revert was restoring (`VMSnapshotRules.deleteProblem`).
     func deleteSnapshot(id: UUID, snapshotID: UUID) async throws
     func updateSnapshot(id: UUID, snapshotID: UUID, name: String, note: String) async throws
     /// A new, stopped VM from a snapshot: disk and boot storage are APFS clones (shared blocks), with a

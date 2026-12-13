@@ -6,6 +6,24 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.30.1] - 2026-12-13
+
+### Fixed
+
+- A VM whose revert was cut off (Låda quit half-way) can always be recovered: revert it to any
+  intact snapshot, or choose Keep Current Files… (after a warning that its disk may be
+  inconsistent). The snapshot the revert was restoring can't be deleted meanwhile, and "Take
+  Snapshot, Then Revert" is not offered (the files may be mixed, so they are never kept as a
+  snapshot); this holds even when that snapshot was deleted outside Låda
+- Leftover revert staging folders are removed whenever the VM list is read
+- Snapshot Manager: its Take Snapshot button has its own accessibility identifier; the revert and
+  delete confirmations have identifiers; Return on Base or "You are here" reaches the sheet's
+  default button; the tree has the keyboard focus when the manager opens; a node's help shows its
+  full name; Snapshot Manager… in the ⋯ menu follows the Snapshots panel (not offered before
+  macOS is installed or while the installer downloads); a refused clone clears only its own alert
+- The revert dialog says the changes since the snapshot the VM descends from are lost (not "since
+  its last snapshot")
+
 ## [1.30.0] - 2026-12-13
 
 ### Added

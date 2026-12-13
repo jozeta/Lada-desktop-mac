@@ -552,6 +552,9 @@ public enum VMBundleScanner {
                 entry.snapshotsDamageReason = (error as? LadaError)?.explanation ?? VMSnapshotStore.damagedIndexReason
             }
             entry.interruptedRevertID = store.interruptedRevert()
+            // A revert in this process runs on the main actor, like the scan, so a staging folder
+            // seen here is one a stopped Låda left behind.
+            store.removeStaleStagingFolders()
             entries.append(entry)
         }
         return entries.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }

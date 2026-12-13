@@ -84,6 +84,28 @@ final class VMSnapshotManagerModelTests: XCTestCase {
         XCTAssertNil(VMSnapshotManagerText.availability(selection: .snapshot(a.id), vm: vm).revert)
         XCTAssertNotNil(VMSnapshotManagerText.availability(selection: .snapshot(UUID()), vm: vm).revert)
     }
+
+    func testAvailabilityDuringAnInterruptedRevertAndWhileSaving() throws {
+        let (tree, a, b, _) = forkedTree()
+        let config = VMConfigTests.linux()
+        var vm = VMSummary(id: config.id, config: config, bundleURL: URL(fileURLWithPath: "/tmp/x.ladavm"), state: .stopped, snapshots: tree)
+        vm.interruptedRevertID = a.id
+        let onTarget = VMSnapshotManagerText.availability(selection: .snapshot(a.id), vm: vm)
+        XCTAssertNotNil(onTarget.delete, "the way back can't be deleted")
+        XCTAssertNil(onTarget.revert, "reverting again is allowed")
+        XCTAssertNotNil(onTarget.take, "mixed files aren't snapshotted")
+        let onOther = VMSnapshotManagerText.availability(selection: .snapshot(b.id), vm: vm)
+        XCTAssertNil(onOther.delete)
+        XCTAssertNil(onOther.revert, "any intact snapshot is a way back")
+        XCTAssertNotNil(VMSnapshotRules.revertProblem(vm, keepingCurrent: true))
+
+        vm.interruptedRevertID = nil
+        vm.state = .saving
+        let saving = VMSnapshotManagerText.availability(selection: .snapshot(a.id), vm: vm)
+        XCTAssertNotNil(saving.take)
+        XCTAssertNotNil(saving.revert)
+        XCTAssertNil(saving.clone, "snapshots don't change while the VM saves")
+    }
 }
 
 /// Clone from the Snapshot Manager: a volume without APFS clones gets a full-copy offer, never a silent copy.

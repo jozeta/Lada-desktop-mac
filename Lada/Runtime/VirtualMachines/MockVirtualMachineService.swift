@@ -275,11 +275,14 @@ public final class MockVirtualMachineService: VirtualMachineService {
 
     public func revert(id: UUID, to snapshotID: UUID, current: VMCurrentStateChoice) async throws {
         let (vm, snapshot) = try snapshotted(id, snapshotID: snapshotID)
-        if let problem = VMSnapshotRules.revertProblem(vm) { throw VMErrors.failure(problem) }
+        var keeping = false
+        if case .snapshotFirst = current { keeping = true }
+        if let problem = VMSnapshotRules.revertProblem(vm, keepingCurrent: keeping) { throw VMErrors.failure(problem) }
         if case .snapshotFirst(let name, let note) = current { try capture(vm, name: name, note: note) }
         update(id) {
             $0.snapshots.currentParentID = snapshotID
             $0.hasSavedState = snapshot.hasState
+            $0.interruptedRevertID = nil
             if var config = self.snapshotConfigs[snapshotID], let currentConfig = $0.config {
                 config.name = currentConfig.name
                 config.startAtLaunch = currentConfig.startAtLaunch
@@ -288,8 +291,21 @@ public final class MockVirtualMachineService: VirtualMachineService {
         }
     }
 
+    /// Test hook: a revert to `snapshotID` stopped half-way (the bundle's marker, as a scan reports it).
+    public func simulateInterruptedRevert(id: UUID, snapshotID: UUID) {
+        update(id) { $0.interruptedRevertID = snapshotID }
+    }
+
+    public func keepCurrentFiles(id: UUID) async throws {
+        let vm = try existing(id)
+        guard vm.interruptedRevertID != nil else { return }
+        guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "keep the files of", vm.state) }
+        update(id) { $0.interruptedRevertID = nil }
+    }
+
     public func deleteSnapshot(id: UUID, snapshotID: UUID) async throws {
-        _ = try snapshotted(id, snapshotID: snapshotID)
+        let (vm, _) = try snapshotted(id, snapshotID: snapshotID)
+        if let reason = VMSnapshotRules.deleteProblem(vm, snapshotID: snapshotID) { throw VMErrors.failure(reason) }
         update(id) { $0.snapshots.remove(snapshotID) }
         snapshotConfigs[snapshotID] = nil
     }

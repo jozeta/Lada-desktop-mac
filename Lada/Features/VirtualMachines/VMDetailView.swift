@@ -140,7 +140,7 @@ struct VMDetailView: View {
                     .help(VMSnapshotRules.takeProblem(vm) ?? "Keep the current state so you can return to it")
                     .accessibilityIdentifier(AccessibilityID.vmMenuTakeSnapshot)
                 Button("Snapshot Manager…") { managerSelection = ManagerRequest(selection: nil) }
-                    .disabled(vm.config == nil)
+                    .disabled(vm.config == nil || vm.needsInstall || vm.pendingImageID != nil)
                     .accessibilityIdentifier(AccessibilityID.vmMenuSnapshotManager)
                 Divider()
                 Button("Duplicate…") { duplicateID = vm.id }

@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.30.0** · [Changelog](CHANGELOG.md)
+**Version: 1.30.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.30.0
+## What's new in 1.30.1
 
-This section covers 1.17.0 to 1.30.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.30.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Fixes (1.30.1):** a VM whose revert was cut off can always be recovered (revert to any intact snapshot, or Keep Current Files… after a warning); Snapshot Manager keyboard and accessibility fixes.
 - **VM folders (1.30.0):** group virtual machines in folders on the Virtual Machines page: New Folder, rename, collapse, and drag VMs onto a folder, out of it or above another VM; VM Overview groups by folder too.
 - **Fixes (1.28.1):** the Activity log recovers from a line cut off by a crash or a full disk (the line is reported as damaged, nothing else is lost), and the DNS settings share one safe config.toml writer that keeps comments and never duplicates a table or key.
 - **Snapshot Manager (1.29.0):** a VMware-style fork tree of each VM's snapshots, from Base to "You are here", with Take Snapshot, Revert (keep the current state first, or discard it), Delete, Rename & Note and Clone to New VM (sharing the snapshot's disk blocks); Take Snapshot also in the VM list and the display window. See [VM snapshots](#vm-snapshots).
@@ -116,7 +117,7 @@ A snapshot keeps a VM's disk, boot storage (NVRAM or macOS auxiliary storage), i
 - **Snapshots panel** (VM page): **Take Snapshot…**, **Snapshot Manager…**, and the path from **Base** through the snapshots to **You are here** (the VM's current state); click a step to open it in the Snapshot Manager. It also says how many snapshots and forks there are and how much space they use on their own (measured).
 - **Snapshot Manager:** like VMware's, a tree from left to right: **Base** (the VM before its first snapshot), each snapshot after the one it was taken after (a camera with a clock when it holds the memory), and **You are here** after the snapshot the VM now descends from. Reverting to an older snapshot and taking a new one starts a fork on a row of its own. Click a node or move with the arrow keys; the panel below shows its name, date, kind, the snapshot before it, how many follow it, its space (what it uses of its own and what it shares, measured) and its note.
 - **Take Snapshot…:** a name (Låda suggests "Snapshot <n>") and an optional note.
-- **Revert to…:** only while the VM is shut down or saved. Låda asks what happens to the current state: **Take Snapshot, Then Revert** keeps it as a snapshot first, **Revert and Discard Changes** throws it away (with its saved state, if any). Nothing is changed until every file of the snapshot is staged, so a failed revert leaves the VM as it was; a revert that Låda couldn't finish (it quit half-way) blocks Start until you revert again. The VM keeps its name and Start when Låda opens. A snapshot that holds the memory resumes from that moment on the next Start.
+- **Revert to…:** only while the VM is shut down or saved. Låda asks what happens to the current state: **Take Snapshot, Then Revert** keeps it as a snapshot first, **Revert and Discard Changes** throws it away (with its saved state, if any). Nothing is changed until every file of the snapshot is staged, so a failed revert leaves the VM as it was; a revert that Låda couldn't finish (it quit half-way) blocks Start and new snapshots until you revert to any intact snapshot or choose **Keep Current Files…** (after a warning that the disk may be inconsistent); meanwhile the snapshot it was restoring can't be deleted and the current files can't be kept as a snapshot. The VM keeps its name and Start when Låda opens. A snapshot that holds the memory resumes from that moment on the next Start.
 - **Delete…:** deletes that snapshot's files; the snapshots taken after it are kept and follow its parent. The VM itself doesn't change, and VMs cloned from the snapshot keep working.
 - **Rename & Note…:** change the name and the note (double-click a snapshot does the same).
 - **Clone to New VM…:** like a linked clone: a new, stopped VM whose disk and boot storage are APFS clones of the snapshot, so it shares the snapshot's blocks and only what either side changes later takes new space. It gets its own id, MAC address and machine identity, no saved state and no snapshots (a snapshot with memory starts the clone with a normal boot). On a volume without APFS clones the sheet says why and offers **Make a Full Copy** instead; Låda never copies the disk in full without asking.
