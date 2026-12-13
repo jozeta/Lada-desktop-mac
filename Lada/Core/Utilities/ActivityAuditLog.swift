@@ -373,10 +373,13 @@ public final class ActivityAuditLog: @unchecked Sendable {
     private let home: String
     private var problem: String?
     private var readIssue: String?
+    /// The time now (a test sets it), for telling a month file dated in the future.
+    private let clock: @Sendable () -> Date
 
     public init(storage: ActivityLogStorage, user: String = NSUserName(), version: String = AppVersion.display,
-                home: String = NSHomeDirectory()) {
+                home: String = NSHomeDirectory(), clock: @escaping @Sendable () -> Date = { Date() }) {
         self.storage = storage
+        self.clock = clock
         self.user = user
         self.version = version
         self.home = home
@@ -457,8 +460,13 @@ public final class ActivityAuditLog: @unchecked Sendable {
     /// writing the line and the head) is repaired by this write; a head that doesn't match for any
     /// other reason (entries cut off the end) is kept, so the next entry shows the break.
     private func chainTip() throws -> String {
-        let head = storage.readHead().flatMap { $0.isEmpty ? nil : $0 }
-        guard let last = try lastReadableLine() else { return head ?? "" }
+        let (kept, future) = try splitMonths()
+        // Entries in a file dated in the future (written while the clock was set ahead) are a side
+        // branch: when the head is the last of them, the chain goes on from this month's files.
+        let futureTails = Set(try future.compactMap { try lastReadableLine(in: [$0]) }.map { Self.hash($0) })
+        let head = storage.readHead().flatMap { $0.isEmpty || futureTails.contains($0) ? nil : $0 }
+        let found = future.isEmpty ? try lastReadableLine() : try lastReadableLine(in: kept)
+        guard let last = found else { return head ?? "" }
         let lastHash = Self.hash(last)
         guard let head, head != lastHash else { return lastHash }
         let lastPrev = (try? Self.decoder().decode(ActivityLogEntry.self, from: last))?.prev
@@ -468,15 +476,28 @@ public final class ActivityAuditLog: @unchecked Sendable {
     /// The last stored line that is an entry: a damaged last line (cut off by a crash) is skipped,
     /// so the chain continues from the entry before it.
     private func lastReadableLine() throws -> Data? {
-        let decoder = Self.decoder()
         guard let last = try storage.lastLine() else { return nil }
-        if (try? decoder.decode(ActivityLogEntry.self, from: last)) != nil { return last }
-        for month in try storage.months().reversed() {
+        if (try? Self.decoder().decode(ActivityLogEntry.self, from: last)) != nil { return last }
+        return try lastReadableLine(in: storage.months())
+    }
+
+    /// The last line that is an entry, in the newest of `months` that has one.
+    private func lastReadableLine(in months: [String]) throws -> Data? {
+        let decoder = Self.decoder()
+        for month in months.reversed() {
             if let line = try storage.lines(month: month).last(where: {
                 (try? decoder.decode(ActivityLogEntry.self, from: $0)) != nil
             }) { return line }
         }
         return nil
+    }
+
+    /// The month files up to this month, and those dated after it (written while the Mac's clock
+    /// was set ahead).
+    private func splitMonths(now: Date? = nil) throws -> (kept: [String], future: [String]) {
+        let current = Self.month(of: now ?? clock())
+        let months = try storage.months()
+        return (months.filter { $0 <= current }, months.filter { $0 > current })
     }
 
     private func write(_ event: ActivityEvent) {
@@ -492,9 +513,12 @@ public final class ActivityAuditLog: @unchecked Sendable {
                     prev: try chainTip())
                 let line = String(decoding: try Self.encoder().encode(entry), as: UTF8.self)
                 // Write order is chain order: never into a month older than the newest file (a
-                // clock set back, or another Låda's entry from the next month written first).
-                let newest = try storage.months().last ?? ""
-                try storage.append(line: line, month: max(Self.month(of: event.timestamp), newest))
+                // clock set back, or another Låda's entry from the next month written first), but
+                // never past this month either, so a file dated in the future (the clock was set
+                // ahead) doesn't take every later entry and stop retention.
+                let newest = try splitMonths().kept.last ?? ""
+                let month = min(max(Self.month(of: event.timestamp), newest), Self.month(of: clock()))
+                try storage.append(line: line, month: month)
                 try storage.writeHead(Self.hash(line))
             }
             problem = nil
@@ -533,7 +557,13 @@ public final class ActivityAuditLog: @unchecked Sendable {
         defer { readIssue = issues.isEmpty ? nil : issues.joined(separator: " ") }
         let months: [String]
         do {
-            months = try storage.months()
+            let split = try splitMonths()
+            months = split.kept + split.future
+            if !split.future.isEmpty {
+                let names = split.future.map { FileActivityLogStorage.fileName(month: $0) }.joined(separator: ", ")
+                issues.append("\(names) \(split.future.count == 1 ? "is" : "are") dated after this month: the Mac's clock was set ahead "
+                              + "when \(split.future.count == 1 ? "it was" : "they were") written. New entries go into this month's file.")
+            }
         } catch {
             issues.append("Couldn't read the activity log folder (\(error.localizedDescription)).")
             return []
@@ -593,13 +623,19 @@ public final class ActivityAuditLog: @unchecked Sendable {
         var lastPrev: String?
         var damaged: (file: String, line: Int)?
         var damagedCount = 0
-        let months: [String]
+        // Files dated in the future (written while the clock was set ahead) are side branches: each
+        // starts from an entry already checked and is a chain of its own.
+        var known: Set<String> = []
+        var firstPrev: String?
+        var branchEnds: Set<String> = []
+        let kept: [String], future: [String]
         do {
-            months = try storage.months()
+            (kept, future) = try splitMonths()
         } catch {
             return .unreadable(file: "the activity log folder", reason: error.localizedDescription)
         }
-        for month in months {
+        for month in kept + future {
+            let isBranch = future.contains(month)
             let file = FileActivityLogStorage.fileName(month: month)
             let lines: [Data]
             do {
@@ -607,6 +643,8 @@ public final class ActivityAuditLog: @unchecked Sendable {
             } catch {
                 return .unreadable(file: file, reason: error.localizedDescription)
             }
+            var branchPrevious: String?
+            var branchLastPrev: String?
             for (index, line) in lines.enumerated() {
                 // A damaged line isn't an entry: it is reported, and the chain is checked across it
                 // (a line edited into garbage still breaks the chain at the next entry).
@@ -615,16 +653,36 @@ public final class ActivityAuditLog: @unchecked Sendable {
                     damagedCount += 1
                     continue
                 }
-                if let previous, entry.prev != previous {
-                    return .broken(file: file, line: index + 1,
-                                   reason: "it doesn't follow the entry before it: that entry was changed, or entries between them were removed.")
+                let hash = Self.hash(line)
+                if isBranch {
+                    // The first may also start where this month's chain started afresh (every file
+                    // was dated ahead of the clock, so nothing before it was this month's).
+                    let follows = branchPrevious.map { entry.prev == $0 }
+                        ?? (known.contains(entry.prev) || known.isEmpty || (firstPrev == "" && branchEnds.isEmpty))
+                    guard follows else {
+                        return .broken(file: file, line: index + 1,
+                                       reason: "it doesn't follow the entry before it: that entry was changed, or entries between them were removed.")
+                    }
+                    branchPrevious = hash
+                    branchLastPrev = entry.prev
+                } else {
+                    if let previous, entry.prev != previous {
+                        return .broken(file: file, line: index + 1,
+                                       reason: "it doesn't follow the entry before it: that entry was changed, or entries between them were removed.")
+                    }
+                    if firstPrev == nil { firstPrev = entry.prev }
+                    previous = hash
+                    lastPrev = entry.prev
                 }
-                previous = Self.hash(line)
-                lastPrev = entry.prev
+                if !isBranch || previous == nil {
+                    lastFile = file
+                    lastLine = index + 1
+                }
+                known.insert(hash)
                 count += 1
-                lastFile = file
-                lastLine = index + 1
             }
+            // The head may be a branch's last entry (or the one before it, the head not yet updated).
+            branchEnds.formUnion([branchPrevious, branchLastPrev].compactMap { $0 })
         }
         guard count > 0 else {
             if let damaged {
@@ -635,7 +693,7 @@ public final class ActivityAuditLog: @unchecked Sendable {
             }
             return .empty
         }
-        if let head = storage.readHead(), !head.isEmpty, head != previous, head != lastPrev {
+        if let head = storage.readHead(), !head.isEmpty, head != previous, head != lastPrev, !branchEnds.contains(head) {
             return .broken(file: lastFile, line: lastLine,
                            reason: "it isn't the last entry written: it was changed, or entries after it were removed.")
         }
@@ -654,7 +712,9 @@ public final class ActivityAuditLog: @unchecked Sendable {
         return await run {
             var deleted: [String] = []
             _ = try? self.storage.withLock {
-                for month in try self.storage.months() {
+                // Only files up to this month: one dated in the future (the clock was set ahead)
+                // is the newest file and is kept.
+                for month in try self.splitMonths(now: now).kept {
                     guard let end = Self.endOfMonth(month), end <= cutoff else { continue }
                     if (try? self.storage.deleteMonth(month)) != nil { deleted.append(month) }
                 }

@@ -6,6 +6,18 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.31.3] - 2026-12-13
+
+### Fixed
+
+- Quitting (or installing an update) while a snapshot of a running VM is being taken shows a
+  small "Waiting for the snapshot of … to finish" window with Cancel, which keeps Låda open. If
+  the snapshot still isn't done after two minutes, Låda asks whether to keep waiting, stop the VM
+  anyway (the snapshot is then lost) or cancel, instead of stopping it silently
+- Activity log: an activity file dated in the future (written while the Mac's clock was set
+  ahead) no longer takes every later entry: new entries go into this month's file, retention keeps
+  working, Verify still reports the log intact, and Activity notes the future-dated file
+
 ## [1.31.2] - 2026-12-13
 
 ### Fixed

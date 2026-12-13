@@ -76,8 +76,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         case .save:
             return await saveAll(service)
         case .stop:
-            await stopAll(service)
-            return true
+            return await stopAll(service)
         case .cancel:
             return false
         }
@@ -92,19 +91,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         return await settleActiveMachines(service, choice: choice)
     }
 
-    /// Waits (up to `timeout`) while snapshots of running VMs are being taken (state `.saving`),
-    /// so quitting saves or stops them afterwards instead of forcing them off mid-snapshot.
-    static func waitForSnapshots(_ service: any VirtualMachineService, timeout: Duration = .seconds(120)) async {
-        let deadline = ContinuousClock.now + timeout
-        while service.activeMachines.contains(where: { $0.state == .saving }) && ContinuousClock.now < deadline {
+    /// While snapshots of running VMs are being taken (state `.saving`), shows a progress window
+    /// with Cancel, so quitting saves or stops them afterwards instead of forcing them off
+    /// mid-snapshot. When `timeout` runs out, asks: keep waiting, stop anyway (the snapshots are
+    /// lost) or cancel. False when the quit is cancelled.
+    static func waitForSnapshots(_ service: any VirtualMachineService, timeout: Duration = .seconds(120),
+                                 presenter: any SnapshotWaitPresenter) async -> Bool {
+        func saving() -> [String] { service.activeMachines.filter { $0.state == .saving }.map(\.name) }
+        guard !saving().isEmpty else { return true }
+        presenter.showProgress(saving())
+        defer { presenter.hideProgress() }
+        var deadline = ContinuousClock.now + timeout
+        while !saving().isEmpty {
+            if presenter.cancelRequested { return false }
+            if ContinuousClock.now >= deadline {
+                switch await presenter.askAfterTimeout(saving()) {
+                case .keepWaiting: deadline = ContinuousClock.now + timeout
+                case .stopAnyway: return true
+                case .cancelQuit: return false
+                }
+                continue
+            }
             try? await Task.sleep(for: .milliseconds(100))
         }
+        return true
     }
 
     /// Saves every running or paused VM (USB drives are ejected first, by `saveAndStop`). If one
     /// can't be saved, asks whether to quit anyway.
-    static func saveAll(_ service: any VirtualMachineService) async -> Bool {
-        await waitForSnapshots(service)
+    static func saveAll(_ service: any VirtualMachineService, presenter: (any SnapshotWaitPresenter)? = nil,
+                        timeout: Duration = .seconds(120)) async -> Bool {
+        guard await waitForSnapshots(service, timeout: timeout, presenter: presenter ?? SnapshotWaitPanel()) else { return false }
         var failures: [String] = []
         // An installation can't be saved or stopped; quitting cancels it.
         for vm in service.activeMachines where vm.state != .installing {
@@ -126,13 +143,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Quit Anyway")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
-        await stopAll(service, grace: .zero)
+        await stopAll(service, grace: .zero, waitForSnapshots: false)
         return true
     }
 
     /// Asks each guest to shut down, waits up to `grace`, then forces the rest off.
-    static func stopAll(_ service: any VirtualMachineService, grace: Duration = .seconds(15)) async {
-        await waitForSnapshots(service)
+    @discardableResult
+    static func stopAll(_ service: any VirtualMachineService, grace: Duration = .seconds(15),
+                        presenter: (any SnapshotWaitPresenter)? = nil, timeout: Duration = .seconds(120),
+                        waitForSnapshots wait: Bool = true) async -> Bool {
+        if wait {
+            guard await waitForSnapshots(service, timeout: timeout, presenter: presenter ?? SnapshotWaitPanel()) else { return false }
+        }
         for vm in service.activeMachines where vm.state == .running || vm.state == .paused {
             // A paused VM can't be shut down while starts are blocked (it would resume): force it off.
             if (try? await service.stop(id: vm.id)) == nil, vm.state == .paused {
@@ -147,6 +169,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         for vm in stoppable() {
             try? await service.forceStop(id: vm.id)
         }
+        return true
     }
 
     public func application(_ sender: NSApplication, open urls: [URL]) {

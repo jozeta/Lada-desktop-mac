@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.31.2** · [Changelog](CHANGELOG.md)
+**Version: 1.31.3** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.31.2
+## What's new in 1.31.3
 
-This section covers 1.17.0 to 1.31.2; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.31.3; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Fixes (1.31.3):** quitting during a VM snapshot shows its progress and can be cancelled (and asks before stopping the VM when it takes too long); an activity file dated in the future no longer takes over the log.
 - **Fixes (1.31.2):** Save State asks before it unplugs a writable USB drive (and Save & Quit names such drives); installer ISOs and VM Library images attach only read-only, and files inside a VM never attach.
 - **Fixes (1.31.1):** quitting waits for a VM snapshot in progress, half-reverted VMs can't be duplicated, comments in config.toml stay comments, Activity month files follow write order, and a revert in one Låda can't lose its files to another's scan.
 - **VM display window (1.31.0):** a compact toolbar with Configure…, Take Snapshot and a USB menu that attaches disk images (`.img`, `.iso`, `.dmg`, `.raw`) to a running VM as USB drives, read-only by default, with Eject. Physical USB devices can't be passed through by Apple's Virtualization framework. See [Virtual Machines](#virtual-machines).

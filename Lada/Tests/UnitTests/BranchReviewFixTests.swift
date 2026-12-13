@@ -37,9 +37,13 @@ final class QuitDuringSnapshotTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(300))
             service.finishSnapshotInProgress(id: vm.id)
         }
-        let quit = await AppDelegate.saveAll(service)
+        let presenter = FakeSnapshotWaitPresenter()
+        let quit = await AppDelegate.saveAll(service, presenter: presenter)
 
         XCTAssertTrue(quit)
+        XCTAssertEqual(presenter.shown, [[vm.name]])
+        XCTAssertEqual(presenter.hidden, 1)
+        XCTAssertEqual(presenter.asked, 0)
         let after = try XCTUnwrap(service.machine(vm.id))
         XCTAssertEqual(after.state, .stopped)
         XCTAssertTrue(after.hasSavedState, "the VM was force-stopped instead of saved")
@@ -68,6 +72,91 @@ final class QuitDuringSnapshotTests: XCTestCase {
             XCTAssertFalse(error.localizedDescription.contains("still paused"), error.localizedDescription)
             XCTAssertTrue(error.localizedDescription.contains("stopped"), error.localizedDescription)
         }
+    }
+}
+
+// MARK: - Quit's wait for snapshots: progress, Cancel and the timeout question
+
+@MainActor
+private final class FakeSnapshotWaitPresenter: SnapshotWaitPresenter {
+    var shown: [[String]] = []
+    var hidden = 0
+    var cancelRequested = false
+    var answers: [SnapshotWaitDecision] = []
+    private(set) var asked = 0
+
+    func showProgress(_ names: [String]) { shown.append(names) }
+    func hideProgress() { hidden += 1 }
+    func askAfterTimeout(_ names: [String]) async -> SnapshotWaitDecision {
+        asked += 1
+        return answers.isEmpty ? .cancelQuit : answers.removeFirst()
+    }
+}
+
+@MainActor
+final class QuitSnapshotWaitTests: XCTestCase {
+    private var service: MockVirtualMachineService!
+    private var vm: VMSummary!
+
+    override func setUp() async throws {
+        service = MockVirtualMachineService.withSampleMachines(networks: MockVMNetworkService())
+        vm = try XCTUnwrap(service.machines.first { $0.state == .running })
+        service.simulateSnapshotInProgress(id: vm.id)
+    }
+
+    func testCancelInTheProgressWindowCancelsTheQuit() async {
+        let presenter = FakeSnapshotWaitPresenter()
+        Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            presenter.cancelRequested = true
+        }
+        let quit = await AppDelegate.saveAll(service, presenter: presenter, timeout: .seconds(30))
+        XCTAssertFalse(quit)
+        XCTAssertEqual(service.machine(vm.id)?.state, .saving, "the snapshot goes on")
+        XCTAssertEqual(presenter.hidden, 1)
+        XCTAssertEqual(presenter.asked, 0)
+    }
+
+    func testTimeoutAskedCancelQuitCancels() async {
+        let presenter = FakeSnapshotWaitPresenter()
+        presenter.answers = [.cancelQuit]
+        let quit = await AppDelegate.stopAll(service, grace: .zero, presenter: presenter, timeout: .milliseconds(200))
+        XCTAssertFalse(quit)
+        XCTAssertEqual(presenter.asked, 1)
+        XCTAssertEqual(service.machine(vm.id)?.state, .saving)
+    }
+
+    func testTimeoutStopAnywayStopsTheVMWithoutSaving() async {
+        let presenter = FakeSnapshotWaitPresenter()
+        presenter.answers = [.stopAnyway]
+        let quit = await AppDelegate.saveAll(service, presenter: presenter, timeout: .milliseconds(200))
+        XCTAssertTrue(quit)
+        XCTAssertEqual(service.machine(vm.id)?.state, .stopped)
+        XCTAssertEqual(service.machine(vm.id)?.hasSavedState, false)
+        XCTAssertEqual(presenter.asked, 1)
+    }
+
+    func testKeepWaitingWaitsAnotherRoundThenSaves() async {
+        let presenter = FakeSnapshotWaitPresenter()
+        presenter.answers = [.keepWaiting]
+        let id = vm.id
+        let service = service!
+        Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            service.finishSnapshotInProgress(id: id)
+        }
+        let quit = await AppDelegate.saveAll(service, presenter: presenter, timeout: .milliseconds(250))
+        XCTAssertTrue(quit)
+        XCTAssertEqual(presenter.asked, 1)
+        XCTAssertEqual(service.machine(id)?.hasSavedState, true)
+    }
+
+    func testTheTimeoutQuestionSaysTheSnapshotIsLost() {
+        let text = SnapshotWaitDecision.timeoutQuestion(["web"])
+        XCTAssertTrue(text.message.contains("web"), text.message)
+        XCTAssertTrue(text.detail.contains("snapshot") && text.detail.contains("lost"), text.detail)
+        XCTAssertEqual(SnapshotWaitDecision.progressText(["web"]), "Waiting for the snapshot of “web” to finish…")
+        XCTAssertEqual(SnapshotWaitDecision.progressText(["a", "b"]), "Waiting for the snapshots of “a” and “b” to finish…")
     }
 }
 
@@ -133,8 +222,11 @@ final class ActivityMonthOrderTests: XCTestCase {
     func testAnEntryStampedInAnOlderMonthGoesIntoTheNewestFile() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-activity-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let first = ActivityAuditLog(storage: FileActivityLogStorage(folder: folder), user: "a", version: "1", home: "/Users/a")
-        let second = ActivityAuditLog(storage: FileActivityLogStorage(folder: folder), user: "b", version: "1", home: "/Users/b")
+        let clock: @Sendable () -> Date = { Date(timeIntervalSince1970: 1_798_761_602) }
+        let first = ActivityAuditLog(storage: FileActivityLogStorage(folder: folder), user: "a", version: "1", home: "/Users/a",
+                                     clock: clock)
+        let second = ActivityAuditLog(storage: FileActivityLogStorage(folder: folder), user: "b", version: "1", home: "/Users/b",
+                                      clock: clock)
         first.append(ActivityEvent(timestamp: Date(timeIntervalSince1970: 1_798_761_601), category: "Images",
                                    title: "new year", detail: ""))   // 2027-01-01T00:00:01Z
         await first.flush()
@@ -145,6 +237,97 @@ final class ActivityMonthOrderTests: XCTestCase {
         let result = await second.verify()
         XCTAssertEqual(result, .intact(entries: 2))
         XCTAssertEqual(try FileActivityLogStorage(folder: folder).months(), ["2027-01"])
+    }
+}
+
+// MARK: - A month file dated in the future (the Mac's clock was set ahead)
+
+final class ActivityFutureMonthTests: XCTestCase {
+    private var folder: URL!
+    // 2026-12-13T12:00:00Z and 2027-06-01T12:00:00Z.
+    private let today = Date(timeIntervalSince1970: 1_797_163_200)
+    private let ahead = Date(timeIntervalSince1970: 1_811_851_200)
+
+    override func setUp() {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-activity-\(UUID().uuidString)")
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func log(at date: Date) -> ActivityAuditLog {
+        ActivityAuditLog(storage: FileActivityLogStorage(folder: folder), user: "a", version: "1", home: "/Users/a",
+                         clock: { date })
+    }
+
+    private func record(_ title: String, at date: Date) async {
+        let log = log(at: date)
+        log.append(ActivityEvent(timestamp: date, category: "Images", title: title, detail: ""))
+        await log.flush()
+    }
+
+    func testEntriesAfterTheClockIsFixedGoIntoThisMonthAndStillVerify() async throws {
+        await record("before", at: today)
+        await record("clock ahead 1", at: ahead)
+        await record("clock ahead 2", at: ahead)
+        await record("fixed 1", at: today)
+        await record("fixed 2", at: today)
+
+        let storage = FileActivityLogStorage(folder: folder)
+        XCTAssertEqual(try storage.months(), ["2026-12", "2027-06"])
+        XCTAssertEqual(try storage.lines(month: "2027-06").count, 2, "later entries aren't captured by the future file")
+        let result = await log(at: today).verify()
+        XCTAssertEqual(result, .intact(entries: 5))
+    }
+
+    func testVerifyIsIntactRightAfterTheClockIsFixed() async {
+        await record("before", at: today)
+        await record("clock ahead", at: ahead)
+        let result = await log(at: today).verify()
+        XCTAssertEqual(result, .intact(entries: 2))
+    }
+
+    func testAClockSetBackBeforeEveryFileStillVerifies() async {
+        await record("first", at: ahead)
+        await record("second", at: ahead)
+        await record("clock back", at: today)
+        let result = await log(at: today).verify()
+        XCTAssertEqual(result, .intact(entries: 3))
+    }
+
+    func testAnEditedBranchEntryIsStillReported() async throws {
+        await record("before", at: today)
+        await record("clock ahead 1", at: ahead)
+        await record("clock ahead 2", at: ahead)
+        await record("fixed", at: today)
+        let url = folder.appendingPathComponent("activity-2027-06.jsonl")
+        let text = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "clock ahead 1", with: "clock ahead X")
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        let result = await log(at: today).verify()
+        guard case .broken(let file, let line, _) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(file, "activity-2027-06.jsonl")
+        XCTAssertEqual(line, 2)
+    }
+
+    func testActivityNotesAFutureDatedFileOnce() async {
+        await record("before", at: today)
+        await record("clock ahead", at: ahead)
+        let log = log(at: today)
+        _ = await log.page(filter: ActivityLogFilter())
+        let problem = await log.readProblem()
+        XCTAssertEqual(problem?.components(separatedBy: "activity-2027-06.jsonl").count, 2, problem ?? "no note")
+        XCTAssertTrue(problem?.contains("clock") == true, problem ?? "")
+    }
+
+    func testPruneDeletesOldFilesButNeverTheFutureDatedNewestOne() async throws {
+        let old = Date(timeIntervalSince1970: 1_768_478_400)   // 2026-01-15
+        await record("old", at: old)
+        await record("clock ahead", at: ahead)
+        await record("fixed", at: today)
+        let deleted = await log(at: today).prune(retention: .days90, now: today)
+        XCTAssertEqual(deleted, ["2026-01"])
+        XCTAssertEqual(try FileActivityLogStorage(folder: folder).months(), ["2026-12", "2027-06"])
     }
 }
 

@@ -83,6 +83,7 @@ public enum AccessibilityID {
     public static let vmListMoveToFolderItem = "lada.vms.list.moveToFolder.item"
     public static let vmOverviewMenuConfigure = "lada.vmOverview.menu.configure"
     public static let vmOverviewMenuOpen = "lada.vmOverview.menu.open"
+    public static let quitSnapshotWaitCancel = "lada.quit.snapshotWait.cancel"
     public static let vmListRemoveFromFolder = "lada.vms.list.removeFromFolder"
     public static let vmFolderProblem = "lada.vms.folders.problem"
     public static let vmDisplayTakeSnapshot = "lada.vms.display.takeSnapshot"
