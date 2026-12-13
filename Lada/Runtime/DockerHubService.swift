@@ -193,6 +193,41 @@ public enum VulnerableLab {
     }
 
     /// Why a lab can't run on `networkName` (the Create sheet checks the network chosen there).
+    /// Repositories of intentionally vulnerable images: the curated catalog's, plus DVWA from the
+    /// vulnerable web lab stack.
+    public static let labRepositories: Set<String> = Set(
+        DockerHubService.curatedCatalog.filter(\.isVulnerableLab).map { repository(of: $0.imageReference()) }
+    ).union([repository(of: "ghcr.io/digininja/dvwa")])
+
+    /// `registry/namespace/name` of an image reference, without tag or digest; Docker Hub's short
+    /// forms are spelled out (`juice-shop` → `docker.io/library/juice-shop`).
+    static func repository(of reference: String) -> String {
+        var ref = reference.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let at = ref.firstIndex(of: "@") { ref = String(ref[..<at]) }
+        if let colon = ref.lastIndex(of: ":"), !ref[colon...].contains("/") { ref = String(ref[..<colon]) }
+        var parts = ref.split(separator: "/").map(String.init)
+        guard !parts.isEmpty else { return "" }
+        var registry = "docker.io"
+        if parts.count > 1, parts[0].contains(".") || parts[0].contains(":") || parts[0] == "localhost" {
+            registry = parts.removeFirst()
+        }
+        if ["index.docker.io", "registry-1.docker.io"].contains(registry) { registry = "docker.io" }
+        if registry == "docker.io", parts.count == 1 { parts.insert("library", at: 0) }
+        return ([registry] + parts).joined(separator: "/")
+    }
+
+    /// Whether the image is one Låda knows as intentionally vulnerable, from any Create path.
+    public static func isVulnerable(imageReference: String) -> Bool {
+        let repository = repository(of: imageReference)
+        return !repository.isEmpty && labRepositories.contains(repository)
+    }
+
+    /// Why this request can't start: a vulnerable image on a network that isn't internal.
+    public static func createProblem(request: ContainerCreateRequest, networks: [NetworkModel]) -> String? {
+        guard isVulnerable(imageReference: request.imageReference) else { return nil }
+        return networkProblem(networkName: request.networkName, networks: networks)
+    }
+
     public static func networkProblem(networkName: String, networks: [NetworkModel]) -> String? {
         guard let network = networks.first(where: { $0.id == networkName }) else {
             return "The network '\(networkName)' doesn't exist. Intentionally vulnerable images run only on an internal network."

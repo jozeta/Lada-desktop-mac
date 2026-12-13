@@ -188,6 +188,7 @@ public final class StackWorkspace: ObservableObject {
         var environments: [String: [KeyValueEntry]] = [:]
         var builds: [(service: ComposeServiceSpec, request: ImageBuildRequest)] = []
         var problems: [String] = []
+        if let problem = stack.mixedInternalNetworksProblem { problems.append(problem) }
         for svc in stack.topologicalServices {
             var envNotes: [String] = []
             switch ComposeEnvFile.environment(for: svc, composeDirectory: composeDirectory, notes: &envNotes) {

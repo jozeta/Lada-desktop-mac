@@ -27,8 +27,7 @@ public struct LadaApp: App {
 
             CommandGroup(replacing: .newItem) {
                 Button("New Container…") {
-                    appState.createContainerInitialRequest = nil
-                    appState.showCreateContainerSheet = true
+                    appState.presentCreateContainer(with: nil)
                 }
                 .keyboardShortcut("n", modifiers: [.command])
 

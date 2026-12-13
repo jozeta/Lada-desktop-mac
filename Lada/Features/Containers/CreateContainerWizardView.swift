@@ -1131,10 +1131,11 @@ public struct CreateContainerWizardView: View {
         let finalReq = synchronizedRequest()
         var issues = ValidationUtils.validateContainerCreateRequest(
             finalReq, runtimeSupportsRestartFlag: appState.capabilities.containerRestartPolicies.isEnabledByDefault)
-        if requiresInternalNetwork,
-           let problem = VulnerableLab.networkProblem(networkName: finalReq.networkName, networks: appState.networks) {
-            issues.append(problem)
-        }
+        // A lab opened from the Image Library, or a vulnerable image typed or chosen here.
+        let labProblem = requiresInternalNetwork
+            ? VulnerableLab.networkProblem(networkName: finalReq.networkName, networks: appState.networks)
+            : VulnerableLab.createProblem(request: finalReq, networks: appState.networks)
+        if let labProblem { issues.append(labProblem) }
         validationErrors = issues
         guard issues.isEmpty else { return }
 

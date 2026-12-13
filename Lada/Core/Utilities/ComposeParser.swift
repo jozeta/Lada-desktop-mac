@@ -123,6 +123,16 @@ public struct ParsedComposeStack: Sendable, Equatable {
         !declaredNetworks.isEmpty && declaredNetworks.allSatisfy(internalNetworks.contains)
     }
 
+    /// Låda runs a stack on one network: a file making some networks internal and others not
+    /// can't be honoured, so the stack doesn't start (it never runs open by accident).
+    public var mixedInternalNetworksProblem: String? {
+        guard !internalNetworks.isEmpty, !usesInternalNetwork else { return nil }
+        let open = declaredNetworks.filter { !internalNetworks.contains($0) }
+        return "The file makes \(internalNetworks.map { "'\($0)'" }.joined(separator: ", ")) internal but not "
+            + "\(open.map { "'\($0)'" }.joined(separator: ", ")). Låda runs a stack on one network, so it can't keep part of it "
+            + "internal: make every network internal, or remove `internal: true`."
+    }
+
     public func networkCreateRequest(name: String) -> NetworkCreateRequest {
         NetworkCreateRequest(
             name: name, isInternal: usesInternalNetwork,
@@ -1436,6 +1446,12 @@ public enum ComposeParser {
                     networkKeyIndent = nil
                     if !netName.isEmpty && !declaredNetworks.contains(netName) {
                         declaredNetworks.append(netName)
+                    }
+                    // The flow form: `default: {internal: true}`.
+                    let value = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    if value.hasPrefix("{"), !netName.isEmpty, !internalNetworks.contains(netName),
+                       value.lowercased().contains(/(^|[{,])\s*internal\s*:\s*["']?true["']?\s*(,|\})/) {
+                        internalNetworks.append(netName)
                     }
                 } else if let network = currentNetwork, let nameIndent = sectionNameIndent, indent > nameIndent,
                           let colon = trimmed.firstIndex(of: ":") {

@@ -120,8 +120,7 @@ public struct ContainerDetailView: View {
                 .help("Open a real macOS Terminal.app window connected to this container (`container exec -it \(container.id)`)")
 
                 Button {
-                    appState.createContainerInitialRequest = ContainerCreateRequest.duplicating(container)
-                    appState.showCreateContainerSheet = true
+                    appState.presentCreateContainer(with: ContainerCreateRequest.duplicating(container))
                 } label: {
                     Label("Duplicate…", systemImage: "plus.square.on.square")
                 }

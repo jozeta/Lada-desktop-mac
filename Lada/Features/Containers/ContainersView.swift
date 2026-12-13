@@ -375,8 +375,7 @@ public struct ContainersView: View {
                     .disabled(!appState.containers.contains { $0.state != .running })
 
                     Button {
-                        appState.createContainerInitialRequest = nil
-                        appState.showCreateContainerSheet = true
+                        appState.presentCreateContainer(with: nil)
                     } label: {
                         Label("New Container…", systemImage: "plus")
                     }
@@ -401,8 +400,7 @@ public struct ContainersView: View {
                             : "Adjust the status filter or search query to see containers.",
                         primaryActionTitle: "Create Container…",
                         onPrimaryAction: {
-                            appState.createContainerInitialRequest = nil
-                            appState.showCreateContainerSheet = true
+                            appState.presentCreateContainer(with: nil)
                         }
                     )
                 } else {

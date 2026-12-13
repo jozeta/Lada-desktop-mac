@@ -1057,8 +1057,7 @@ public struct DockerfileEditorView: View {
 
     private func openInCreateContainerWizard() {
         let req = buildConfiguredCreateRequest()
-        appState.createContainerInitialRequest = req
-        appState.showCreateContainerSheet = true
+        appState.presentCreateContainer(with: req)
     }
 
     private func buildAndRunImmediately() {

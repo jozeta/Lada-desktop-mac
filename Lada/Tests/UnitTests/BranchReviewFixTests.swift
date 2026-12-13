@@ -697,3 +697,242 @@ final class CloneIntoFolderTests: XCTestCase {
         XCTAssertEqual(state.vmFolders.layout.folders[0].vmIDs, [vm.id, result.id])
     }
 }
+
+// MARK: - Second branch review: audit log edge cases
+
+/// Memory storage whose first append fails (a full disk, say).
+private final class FailingFirstAppendStorage: ActivityLogStorage {
+    let inner = MemoryActivityLogStorage()
+    var failNext = true
+    var location: URL? { nil }
+    func months() throws -> [String] { try inner.months() }
+    func lines(month: String) throws -> [Data] { try inner.lines(month: month) }
+    func append(line: String, month: String) throws {
+        if failNext { failNext = false; throw CocoaError(.fileWriteOutOfSpace) }
+        try inner.append(line: line, month: month)
+    }
+    func withLock<T>(_ body: () throws -> T) throws -> T { try body() }
+    func withSharedLock<T>(_ body: () -> T) -> T { body() }
+    func deleteMonth(_ month: String) throws { try inner.deleteMonth(month) }
+    func readHead() -> String? { inner.readHead() }
+    func writeHead(_ hash: String) throws { try inner.writeHead(hash) }
+    func readGenesis() -> String? { inner.readGenesis() }
+    func writeGenesis(_ hash: String) throws { try inner.writeGenesis(hash) }
+    func readCuts() throws -> ActivityRetentionCuts? { try inner.readCuts() }
+    func writeCuts(_ cuts: ActivityRetentionCuts) throws { try inner.writeCuts(cuts) }
+    func deleteAll() throws { try inner.deleteAll() }
+}
+
+final class ActivityLogEdgeCaseTests: XCTestCase {
+    private var folder: URL!
+    private let today = Date(timeIntervalSince1970: 1_797_163_200)   // 2026-12-13
+    private let ahead = Date(timeIntervalSince1970: 1_811_851_200)   // 2027-06-01
+
+    override func setUp() {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-activity-\(UUID().uuidString)")
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func log(at date: Date) -> ActivityAuditLog {
+        ActivityAuditLog(storage: FileActivityLogStorage(folder: folder), user: "a", version: "1", home: "/Users/a",
+                         clock: { date })
+    }
+
+    private func record(_ title: String, at date: Date) async {
+        let log = log(at: date)
+        log.append(ActivityEvent(timestamp: date, category: "Images", title: title, detail: ""))
+        await log.flush()
+    }
+
+    /// I2: a first write that fails must not leave the genesis of a line that was never stored.
+    func testAFailedFirstWriteDoesntRecordItsGenesis() async {
+        let storage = FailingFirstAppendStorage()
+        let now = today
+        let log = ActivityAuditLog(storage: storage, user: "a", version: "1", home: "/Users/a", clock: { now })
+        log.append(ActivityEvent(timestamp: today, category: "Images", title: "lost", detail: ""))
+        await log.flush()
+        let problem = await log.writeProblem()
+        XCTAssertNotNil(problem)
+        XCTAssertNil(storage.readGenesis())
+        log.append(ActivityEvent(timestamp: today, category: "Images", title: "stored", detail: ""))
+        await log.flush()
+        let result = await log.verify()
+        XCTAssertEqual(result, .intact(entries: 1))
+    }
+
+    /// I3: Låda 1.31.1–1.31.3 continued the chain from this month's last entry after a clock set
+    /// ahead was fixed, so two entries share a `prev` (one of them in the future-dated file).
+    private func line(_ title: String, prev: String, at date: Date) throws -> String {
+        let entry = ActivityLogEntry(id: UUID(), correlationID: "c", timestamp: date, startedAt: date, category: "Images",
+                                     title: title, detail: "", redactedCommand: nil, outcome: .success, durationMs: nil,
+                                     user: "a", version: "1.31.3", prev: prev)
+        return String(decoding: try ActivityAuditLog.encoder().encode(entry), as: UTF8.self)
+    }
+
+    func testA131ForkedLogFromAClockSetAheadIsAccepted() async throws {
+        let storage = FileActivityLogStorage(folder: folder)
+        let a = try line("before", prev: "", at: today)
+        let f1 = try line("clock ahead 1", prev: ActivityAuditLog.hash(a), at: ahead)
+        let f2 = try line("clock ahead 2", prev: ActivityAuditLog.hash(f1), at: ahead)
+        let b = try line("fixed", prev: ActivityAuditLog.hash(a), at: today)   // the 1.31 fork
+        try storage.append(line: a, month: "2026-12")
+        try storage.append(line: f1, month: "2027-06")
+        try storage.append(line: f2, month: "2027-06")
+        try storage.append(line: b, month: "2026-12")
+        try storage.writeHead(ActivityAuditLog.hash(b))
+
+        let before = await log(at: today).verify()
+        XCTAssertEqual(before, .futureDated(files: ["activity-2027-06.jsonl"], entries: 4))
+        await record("after the upgrade", at: today)
+        let after = await log(at: today).verify()
+        XCTAssertEqual(after, .futureDated(files: ["activity-2027-06.jsonl"], entries: 5))
+
+        // Only that fork: the same shape without a future-dated side is still a change.
+        try FileManager.default.removeItem(at: folder)
+        let storage2 = FileActivityLogStorage(folder: folder)
+        let c = try line("other side", prev: ActivityAuditLog.hash(a), at: today)
+        try storage2.append(line: a, month: "2026-12")
+        try storage2.append(line: c, month: "2026-12")
+        try storage2.append(line: b, month: "2026-12")
+        try storage2.writeHead(ActivityAuditLog.hash(b))
+        let plain = await log(at: today).verify()
+        guard case .broken = plain else { return XCTFail("\(plain)") }
+    }
+
+    /// N1: an unreadable `activity-pruned` is reported and never overwritten.
+    func testAnUnreadableCutsRecordIsReportedNotReplaced() async throws {
+        await record("one", at: today)
+        let cuts = folder.appendingPathComponent("activity-pruned")
+        try FileManager.default.removeItem(at: cuts)
+        try FileManager.default.createDirectory(at: cuts, withIntermediateDirectories: true)
+        await record("two", at: today)
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cuts.path, isDirectory: &isDirectory) && isDirectory.boolValue)
+        let result = await log(at: today).verify()
+        guard case .unreadable(let file, _) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(file, "activity-pruned")
+    }
+
+    /// N3: with no head, the chain goes on from the entry nothing follows, not the newest-named file's.
+    func testWithoutAHeadTheChainGoesOnFromItsTrueEnd() async throws {
+        await record("before", at: today)
+        await record("clock ahead", at: ahead)
+        await record("fixed", at: today)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("activity-head"))
+        await record("next", at: today)
+        let result = await log(at: today).verify()
+        XCTAssertEqual(result, .futureDated(files: ["activity-2027-06.jsonl"], entries: 4))
+    }
+}
+
+// MARK: - Second branch review: vulnerable images and internal networks
+
+@MainActor
+final class VulnerableLabEntryPointTests: XCTestCase {
+    private func makeState(_ mock: MockContainerRuntimeService) async -> AppState {
+        let preferences = AppPreferences()
+        preferences.hasCompletedFirstLaunchSetup = true
+        let state = AppState(preferences: preferences, injectedService: mock)
+        await state.refreshAll(isUserInitiated: false)
+        return state
+    }
+
+    private func request(_ image: String, network: String = "default") -> ContainerCreateRequest {
+        var request = ContainerCreateRequest(imageReference: image, cpus: 2, memoryMB: 1024)
+        request.networkName = network
+        return request
+    }
+
+    func testLabImagesAreKnownFromTheirReference() {
+        for reference in ["bkimminich/juice-shop", "bkimminich/juice-shop:v20.5.0", "docker.io/bkimminich/juice-shop:latest",
+                          "index.docker.io/BKimminich/juice-shop@sha256:abc", "ghcr.io/digininja/dvwa:5c41a21"] {
+            XCTAssertTrue(VulnerableLab.isVulnerable(imageReference: reference), reference)
+        }
+        for reference in ["nginx:1.29", "docker.io/library/nginx", "juice-shop", "example.com/bkimminich/juice-shop", ""] {
+            XCTAssertFalse(VulnerableLab.isVulnerable(imageReference: reference), reference)
+        }
+    }
+
+    /// I4: Run from Images (or Duplicate, Containers → New, the Dockerfile editor) gets the lab rule too.
+    func testRunFromImagesPutsALabImageOnTheInternalNetwork() async {
+        let mock = MockContainerRuntimeService()
+        let state = await makeState(mock)
+        await state.presentCreateContainer(with: request("docker.io/bkimminich/juice-shop:latest"))?.value
+        XCTAssertTrue(state.showCreateContainerSheet)
+        XCTAssertTrue(state.createContainerRequiresInternalNetwork)
+        XCTAssertEqual(state.createContainerInitialRequest?.networkName, VulnerableLab.networkName)
+        XCTAssertEqual(mock.recordedOperations.filter { $0 == "createNetwork:lada-lab" }.count, 1)
+    }
+
+    /// I1: the next Create sheet doesn't inherit the lab's rule or problem.
+    func testAnotherCreateAfterALabResetsTheRule() async {
+        let mock = MockContainerRuntimeService()
+        let state = await makeState(mock)
+        await state.presentCreateContainer(with: request("bkimminich/juice-shop"))?.value
+        state.createContainerSheetDismissed()
+        XCTAssertFalse(state.createContainerRequiresInternalNetwork)
+        XCTAssertNil(state.createContainerProblem)
+        state.createContainerRequiresInternalNetwork = true
+        state.createContainerProblem = "left over"
+        await state.presentCreateContainer(with: nil)?.value
+        XCTAssertFalse(state.createContainerRequiresInternalNetwork)
+        XCTAssertNil(state.createContainerProblem)
+    }
+
+    /// I4: whatever path reached it, a lab image never starts on an open network.
+    func testDeployRefusesALabImageOnAnOpenNetwork() async {
+        let mock = MockContainerRuntimeService()
+        let state = await makeState(mock)
+        await state.buildAndDeployContainer(request: request("bkimminich/juice-shop:v20.5.0"), onProgressLine: { _ in })
+        XCTAssertFalse(mock.recordedOperations.contains { $0.hasPrefix("createOrRunContainer:") }, "\(mock.recordedOperations)")
+        XCTAssertNotNil(state.activeError)
+        XCTAssertNotNil(VulnerableLab.createProblem(request: request("bkimminich/juice-shop"), networks: state.networks))
+        XCTAssertNil(VulnerableLab.createProblem(request: request("nginx:1.29"), networks: state.networks))
+    }
+
+    /// N2: two Deploys at once create the lab network once and neither reports a failure.
+    func testTwoLabDeploysAtOnceShareOneNetworkCreate() async {
+        let mock = MockContainerRuntimeService()
+        let state = await makeState(mock)
+        async let first = state.prepareVulnerableLabNetwork()
+        async let second = state.prepareVulnerableLabNetwork()
+        let results = await [first, second]
+        XCTAssertEqual(results.map(\.problem), [nil, nil])
+        XCTAssertEqual(mock.recordedOperations.filter { $0 == "createNetwork:lada-lab" }.count, 1)
+    }
+}
+
+final class ComposeInternalNetworkTests: XCTestCase {
+    private let base = "services:\n  app:\n    image: nginx:1.29\nnetworks:\n"
+
+    func testTheFlowMappingFormIsRead() {
+        XCTAssertTrue(ComposeParser.parse(yaml: base + "  default: {internal: true}\n").usesInternalNetwork)
+        XCTAssertTrue(ComposeParser.parse(yaml: base + "  default: { driver: bridge, internal: true }\n").usesInternalNetwork)
+        XCTAssertFalse(ComposeParser.parse(yaml: base + "  default: {internal: false}\n").usesInternalNetwork)
+    }
+
+    func testMixedInternalAndOpenNetworksAreRefused() {
+        let mixed = ComposeParser.parse(yaml: base + "  default:\n    internal: true\n  web: {}\n")
+        XCTAssertFalse(mixed.usesInternalNetwork)
+        XCTAssertNotNil(mixed.mixedInternalNetworksProblem)
+        XCTAssertNil(ComposeParser.parse(yaml: base + "  default:\n    internal: true\n").mixedInternalNetworksProblem)
+        XCTAssertNil(ComposeParser.parse(yaml: base + "  default: {}\n").mixedInternalNetworksProblem)
+    }
+
+    @MainActor
+    func testAMixedStackStartsNothing() async {
+        let mock = MockContainerRuntimeService()
+        let preferences = AppPreferences()
+        preferences.hasCompletedFirstLaunchSetup = true
+        let state = AppState(preferences: preferences, injectedService: mock)
+        await state.refreshAll(isUserInitiated: false)
+        let work = StackWorkspace()
+        work.yamlText = "name: mix\n" + base + "  default:\n    internal: true\n  web: {}\n"
+        await work.start(appState: state)
+        XCTAssertFalse(mock.recordedOperations.contains { $0.hasPrefix("createOrRunContainer:") }, "\(work.consoleLines)")
+        XCTAssertFalse(mock.recordedOperations.contains { $0.hasPrefix("createNetwork:") }, "\(work.consoleLines)")
+    }
+}

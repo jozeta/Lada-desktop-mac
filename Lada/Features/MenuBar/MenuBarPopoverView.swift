@@ -104,8 +104,7 @@ public struct MenuBarPopoverView: View {
             HStack(spacing: 8) {
                 Button {
                     NSApplication.shared.activate(ignoringOtherApps: true)
-                    appState.createContainerInitialRequest = nil
-                    appState.showCreateContainerSheet = true
+                    appState.presentCreateContainer(with: nil)
                 } label: {
                     Label("New Container", systemImage: "plus")
                 }

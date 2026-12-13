@@ -422,8 +422,7 @@ public struct DashboardView: View {
                     description: "Pull an OCI image or run your first lightweight Linux VM container.",
                     primaryActionTitle: "Run First Container…",
                     onPrimaryAction: {
-                        appState.createContainerInitialRequest = nil
-                        appState.showCreateContainerSheet = true
+                        appState.presentCreateContainer(with: nil)
                     },
                     secondaryActionTitle: "Pull Image…",
                     onSecondaryAction: {

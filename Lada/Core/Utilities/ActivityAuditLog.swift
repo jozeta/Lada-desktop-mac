@@ -167,14 +167,20 @@ public enum ActivityExportFormat: String, CaseIterable, Sendable {
 public struct ActivityRetentionCuts: Equatable, Sendable {
     public var starts: Set<String> = []
     public var ends: Set<String> = []
+    /// Entries Låda 1.31.1–1.31.3 continued twice (`fork <hash>`): after a clock set ahead was
+    /// fixed, the next entry followed this month's last one while the future-dated file had also
+    /// gone on from it. Recorded once, when a log from before 1.32.3 is first written to.
+    public var forks: Set<String> = []
 
-    public init(starts: Set<String> = [], ends: Set<String> = []) {
+    public init(starts: Set<String> = [], ends: Set<String> = [], forks: Set<String> = []) {
         self.starts = starts
         self.ends = ends
+        self.forks = forks
     }
 
     var text: String {
-        (starts.sorted().map { "start \($0)" } + ends.sorted().map { "end \($0)" }).map { $0 + "\n" }.joined()
+        (starts.sorted().map { "start \($0)" } + ends.sorted().map { "end \($0)" } + forks.sorted().map { "fork \($0)" })
+            .map { $0 + "\n" }.joined()
     }
 
     init(text: String) {
@@ -183,6 +189,7 @@ public struct ActivityRetentionCuts: Equatable, Sendable {
             guard parts.count == 2 else { continue }
             if parts[0] == "start" { starts.insert(String(parts[1])) }
             if parts[0] == "end" { ends.insert(String(parts[1])) }
+            if parts[0] == "fork" { forks.insert(String(parts[1])) }
         }
     }
 }
@@ -214,7 +221,7 @@ public protocol ActivityLogStorage: AnyObject {
     func readGenesis() -> String?
     func writeGenesis(_ hash: String) throws
     /// Where retention cut the chain; nil for a log from before 1.32.3 (or none written yet).
-    func readCuts() -> ActivityRetentionCuts?
+    func readCuts() throws -> ActivityRetentionCuts?
     func writeCuts(_ cuts: ActivityRetentionCuts) throws
     func deleteAll() throws
     /// The folder, for Show in Finder; nil in memory.
@@ -385,8 +392,10 @@ public final class FileActivityLogStorage: ActivityLogStorage {
 
     private var cutsURL: URL { folder.appendingPathComponent("activity-pruned") }
 
-    public func readCuts() -> ActivityRetentionCuts? {
-        (try? String(contentsOf: cutsURL, encoding: .utf8)).map(ActivityRetentionCuts.init(text:))
+    /// Nil only when there is no record; a record that can't be read throws (and is never replaced).
+    public func readCuts() throws -> ActivityRetentionCuts? {
+        guard fileManager.fileExists(atPath: cutsURL.path) else { return nil }
+        return ActivityRetentionCuts(text: try String(contentsOf: cutsURL, encoding: .utf8))
     }
 
     public func writeCuts(_ cuts: ActivityRetentionCuts) throws {
@@ -435,7 +444,7 @@ public final class MemoryActivityLogStorage: ActivityLogStorage {
     public func writeHead(_ hash: String) throws { head = hash }
     public func readGenesis() -> String? { genesis }
     public func writeGenesis(_ hash: String) throws { genesis = hash }
-    public func readCuts() -> ActivityRetentionCuts? { cuts }
+    public func readCuts() throws -> ActivityRetentionCuts? { cuts }
     public func writeCuts(_ cuts: ActivityRetentionCuts) throws { self.cuts = cuts }
     public func deleteAll() throws { files = [:]; head = nil; genesis = nil; cuts = nil }
 }
@@ -542,6 +551,11 @@ public final class ActivityAuditLog: @unchecked Sendable {
     /// ahead), so every file's last entry is checked, not just the newest file's.
     private func chainTip() throws -> String {
         guard let head = storage.readHead().flatMap({ $0.isEmpty ? nil : $0 }) else {
+            // No head: the entry nothing follows, wherever its file sorts (the clock set ahead).
+            let links = try storedLinks(months: storage.months())
+            let followed = Set(links.map(\.prev))
+            let ends = links.filter { !followed.contains($0.hash) }
+            if ends.count == 1, let end = ends.first { return end.hash }
             return try lastReadableLine().map { Self.hash($0) } ?? ""
         }
         let decoder = Self.decoder()
@@ -581,13 +595,32 @@ public final class ActivityAuditLog: @unchecked Sendable {
 
     /// A log from before 1.32.3 has no record of where retention cut it: the gaps it has now (and
     /// the head the next entry follows, when every file was deleted) are taken as retention's, once.
-    private func recordCutsIfMissing(prev: String) throws {
-        guard storage.readCuts() == nil else { return }
-        let links = try storedLinks(months: storage.months())
+    private func recordCutsIfMissing() throws {
+        guard try storage.readCuts() == nil else { return }
+        let (kept, future) = try splitMonths()
+        var links: [(file: String, hash: String, prev: String)] = []
+        for month in kept + future {
+            let file = FileActivityLogStorage.fileName(month: month)
+            links += try storedLinks(months: [month]).map { (file, $0.hash, $0.prev) }
+        }
+        try storage.writeCuts(Self.legacyCuts(links, futureFiles: Set(future.map { FileActivityLogStorage.fileName(month: $0) })))
+    }
+
+    /// What a log from before 1.32.3 is taken to have: its gaps are retention's, and an entry
+    /// continued twice with one side in a future-dated file is the 1.31.1–1.31.3 fork (that
+    /// side's last entry ends its part).
+    static func legacyCuts(_ links: [(file: String, hash: String, prev: String)], futureFiles: Set<String>) -> ActivityRetentionCuts {
         let hashes = Set(links.map(\.hash))
-        var starts = Set(links.map(\.prev).filter { !$0.isEmpty && !hashes.contains($0) })
-        if !prev.isEmpty, !hashes.contains(prev) { starts.insert(prev) }
-        try storage.writeCuts(ActivityRetentionCuts(starts: starts))
+        var cuts = ActivityRetentionCuts(starts: Set(links.map(\.prev).filter { !$0.isEmpty && !hashes.contains($0) }))
+        let children = Dictionary(grouping: links, by: \.prev)
+        for (parent, kids) in children where hashes.contains(parent) && kids.count == 2 {
+            guard let side = kids.first(where: { futureFiles.contains($0.file) }) else { continue }
+            cuts.forks.insert(parent)
+            var end = side.hash
+            while let next = children[end], next.count == 1 { end = next[0].hash }
+            cuts.ends.insert(end)
+        }
+        return cuts
     }
 
     /// Records the chain's first entry, so Verify can tell a log started again. A log written
@@ -623,8 +656,6 @@ public final class ActivityAuditLog: @unchecked Sendable {
                     outcome: event.outcome, durationMs: event.durationMs, user: user, version: version,
                     prev: try chainTip())
                 let line = String(decoding: try Self.encoder().encode(entry), as: UTF8.self)
-                try recordGenesis(prev: entry.prev, line: line)
-                try recordCutsIfMissing(prev: entry.prev)
                 // Write order is chain order: never into a month older than the newest file (a
                 // clock set back, or another Låda's entry from the next month written first), but
                 // never past this month either, so a file dated in the future (the clock was set
@@ -633,6 +664,10 @@ public final class ActivityAuditLog: @unchecked Sendable {
                 let month = min(max(Self.month(of: event.timestamp), newest), Self.month(of: clock()))
                 try storage.append(line: line, month: month)
                 try storage.writeHead(Self.hash(line))
+                // Only once the line is stored: a write that failed records nothing. Missing ones
+                // are recorded by the next write.
+                try? recordGenesis(prev: entry.prev, line: line)
+                try? recordCutsIfMissing()
             }
             problem = nil
         } catch {
@@ -785,7 +820,15 @@ public final class ActivityAuditLog: @unchecked Sendable {
         // Starts: entries that follow no stored entry. The first entry ever has an empty `prev`
         // (and is the genesis); any other start follows an entry retention deleted, which
         // `activity-pruned` records (a log from before it may have one such start).
-        let cuts = storage.readCuts()
+        let cuts: ActivityRetentionCuts?
+        do {
+            cuts = try storage.readCuts()
+        } catch {
+            return .unreadable(file: "activity-pruned", reason: error.localizedDescription)
+        }
+        let futureFiles = Set(future.map { FileActivityLogStorage.fileName(month: $0) })
+        // A log from before the record: what its first write will record (see `legacyCuts`).
+        let known = cuts ?? Self.legacyCuts(files.flatMap { $0.map { ($0.file, $0.hash, $0.prev) } }, futureFiles: futureFiles)
         let hashes = Set(files.flatMap { $0.map(\.hash) })
         var starts: [(file: Int, position: Int)] = []
         for (fileIndex, entries) in files.enumerated() {
@@ -847,7 +890,14 @@ public final class ActivityAuditLog: @unchecked Sendable {
                 walked += 1
             }
             while true {
-                let next = files.indices.filter { cursors[$0] < files[$0].count && files[$0][cursors[$0]].prev == last.hash }
+                var next = files.indices.filter { cursors[$0] < files[$0].count && files[$0][cursors[$0]].prev == last.hash }
+                if next.count == 2, known.forks.contains(last.hash) {
+                    // The recorded 1.31 fork: go on in this month's files; the future-dated side
+                    // is walked as a part of its own.
+                    let side = next.first { futureFiles.contains(files[$0][cursors[$0]].file) } ?? next[1]
+                    starts.append((side, cursors[side]))
+                    next = next.filter { $0 != side }
+                }
                 if next.count > 1 {
                     let entry = files[next[1]][cursors[next[1]]]
                     return .broken(file: entry.file, line: entry.line, reason: notFollowing)
@@ -870,7 +920,7 @@ public final class ActivityAuditLog: @unchecked Sendable {
             let last = ends[ends.count - 1]
             return .broken(file: last.file, line: last.line, reason: notLast)
         }
-        for (index, end) in ends.enumerated() where index != finalEnd && cuts?.ends.contains(end.hash) != true {
+        for (index, end) in ends.enumerated() where index != finalEnd && !known.ends.contains(end.hash) {
             return .broken(file: end.file, line: end.line, reason: notLast)
         }
         if let damaged {
@@ -900,8 +950,8 @@ public final class ActivityAuditLog: @unchecked Sendable {
                 guard !planned.isEmpty else { return }
                 // Record the cuts first (a superset is harmless), so Låda stopping half-way never
                 // leaves a gap Verify doesn't know about; trimmed once the files are gone.
-                try self.recordCutsIfMissing(prev: "")
-                let old = self.storage.readCuts() ?? ActivityRetentionCuts()
+                try self.recordCutsIfMissing()
+                let old = try self.storage.readCuts() ?? ActivityRetentionCuts()
                 var links: [String: [(hash: String, prev: String)]] = [:]
                 for month in try self.storage.months() { links[month] = try self.storedLinks(months: [month]) }
                 try self.storage.writeCuts(self.cuts(old, links: links, deleting: planned))

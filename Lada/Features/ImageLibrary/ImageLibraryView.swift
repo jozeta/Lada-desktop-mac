@@ -267,21 +267,13 @@ public struct ImageLibraryView: View {
     }
 
     private func deployRepository(item: DockerHubRepositoryItem, tag: String) {
-        var req = item.buildDeployRequest(
+        let req = item.buildDeployRequest(
             selectedTag: tag,
             defaultCPUs: appState.preferences.defaultContainerCPUs,
             defaultMemoryMB: appState.preferences.defaultContainerMemoryMB
         )
-        guard item.isVulnerableLab else {
-            appState.presentCreateContainer(with: appState.resolveCreateRequestConflicts(req))
-            return
-        }
-        Task {
-            let lab = await appState.prepareVulnerableLabNetwork()
-            req.networkName = lab.name
-            appState.presentCreateContainer(with: appState.resolveCreateRequestConflicts(req),
-                                            requiresInternalNetwork: true, problem: lab.problem)
-        }
+        // A vulnerable image goes on the internal lab network (decided from its reference).
+        appState.presentCreateContainer(with: appState.resolveCreateRequestConflicts(req))
     }
 
     private func pullImageDirectly(item: DockerHubRepositoryItem, tag: String) {

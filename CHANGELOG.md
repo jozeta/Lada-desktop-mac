@@ -6,6 +6,23 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.33.1] - 2026-12-13
+
+### Fixed
+
+- Intentionally vulnerable images get the internal-network rule from every Create path (Run in
+  Images, Containers → New, ⌘N, the palette, the menu bar, Duplicate, the Dockerfile editor),
+  decided from the image reference against the curated catalog; the Create sheet and the deploy
+  itself refuse any other network. The rule no longer sticks to the next Create sheet
+- Compose: a file that makes some networks internal and others not is refused (Låda runs a stack
+  on one network), and the flow form `default: {internal: true}` is read
+- Two Deploys of a lab image at once create the `lada-lab` network once, and a network created
+  meanwhile is used instead of reported as a failure
+- Activity log: a first write that fails no longer records the genesis of an entry that was never
+  stored; logs written by 1.31.1–1.31.3 after a clock set ahead (an entry continued twice, one side
+  in a future-dated file) verify; an unreadable `activity-pruned` is reported and never replaced;
+  with no head, the next entry follows the entry nothing follows, not the newest-named file's
+
 ## [1.33.0] - 2026-12-13
 
 ### Added

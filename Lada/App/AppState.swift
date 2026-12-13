@@ -606,8 +606,7 @@ public final class AppState: ObservableObject {
         UserDefaults.standard.set(Array(recent.prefix(10)), forKey: Self.recentPaletteKey)
         switch action {
         case .newContainer:
-            createContainerInitialRequest = nil
-            showCreateContainerSheet = true
+            presentCreateContainer(with: nil)
         case .pullImage:
             selectedSection = .images
             showPullImageSheet = true
@@ -1651,6 +1650,18 @@ public final class AppState: ObservableObject {
     /// against the runtime's current list. `problem` is set when it can't be ensured: the lab must
     /// not start then (the Create sheet shows it and refuses).
     func prepareVulnerableLabNetwork() async -> (name: String, problem: String?) {
+        // Two Deploys at once share one check, so the network is created once.
+        if let labNetworkTask { return await labNetworkTask.value }
+        let task = Task { await self.prepareVulnerableLabNetworkNow() }
+        labNetworkTask = task
+        let result = await task.value
+        labNetworkTask = nil
+        return result
+    }
+
+    private var labNetworkTask: Task<(name: String, problem: String?), Never>?
+
+    private func prepareVulnerableLabNetworkNow() async -> (name: String, problem: String?) {
         let current = try? await runtimeService.listNetworks()
         if let current { networks = current }
         switch VulnerableLab.networkPlan(existing: current, networksSupported: capabilities.networkManagement.isEnabledByDefault) {
@@ -1667,6 +1678,13 @@ public final class AppState: ObservableObject {
                 if let updated = try? await runtimeService.listNetworks() { networks = updated }
                 return (request.name, nil)
             } catch {
+                // Created meanwhile (another Deploy, another Låda): fine when it is internal.
+                if let updated = try? await runtimeService.listNetworks() {
+                    networks = updated
+                    if case .use(let name) = VulnerableLab.networkPlan(existing: updated, networksSupported: true) {
+                        return (name, nil)
+                    }
+                }
                 let reason = "Låda couldn't create the internal network '\(request.name)': "
                     + SecretRedactor.redact(error.localizedDescription)
                 recordActivity(category: "Networks", title: "Vulnerable lab not started", detail: reason)
@@ -1675,12 +1693,34 @@ public final class AppState: ObservableObject {
         }
     }
 
-    public func presentCreateContainer(with request: ContainerCreateRequest? = nil, requiresInternalNetwork: Bool = false,
-                                       problem: String? = nil) {
-        self.createContainerRequiresInternalNetwork = requiresInternalNetwork
-        self.createContainerProblem = problem
-        self.createContainerInitialRequest = request
-        self.showCreateContainerSheet = true
+    /// Every way into the Create sheet comes here. An intentionally vulnerable image (known from
+    /// its reference) is put on the internal lab network first, and the sheet then refuses any
+    /// other network; everything else opens with no such rule (nothing left over from a lab).
+    @discardableResult
+    public func presentCreateContainer(with request: ContainerCreateRequest? = nil) -> Task<Void, Never>? {
+        guard let request, VulnerableLab.isVulnerable(imageReference: request.imageReference) else {
+            showCreateContainer(request, requiresInternalNetwork: false, problem: nil)
+            return nil
+        }
+        return Task {
+            let lab = await prepareVulnerableLabNetwork()
+            var labRequest = request
+            labRequest.networkName = lab.name
+            showCreateContainer(labRequest, requiresInternalNetwork: true, problem: lab.problem)
+        }
+    }
+
+    private func showCreateContainer(_ request: ContainerCreateRequest?, requiresInternalNetwork: Bool, problem: String?) {
+        createContainerRequiresInternalNetwork = requiresInternalNetwork
+        createContainerProblem = problem
+        createContainerInitialRequest = request
+        showCreateContainerSheet = true
+    }
+
+    /// The Create sheet closed: its lab rule and problem don't carry over.
+    func createContainerSheetDismissed() {
+        createContainerRequiresInternalNetwork = false
+        createContainerProblem = nil
     }
 
     @discardableResult
@@ -1887,7 +1927,20 @@ public final class AppState: ObservableObject {
             }
         }
 
-        // Step 2: Create or Run the Container
+        // Step 2: Create or Run the Container. An intentionally vulnerable image never starts on a
+        // network that isn't internal, whichever path led here (checked against the runtime's list).
+        if VulnerableLab.isVulnerable(imageReference: effectiveRequest.imageReference) {
+            let current = (try? await runtimeService.listNetworks()) ?? networks
+            if let problem = VulnerableLab.createProblem(request: effectiveRequest, networks: current) {
+                onProgressLine("==> Not started: \(problem)")
+                recordActivity(category: "Containers", title: "Vulnerable image not started", detail: problem, outcome: .failure)
+                activeError = LadaError(category: .invalidConfiguration, explanation: problem,
+                                        suggestedRemediation: "Choose the internal network '\(VulnerableLab.networkName)'.",
+                                        isRetryable: false)
+                onComplete?()
+                return
+            }
+        }
         onProgressLine("==> Launching container from '\(effectiveRequest.imageReference)'…")
         let preview = SecretRedactor.formatCommandPreview(
             executable: installation.executablePath ?? "container",

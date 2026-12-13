@@ -326,12 +326,11 @@ public struct ImagesView: View {
             TableColumn("Actions") { img in
                 HStack(spacing: 6) {
                     Button {
-                        appState.createContainerInitialRequest = ContainerCreateRequest(
+                        appState.presentCreateContainer(with: ContainerCreateRequest(
                             imageReference: img.fullReference,
                             cpus: appState.preferences.defaultContainerCPUs,
                             memoryMB: appState.preferences.defaultContainerMemoryMB
-                        )
-                        appState.showCreateContainerSheet = true
+                        ))
                     } label: {
                         Image(systemName: "play.square")
                     }
@@ -340,12 +339,11 @@ public struct ImagesView: View {
 
                     Menu {
                         Button("Run Container from Image…") {
-                            appState.createContainerInitialRequest = ContainerCreateRequest(
+                            appState.presentCreateContainer(with: ContainerCreateRequest(
                                 imageReference: img.fullReference,
                                 cpus: appState.preferences.defaultContainerCPUs,
                                 memoryMB: appState.preferences.defaultContainerMemoryMB
-                            )
-                            appState.showCreateContainerSheet = true
+                            ))
                         }
                         Button("Tag Image…") {
                             newTagInput = "\(img.repository):v2"
@@ -408,12 +406,11 @@ public struct ImagesView: View {
                 badge: NordicStatusBadge(label: image.architecturesSummary, tone: .accent, showDot: false)
             ) {
                 Button {
-                    appState.createContainerInitialRequest = ContainerCreateRequest(
+                    appState.presentCreateContainer(with: ContainerCreateRequest(
                         imageReference: image.fullReference,
                         cpus: appState.preferences.defaultContainerCPUs,
                         memoryMB: appState.preferences.defaultContainerMemoryMB
-                    )
-                    appState.showCreateContainerSheet = true
+                    ))
                 } label: {
                     Label("Run", systemImage: "play.fill")
                 }

@@ -94,7 +94,7 @@ public struct MainWindowView: View {
         .sheet(isPresented: $appState.showCommandPalette) {
             CommandPaletteView(appState: appState) { appState.showCommandPalette = false }
         }
-        .sheet(isPresented: $appState.showCreateContainerSheet) {
+        .sheet(isPresented: $appState.showCreateContainerSheet, onDismiss: { appState.createContainerSheetDismissed() }) {
             CreateContainerWizardView(
                 appState: appState,
                 initialRequest: appState.createContainerInitialRequest,
