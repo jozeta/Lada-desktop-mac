@@ -1030,6 +1030,20 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: folder.appendingPathComponent("missing.img"), vmID: qiVMID))
     }
 
+    func testAFinishedInstallIsNeverStartedAgain() {
+        var config = VMConfigTests.linux()
+        config.quickInstallSeed = true
+        // The marker is there (Låda quit before the guest stopped, or detaching failed): finish, never reset.
+        XCTAssertEqual(LiveVirtualMachineService.quickInstallStart(config, restoring: false, markerFound: true), .finishFirst)
+        XCTAssertEqual(LiveVirtualMachineService.quickInstallStart(config, restoring: false, markerFound: false), .resetStatusDisk)
+        XCTAssertEqual(LiveVirtualMachineService.quickInstallStart(config, restoring: true, markerFound: false), .none,
+                       "a restore keeps the disk the saved state saw")
+        XCTAssertEqual(LiveVirtualMachineService.quickInstallStart(config, restoring: true, markerFound: true), .none,
+                       "and the devices it was saved with")
+        config.quickInstallSeed = false
+        XCTAssertEqual(LiveVirtualMachineService.quickInstallStart(config, restoring: false, markerFound: true), .none)
+    }
+
     func testStartingTheInstallerAgainClearsAnOldMarker() throws {
         let url = folder.appendingPathComponent("QuickInstallStatus.img")
         try QuickInstallStatusDisk.prepare(at: url)
@@ -1092,6 +1106,8 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         XCTAssertNotNil(QuickInstallValidation.extraConfigProblem("late-commands: [echo one]", type: .autoinstall))
         XCTAssertNotNil(QuickInstallValidation.extraConfigProblem("late-commands:\n  [echo one]", type: .autoinstall))
         XCTAssertNil(QuickInstallValidation.extraConfigProblem("late-commands: # mine\n  - echo one", type: .autoinstall))
+        // An empty late-commands (Låda's own item fills it) doesn't bind the next key's lines.
+        XCTAssertNil(QuickInstallValidation.extraConfigProblem("late-commands:\napt:\n  geoip: true", type: .autoinstall))
     }
 
     func testKickstartWritesTheMarkerInALastNoChrootPost() throws {

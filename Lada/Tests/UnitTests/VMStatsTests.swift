@@ -470,6 +470,29 @@ private final class LockedCaps: @unchecked Sendable {
 }
 
 final class GuestOutputCapTests: XCTestCase {
+    private var pidFolder: URL?
+
+    /// Where a test's shell writes the pid of a child it leaves running.
+    private func pidFile(_ name: String) -> URL {
+        if pidFolder == nil {
+            pidFolder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-pids-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: pidFolder!, withIntermediateDirectories: true)
+        }
+        return pidFolder!.appendingPathComponent(name)
+    }
+
+    /// The children those commands left behind are stopped, not left to run out.
+    override func tearDown() {
+        if let pidFolder, let names = try? FileManager.default.contentsOfDirectory(atPath: pidFolder.path) {
+            for name in names {
+                let text = (try? String(contentsOf: pidFolder.appendingPathComponent(name), encoding: .utf8)) ?? ""
+                if let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 { kill(pid, SIGKILL) }
+            }
+            try? FileManager.default.removeItem(at: pidFolder)
+        }
+        super.tearDown()
+    }
+
     /// A command that writes without end is stopped at the cap instead of filling memory.
     func testOutputPastTheCapStopsTheCommand() async throws {
         let start = Date()
@@ -486,18 +509,57 @@ final class GuestOutputCapTests: XCTestCase {
         XCTAssertEqual(small.stdout, "ok\n")
     }
 
+    /// A readability callback that runs after the exit drain finished (and closed the pipe) does
+    /// nothing: it must not touch the closed handle.
+    func testALateReadabilityCallbackAfterTheDrainIsHarmless() throws {
+        let pipe = Pipe()
+        let accumulator = StreamAccumulator()
+        try pipe.fileHandleForWriting.write(contentsOf: Data("last words\n".utf8))
+        XCTAssertEqual(accumulator.readChunk(.stdout, pipe.fileHandleForReading), ["last words"])
+        try pipe.fileHandleForWriting.write(contentsOf: Data("more".utf8))
+        accumulator.finish(.stdout, pipe.fileHandleForReading, limit: 1_000)
+        XCTAssertEqual(accumulator.snapshot().0, "last words\nmore")
+        // The pipe is closed now; a callback that was already queued runs late.
+        XCTAssertEqual(accumulator.readChunk(.stdout, pipe.fileHandleForReading), [])
+        accumulator.finish(.stdout, pipe.fileHandleForReading, limit: 1_000)
+        XCTAssertEqual(accumulator.snapshot().0, "last words\nmore")
+        // Nothing to read right now (the writer is still open) is an empty read, not a wait.
+        let open = Pipe()
+        XCTAssertEqual(accumulator.readChunk(.stderr, open.fileHandleForReading), [])
+    }
+
+    /// Many short commands that write right before they exit: the last read races the readability
+    /// handler, and neither may crash, lose output or read a closed handle.
+    func testManyShortCommandsKeepAllTheirOutput() async throws {
+        let text = String(repeating: "0123456789abcdef", count: 512) // 8 KiB, written as the command exits
+        for capped in [true, false] {
+            try await withThrowingTaskGroup(of: String.self) { group in
+                for _ in 0..<150 {
+                    group.addTask {
+                        let runner = capped ? CommandRunner(maxOutputBytes: 1_048_576) : CommandRunner()
+                        return try await runner.execute(executablePath: "/usr/bin/printf", arguments: ["%s", text],
+                                                        environment: nil, stdinData: nil, timeoutSeconds: 30).stdout
+                    }
+                }
+                for try await output in group { XCTAssertEqual(output, text) }
+            }
+        }
+    }
+
     /// ssh with a shared connection leaves its pipes with the master: a command that exits while
     /// something else still holds its output must not hang Låda, nor read past the cap.
     func testAnExitedCommandNeverWaitsForWhoeverStillHoldsItsOutput() async throws {
         let start = Date()
         let result = try await CommandRunner(maxOutputBytes: 65_536).execute(
-            executablePath: "/bin/sh", arguments: ["-c", "sleep 20 & echo hi"], environment: nil, stdinData: nil, timeoutSeconds: 15)
+            executablePath: "/bin/sh", arguments: ["-c", "sleep 20 & echo $! > \"$0\"; echo hi", pidFile("sleep").path],
+            environment: nil, stdinData: nil, timeoutSeconds: 15)
         XCTAssertEqual(result.stdout, "hi\n")
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
 
         let flood = Date()
         let streamed = try? await CommandRunner(maxOutputBytes: 65_536).execute(
-            executablePath: "/bin/sh", arguments: ["-c", "/usr/bin/yes & exit 0"], environment: nil, stdinData: nil, timeoutSeconds: 15)
+            executablePath: "/bin/sh", arguments: ["-c", "/usr/bin/yes & echo $! > \"$0\"; exit 0", pidFile("yes").path],
+            environment: nil, stdinData: nil, timeoutSeconds: 15)
         XCTAssertLessThanOrEqual(streamed?.stdout.utf8.count ?? 0, 65_536 * 2)
         XCTAssertLessThan(Date().timeIntervalSince(flood), 5)
 
@@ -747,8 +809,22 @@ final class VMTelemetryTests: XCTestCase {
         XCTAssertEqual(telemetry.guestState(for: vm.id), .connected)
     }
 
+    func testSwitchingVMPagesKeepsSamplingAndConnections() async {
+        let telemetry = makeTelemetry()
+        telemetry.stopGrace = .seconds(60)
+        telemetry.attach()
+        telemetry.detach() // the old page goes…
+        XCTAssertTrue(telemetry.isSampling, "…and the next one comes within the grace time")
+        telemetry.attach()
+        XCTAssertTrue(telemetry.isSampling)
+        telemetry.stopGrace = .zero
+        telemetry.detach()
+        XCTAssertFalse(telemetry.isSampling)
+    }
+
     func testAViewWatchesForExactlyAsLongAsItsTaskRuns() async {
         let telemetry = makeTelemetry()
+        telemetry.stopGrace = .zero
         let first = Task { await telemetry.watch() }
         let second = Task { await telemetry.watch() }
         for _ in 0..<50 where !telemetry.isSampling { await Task.yield() }
@@ -778,6 +854,7 @@ final class VMTelemetryTests: XCTestCase {
 
     func testSamplingRunsOnlyWhileAViewShowsIt() {
         let telemetry = makeTelemetry()
+        telemetry.stopGrace = .zero
         XCTAssertFalse(telemetry.isSampling)
         telemetry.attach()
         telemetry.attach()
@@ -833,6 +910,48 @@ final class VMTelemetryTests: XCTestCase {
 }
 
 /// The Files tab over SSH runs argv commands through `ssh` and copies through `scp`.
+@MainActor
+final class VMWorkspaceLifetimeTests: XCTestCase {
+    /// The VM page needn't be open: AppState reconciles the shells whenever the VM list changes.
+    func testAGoneVMsWorkspaceGoesWithoutItsPageOpen() async throws {
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        let service = try XCTUnwrap(state.virtualMachines as? MockVirtualMachineService)
+        var config = try XCTUnwrap(makeVM(7, state: .stopped, access: nil).config)
+        config.installerPath = "/tmp/installer.iso"
+        try await service.create(config)
+        _ = state.vmWorkspaces.workspace(for: config.id)
+        XCTAssertTrue(state.vmWorkspaces.ids.contains(config.id))
+        try await service.delete(id: config.id)
+        for _ in 0..<100 where state.vmWorkspaces.ids.contains(config.id) { await Task.yield() }
+        XCTAssertFalse(state.vmWorkspaces.ids.contains(config.id))
+    }
+}
+
+final class VMChartsSumTests: XCTestCase {
+    private func sample(_ t: TimeInterval, _ memory: UInt64) -> VMGuestSample {
+        VMGuestSample(timestamp: Date(timeIntervalSince1970: t), cpuPercent: 0, cpuCount: 1, memoryUsedBytes: memory, memoryTotalBytes: 100,
+                      rxBps: Double(memory), txBps: 0, readBps: 0, writeBps: 0, totalRxBytes: memory, totalTxBytes: 0)
+    }
+
+    /// A VM whose reading came late at one tick keeps counting (its last value), so the total
+    /// doesn't dip; a VM counts only from its first reading on.
+    func testAMissedReadingDoesNotDipTheTotal() {
+        let a = [sample(0, 10), sample(2, 10), sample(4, 10)]
+        let b = [sample(0, 5), sample(4, 5)]      // missed the reading at 2
+        let c = [sample(2, 1), sample(4, 1)]      // started later
+        let summed = VMCharts.summed([a, b, c])
+        XCTAssertEqual(summed.map(\.memoryUsedBytes), [15, 16, 16])
+        XCTAssertEqual(summed.map(\.rxBps), [15, 16, 16])
+    }
+}
+
+final class VMHomeFolderTests: XCTestCase {
+    func testRootsHomeIsSlashRoot() {
+        XCTAssertEqual(VMSSHEndpoint.homeFolder(user: "root"), "/root")
+        XCTAssertEqual(VMSSHEndpoint.homeFolder(user: "lada"), "/home/lada")
+    }
+}
+
 final class VMSSHFileTransportTests: XCTestCase {
     func testListingAndFailures() async throws {
         let shell = MockVMGuestShell()

@@ -52,11 +52,18 @@ enum VMCharts {
             timestamps: samples.map(\.timestamp), valueFormatter: NordicPerformanceChartCard.formatRate)
     }
 
-    /// Guest samples of several VMs added up per reading (they share each reading's time).
+    /// Guest samples of several VMs added up per reading time. A VM counts from its first reading
+    /// to its last; at a time it has no reading of its own (a late answer), its latest one stands
+    /// in, so the total doesn't dip.
     static func summed(_ histories: [[VMGuestSample]]) -> [VMGuestSample] {
-        let byTime = Dictionary(grouping: histories.flatMap { $0 }, by: \.timestamp)
-        return byTime.keys.sorted().compactMap { time in
-            guard let group = byTime[time] else { return nil }
+        let histories = histories.filter { !$0.isEmpty }
+        let times = Set(histories.flatMap { $0.map(\.timestamp) }).sorted()
+        return times.compactMap { time in
+            let group = histories.compactMap { history -> VMGuestSample? in
+                guard let first = history.first, let last = history.last, first.timestamp <= time, time <= last.timestamp else { return nil }
+                return history.last { $0.timestamp <= time }
+            }
+            guard !group.isEmpty else { return nil }
             return VMGuestSample(timestamp: time, cpuPercent: 0, cpuCount: group.reduce(0) { $0 + $1.cpuCount },
                                  memoryUsedBytes: group.map(\.memoryUsedBytes).saturatingSum,
                                  memoryTotalBytes: group.map(\.memoryTotalBytes).saturatingSum,

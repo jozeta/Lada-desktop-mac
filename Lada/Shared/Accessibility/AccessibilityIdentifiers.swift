@@ -181,6 +181,7 @@ public enum AccessibilityID {
     public static let vmGuestState = "lada.vms.guestState"
     public static let vmGuestForgetHostKey = "lada.vms.guestForgetHostKey"
     public static let vmGuestConfigure = "lada.vms.guestConfigure"
+    public static let vmGuestAccessConfigure = "lada.vms.guestAccessConfigure"
     public static let vmGuestCopyKey = "lada.vms.guestCopyKey"
     public static let vmGuestRetry = "lada.vms.guestRetry"
     public static let vmTerminalTab = "lada.vms.terminalTab"

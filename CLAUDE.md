@@ -73,8 +73,10 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   on guest values). One shared connection per VM (`ControlMaster`, sockets in
   `Application Support/Lada/SSH/c`, 0700) closes when the VM stops; sampling runs only while a VM
   view is on screen (a view's `.task { await telemetry.watch() }`), and VMs pair with processes by
-  the service's `startedAt` (kept by `merge`). After a command exits, `CommandRunner` reads what
-  is left in its pipes without waiting (an ssh master may still hold them) and closes them.
+  the service's `startedAt` (kept by `merge`). `CommandRunner.runProcess` reads its pipes only
+  with read(2) on non-blocking descriptors (`StreamAccumulator.readChunk`/`finish`; never
+  `availableData` or `readDataToEndOfFile`): after exit it takes what is left without waiting (an
+  ssh master may still hold the pipe) and closes it once, under the stream's read lock.
   Tests use `MockVMProcessReader` and `MockVMGuestShell`; never connect to a real guest in tests.
 - **Exception: Terminal scripts.** For commands that need an administrator
   (`container system dns create|delete`), `PrivilegedCommandScript` writes a `sudo` `.command`

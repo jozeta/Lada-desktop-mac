@@ -35,6 +35,9 @@ public struct VMSSHEndpoint: Equatable, Sendable {
     public let user: String
     public let privateKeyPath: String
     public let knownHostsPath: String
+    /// The usual home folder of a guest user (root's is /root).
+    public static func homeFolder(user: String) -> String { user == "root" ? "/root" : "/home/\(user)" }
+
     /// The socket that lets repeated commands share one connection (`ControlMaster`), or nil.
     public let controlPath: String?
 

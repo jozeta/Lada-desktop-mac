@@ -318,6 +318,8 @@ public enum VMState: Sendable, Hashable {
 public enum VMQuickInstallNote {
     /// The guest stopped without the installer's completion marker: installer and seed stay attached.
     public static let stoppedEarly = "The installer stopped before finishing. Start the installer again, or click Finish Installation if Linux is installed."
+    /// The installer wrote its marker but Låda didn't see the guest stop (it quit, or detaching failed).
+    public static let finishedPending = "The installer finished. Starting the VM detaches the installer and the Quick Install volume first, or click Finish Installation."
 }
 
 /// Why a VM is waiting for its image, when the download didn't say more.

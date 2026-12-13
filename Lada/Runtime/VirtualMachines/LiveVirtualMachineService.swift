@@ -55,21 +55,34 @@ public final class LiveVirtualMachineService: VirtualMachineService {
                     summary.state = old.state
                 }
             }
-            if summary.note == nil, !liveIDs.contains(entry.id), stoppedQuickInstallEarly(summary) {
-                summary.note = VMQuickInstallNote.stoppedEarly
+            if summary.note == nil, !liveIDs.contains(entry.id), let ran = quickInstallRan(summary) {
+                summary.note = ran ? VMQuickInstallNote.finishedPending : VMQuickInstallNote.stoppedEarly
             }
             return summary
         }
     }
 
-    /// A Quick Install VM whose installer ran (its status disk exists) and stopped without the
-    /// marker: said again after Låda starts, so Start Installer Again is offered.
-    nonisolated static func stoppedQuickInstallEarly(_ vm: VMSummary) -> Bool {
+    /// For a stopped Quick Install VM whose installer ran (its status disk exists): whether it
+    /// finished (the marker is there); nil when it never ran. Said again after Låda starts, so Start
+    /// Installer Again (or the pending finish) is shown.
+    nonisolated static func quickInstallRan(_ vm: VMSummary) -> Bool? {
         guard vm.state == .stopped, !vm.hasSavedState, let config = vm.config, config.kind == .linux, config.quickInstallSeed else {
-            return false
+            return nil
         }
         let status = VMBundle(url: vm.bundleURL).quickInstallStatusURL
-        return FileManager.default.fileExists(atPath: status.path) && !QuickInstallStatusDisk.isFinished(at: status, vmID: vm.id)
+        guard FileManager.default.fileExists(atPath: status.path) else { return nil }
+        return QuickInstallStatusDisk.isFinished(at: status, vmID: vm.id)
+    }
+
+    enum QuickInstallStart: Equatable { case none, finishFirst, resetStatusDisk }
+
+    /// What a start does first for a Quick Install VM: a marker already there means the install
+    /// finished (detach the installer, never boot it again); a fresh boot of the installer starts
+    /// with an empty status disk; a restore leaves the disk as the saved state saw it.
+    nonisolated static func quickInstallStart(_ config: VMConfig, restoring: Bool, markerFound: Bool) -> QuickInstallStart {
+        // A restore needs the devices the state was saved with, and its disk as the guest left it.
+        guard config.kind == .linux, config.quickInstallSeed, !restoring else { return .none }
+        return markerFound ? .finishFirst : .resetStatusDisk
     }
 
     private func ensureScanned() {
@@ -237,20 +250,29 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func start(id: UUID) async throws {
         try refuseWhileBlocked()
-        let (vm, config) = try usable(id)
+        let (vm, usableConfig) = try usable(id)
+        var config = usableConfig
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "start", vm.state) }
         if let problem = VMSnapshotRules.interruptedRevertProblem(vm) { throw VMErrors.failure(problem) }
         try requireEntitlement()
         if config.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.needsInstall { throw VMErrors.failure("macOS isn't installed in “\(vm.name)” yet.", remedy: "Install macOS first.") }
         let bundle = bundle(id)
-        // A fresh boot of the installer (not a restore) starts with an empty status disk.
-        if config.quickInstallSeed, !FileManager.default.fileExists(atPath: bundle.saveFileURL.path) {
+        var finishedNote: String?
+        switch Self.quickInstallStart(config, restoring: FileManager.default.fileExists(atPath: bundle.saveFileURL.path),
+                                      markerFound: QuickInstallStatusDisk.isFinished(at: bundle.quickInstallStatusURL, vmID: id)) {
+        case .finishFirst:
+            try finishInstallation(id, config: config)
+            config = try bundle.readConfig()
+            finishedNote = "Installation finished: the installer and the Quick Install volume were detached before starting."
+        case .resetStatusDisk:
             try QuickInstallStatusDisk.reset(at: bundle.quickInstallStatusURL)
+        case .none:
+            break
         }
         update(id) { $0.state = .starting; $0.note = nil; $0.startedAt = Date() }
         do {
-            var note: String?
+            var note: String? = finishedNote
             var withoutUSB = false
             if FileManager.default.fileExists(atPath: bundle.saveFileURL.path) {
                 do {

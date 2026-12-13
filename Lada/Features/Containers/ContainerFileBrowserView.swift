@@ -69,7 +69,7 @@ public struct ContainerFileBrowserView: View {
 
     /// A VM's user's home folder first; container favourites otherwise.
     private var quickJumps: [String] {
-        if let ssh = target.ssh { return ["/", "/home/\(ssh.user)", "/etc", "/var/log", "/tmp"] }
+        if let ssh = target.ssh { return ["/", VMSSHEndpoint.homeFolder(user: ssh.user), "/etc", "/var/log", "/tmp"] }
         return ["/", "/etc", "/var/log", "/usr/share/nginx/html", "/app", "/tmp"]
     }
 

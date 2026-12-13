@@ -109,6 +109,10 @@ public final class VMTelemetry: ObservableObject {
     private var loop: Task<Void, Never>?
     /// Views showing the numbers; sampling stops when the last one goes.
     private var viewers = 0
+    /// How long sampling (and the shared connections) outlive the last view, so switching from
+    /// one VM page to the next doesn't close and reopen everything.
+    var stopGrace: Duration = .seconds(3)
+    private var pendingStop: Task<Void, Never>?
     /// Låda's key, loaded (or made) by the sampling loop, never by a view; a failure stays until
     /// Retry.
     private var key: Result<(privateKey: String, knownHosts: String), VMSSHError>?
@@ -134,13 +138,27 @@ public final class VMTelemetry: ObservableObject {
     /// A view that shows the numbers appeared: sampling runs while at least one is on screen.
     public func attach() {
         viewers += 1
+        pendingStop?.cancel()
+        pendingStop = nil
         start()
     }
 
     /// That view went away; the last one stops sampling (the history stays for when it returns).
     public func detach() {
         viewers = max(0, viewers - 1)
-        if viewers == 0 { stop() }
+        guard viewers == 0 else { return }
+        pendingStop?.cancel()
+        guard stopGrace > .zero else {
+            stop()
+            return
+        }
+        let grace = stopGrace
+        pendingStop = Task { [weak self] in
+            try? await Task.sleep(for: grace)
+            guard !Task.isCancelled, let self, self.viewers == 0 else { return }
+            self.pendingStop = nil
+            self.stop()
+        }
     }
 
     /// For a view's `.task`: watches until the task is cancelled (the view went away), so every

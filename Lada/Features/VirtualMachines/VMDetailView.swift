@@ -49,7 +49,6 @@ struct VMDetailView: View {
         }
         // Numbers are read only while a VM page or VM Overview is on screen.
         .task { await appState.vmTelemetry.watch() }
-        .onChange(of: vm.state) { _, _ in appState.vmWorkspaces.reconcile(with: service.machines) }
         .accessibilityIdentifier(AccessibilityID.vmDetail)
         .confirmationDialog("Move “\(vm.name)” to the Trash?", isPresented: $showDeleteConfirm) {
             Button("Move to Trash", role: .destructive) {
@@ -133,12 +132,13 @@ struct VMDetailView: View {
                     .buttonStyle(.borderless)
                     .font(.system(size: 11.5))
                     .disabled(configureBlocked != nil)
+                    .accessibilityIdentifier(AccessibilityID.vmGuestAccessConfigure)
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 gridRow("User", access.map { $0.user.isEmpty ? "Not set" : $0.user } ?? "Not set")
                 gridRow("Port", "\(access?.port ?? 22)")
                 gridRow("Key", access?.authorizedKey != nil ? "Låda's key, added by Quick Install" : "Add Låda's public key in the guest")
-                gridRow("Status", appState.vmTelemetry.guestState(for: vm.id).title)
+                VMGuestStatusRow(telemetry: appState.vmTelemetry, vmID: vm.id)
             }
             .font(.system(size: 12))
         }
@@ -500,6 +500,10 @@ struct VMDetailView: View {
     }
 
     private func gridRow(_ label: String, _ value: String) -> some View {
+        Self.gridRow(label, value)
+    }
+
+    static func gridRow(_ label: String, _ value: String) -> some View {
         GridRow {
             Text(label).foregroundStyle(NordicTheme.secondaryText)
             Text(value).font(NordicTheme.monoFontSmall).textSelection(.enabled)
@@ -575,5 +579,15 @@ struct VMStopMenu: View {
         .fixedSize()
         .help("Save the state, ask the guest to shut down, or force it off")
         .accessibilityIdentifier(AccessibilityID.vmStopMenu)
+    }
+}
+
+/// The Guest Access panel's Status row: observes the telemetry, so it changes with the connection.
+private struct VMGuestStatusRow: View {
+    @ObservedObject var telemetry: VMTelemetry
+    let vmID: UUID
+
+    var body: some View {
+        VMDetailView.gridRow("Status", telemetry.guestState(for: vmID).title)
     }
 }

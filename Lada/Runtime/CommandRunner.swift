@@ -244,19 +244,20 @@ public actor CommandRunner: CommandExecuting {
         let overflowBox = TimeoutFlagBox()
         let cap = maxOutputBytes
         // Past the cap: stop reading and kill the process, so its output can't fill memory.
-        let checkCap: @Sendable (FileHandle) -> Void = { handle in
+        let checkCap: @Sendable () -> Void = {
             guard let cap, accumulator.byteCount > cap else { return }
-            handle.readabilityHandler = nil
             overflowBox.markTimedOut()
             if process.isRunning { process.terminate() }
         }
+        // read(2) on a non-blocking descriptor (never availableData): a callback that runs after
+        // the exit drain closed the pipe reads nothing (`StreamAccumulator.finish`).
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            _ = accumulator.drainStdout(handle)
-            checkCap(handle)
+            _ = accumulator.readChunk(.stdout, handle)
+            checkCap()
         }
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            _ = accumulator.drainStderr(handle)
-            checkCap(handle)
+            _ = accumulator.readChunk(.stderr, handle)
+            checkCap()
         }
 
         let timeoutBox = TimeoutFlagBox()
@@ -280,18 +281,13 @@ public actor CommandRunner: CommandExecuting {
             try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { proc in
                     timeoutWorkItem?.cancel()
-                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                    stderrPipe.fileHandleForReading.readabilityHandler = nil
-
                     // What is left in the pipes, without waiting: whoever else holds a write end (a
                     // child left running, or the ssh master of a shared connection) can't make this
                     // wait or read past the cap. Then the read ends close.
-                    let limit = cap.map { max(0, $0 - accumulator.byteCount) } ?? Self.drainLimit
-                    _ = accumulator.drainStdoutWithoutWaiting(stdoutPipe.fileHandleForReading, limit: limit)
-                    _ = accumulator.drainStderrWithoutWaiting(stderrPipe.fileHandleForReading,
-                                                              limit: cap.map { max(0, $0 - accumulator.byteCount) } ?? Self.drainLimit)
-                    try? stdoutPipe.fileHandleForReading.close()
-                    try? stderrPipe.fileHandleForReading.close()
+                    accumulator.finish(.stdout, stdoutPipe.fileHandleForReading,
+                                       limit: cap.map { max(0, $0 - accumulator.byteCount) } ?? Self.drainLimit)
+                    accumulator.finish(.stderr, stderrPipe.fileHandleForReading,
+                                       limit: cap.map { max(0, $0 - accumulator.byteCount) } ?? Self.drainLimit)
                     if overflowBox.isTimedOut || cap.map({ accumulator.byteCount > $0 }) == true {
                         continuation.resume(throwing: LadaError(
                             category: .containerLifecycleFailure,
@@ -394,40 +390,69 @@ final class StreamAccumulator: @unchecked Sendable {
         return data.isEmpty ? [] : appendStderr(data)
     }
 
+    enum Stream { case stdout, stderr }
+
+    /// Streams whose exit drain ran (guarded by that stream's read lock): their handle may be
+    /// closed, so a readability callback still queued must not touch it.
+    private var finishedStreams: Set<Stream> = []
+
+    private func readLock(_ stream: Stream) -> NSLock { stream == .stdout ? stdoutReadLock : stderrReadLock }
+
+    private func append(_ data: Data, to stream: Stream) -> [String] {
+        data.isEmpty ? [] : (stream == .stdout ? appendStdout(data) : appendStderr(data))
+    }
+
+    /// For a readability callback: one read(2) of what's there (the descriptor is non-blocking, so
+    /// "nothing yet" is an empty read, never a wait or an exception). Nothing once `finish` ran.
+    func readChunk(_ stream: Stream, _ handle: FileHandle) -> [String] {
+        let lock = readLock(stream)
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finishedStreams.contains(stream) else { return [] }
+        let (data, endOfFile) = Self.readWithoutWaiting(handle.fileDescriptor, limit: 65_535, once: true)
+        // At end of file the callback would fire again and again: stop it.
+        if endOfFile { handle.readabilityHandler = nil }
+        return append(data, to: stream)
+    }
+
     /// After the process exited: reads what is in the pipe now (up to `limit` bytes) without
-    /// waiting for end-of-file, which never comes while another process holds the write end.
-    func drainStdoutWithoutWaiting(_ handle: FileHandle, limit: Int) -> [String] {
-        stdoutReadLock.lock()
-        defer { stdoutReadLock.unlock() }
-        let data = Self.readWithoutWaiting(handle.fileDescriptor, limit: limit)
-        return data.isEmpty ? [] : appendStdout(data)
+    /// waiting for end-of-file, which never comes while another process (a child left running, an
+    /// ssh master) holds the write end; then closes the read end. Runs once per stream.
+    func finish(_ stream: Stream, _ handle: FileHandle, limit: Int) {
+        let lock = readLock(stream)
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finishedStreams.contains(stream) else { return }
+        finishedStreams.insert(stream)
+        handle.readabilityHandler = nil
+        _ = append(Self.readWithoutWaiting(handle.fileDescriptor, limit: limit, once: false).data, to: stream)
+        try? handle.close()
     }
 
-    func drainStderrWithoutWaiting(_ handle: FileHandle, limit: Int) -> [String] {
-        stderrReadLock.lock()
-        defer { stderrReadLock.unlock() }
-        let data = Self.readWithoutWaiting(handle.fileDescriptor, limit: limit)
-        return data.isEmpty ? [] : appendStderr(data)
-    }
-
-    /// Up to `limit + 1` bytes (one more, so a caller can tell the cap was passed).
-    static func readWithoutWaiting(_ fd: Int32, limit: Int) -> Data {
+    /// Up to `limit + 1` bytes (one more, so a caller can tell the cap was passed), without
+    /// waiting; `endOfFile` when the writer side is closed. `once`: a single read.
+    static func readWithoutWaiting(_ fd: Int32, limit: Int, once: Bool) -> (data: Data, endOfFile: Bool) {
         let flags = fcntl(fd, F_GETFL)
-        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return Data() }
+        guard flags >= 0 else { return (Data(), true) }
+        if flags & O_NONBLOCK == 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0 { return (Data(), true) }
         var data = Data()
+        var endOfFile = false
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while data.count <= limit {
             let wanted = min(buffer.count, limit + 1 - data.count)
             let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, wanted) }
             if count > 0 {
                 data.append(buffer, count: count)
+                if once { break }
             } else if count < 0 && errno == EINTR {
                 continue
             } else {
-                break // end of file, nothing more right now (EAGAIN), or an error
+                // 0: end of file; EAGAIN: nothing more right now; anything else: stop reading.
+                endOfFile = count == 0 || errno != EAGAIN
+                break
             }
         }
-        return data
+        return (data, endOfFile)
     }
 
     /// Appends a chunk and returns any lines it completed (non-empty, without line terminators).

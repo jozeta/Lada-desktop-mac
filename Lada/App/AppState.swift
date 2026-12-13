@@ -397,6 +397,7 @@ public final class AppState: ObservableObject {
         }
 
         vmFolders.knownVMs = { [weak self] in Set(self?.virtualMachines.machines.map(\.id) ?? []) }
+        reconcileVMWorkspacesOnChange()
         virtualMachines.onNetworkLost = { [weak self] id, message in
             let name = self?.virtualMachines.machine(id)?.name ?? "VM"
             self?.recordActivity(category: "Virtual Machines", title: "VM \(name) Lost Its Network", detail: message, outcome: .failure)
@@ -841,6 +842,20 @@ public final class AppState: ObservableObject {
         let key = try sshKeyProvider(given)
         cachedSSHKey = key
         return key
+    }
+
+    /// Ends the SSH shells of VMs that stopped and forgets deleted VMs' workspaces whenever the
+    /// VM list changes, whether or not a VM page is open (like containers and machines).
+    private func reconcileVMWorkspacesOnChange() {
+        withObservationTracking {
+            _ = virtualMachines.machines
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.vmWorkspaces.reconcile(with: self.virtualMachines.machines)
+                self.reconcileVMWorkspacesOnChange()
+            }
+        }
     }
 
     /// Låda's SSH public key line (Quick Install, Configure → Guest Access).

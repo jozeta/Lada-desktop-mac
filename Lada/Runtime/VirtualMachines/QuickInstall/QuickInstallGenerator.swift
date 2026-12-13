@@ -191,6 +191,8 @@ public enum QuickInstallValidation {
                     return "“\(line.prefix(40))” isn't an autoinstall key (key: value)."
                 }
                 let key = String(line[match].prefix { $0 != ":" })
+                // A new top-level key ends the previous one (an empty late-commands gets Låda's item).
+                expectLateCommandItem = false
                 if generatedAutoinstallKeys.contains(key) { return "Låda writes “\(key)” itself; set it in the profile's fields instead." }
                 guard extraAutoinstallKeys.contains(key) else { return "“\(key)” isn't an autoinstall key Låda passes on." }
                 guard seen.insert(key).inserted else { return "“\(key)” is set twice in the extra config." }

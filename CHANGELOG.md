@@ -6,6 +6,24 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.4] - 2026-12-13
+
+### Fixed
+
+- No crash when a command ends while its output is being read: the last read and a late
+  readability callback can no longer both touch the pipe
+- A finished Quick Install never runs again: when the installer's marker is on the status disk
+  (Låda quit before the guest stopped, or detaching failed), starting the VM detaches the
+  installer and the Quick Install volume first; the VM page says the finish is pending
+- A VM's SSH terminal closes when the VM stops or is deleted, even when its page isn't open
+- Guest Access → Status follows the connection live; its Configure… button has an
+  accessibility identifier
+- A Quick Install extra config with an empty `late-commands:` followed by another key is accepted
+- Files over SSH as root offers /root as the home folder, not /home/root
+- Switching from one VM page to another keeps the VM numbers and shared SSH connections
+  (sampling stops 3 seconds after the last VM view closes)
+- The total guest charts on VM Overview no longer dip when one VM's reading comes late
+
 ## [1.34.3] - 2026-12-13
 
 ### Fixed

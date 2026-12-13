@@ -34,6 +34,9 @@ public final class VMWorkspaceStore: ObservableObject {
 
     public init() {}
 
+    /// The VMs with a workspace.
+    var ids: Set<UUID> { Set(workspaces.keys) }
+
     public func workspace(for id: UUID) -> VMWorkspace {
         if let existing = workspaces[id] { return existing }
         let workspace = VMWorkspace(vmID: id, tab: lastUsedTab)

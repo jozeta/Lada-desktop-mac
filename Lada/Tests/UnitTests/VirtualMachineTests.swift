@@ -169,6 +169,12 @@ final class VMBundleScanTests: XCTestCase {
         try QuickInstallStatusDisk.prepare(at: bundle.quickInstallStatusURL)
         let fresh = try XCTUnwrap(LiveVirtualMachineService.merge(entries: VMBundleScanner.scan(root: root), previous: [], liveIDs: []).first)
         XCTAssertEqual(fresh.note, VMQuickInstallNote.stoppedEarly)
+        // The installer finished but Låda didn't see the guest stop: says the next start finishes it.
+        let handle = try FileHandle(forWritingTo: bundle.quickInstallStatusURL)
+        try handle.write(contentsOf: Data("LADA-QI-DONE-\(config.id.uuidString.lowercased())\n".utf8))
+        try handle.close()
+        let done = try XCTUnwrap(LiveVirtualMachineService.merge(entries: VMBundleScanner.scan(root: root), previous: [], liveIDs: []).first)
+        XCTAssertEqual(done.note, VMQuickInstallNote.finishedPending)
         // Running now: no such note.
         XCTAssertNil(try XCTUnwrap(LiveVirtualMachineService.merge(entries: VMBundleScanner.scan(root: root), previous: [], liveIDs: [config.id]).first).note)
     }
