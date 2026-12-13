@@ -412,6 +412,13 @@ public struct RegistryModel: Identifiable, Codable, Sendable, Equatable {
 
 // MARK: - Activity & Operation Events
 
+/// An error that means "done, with a problem the user must know about": `performOperation`
+/// records it as a warning (not a failure, not a success) and shows it.
+public protocol ActivityWarning: Error {
+    var warningMessage: String { get }
+    var warningRemedy: String { get }
+}
+
 public enum ActivityOutcome: String, Codable, Sendable, Equatable {
     case running = "Running"
     case success = "Succeeded"

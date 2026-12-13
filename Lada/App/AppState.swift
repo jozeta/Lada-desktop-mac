@@ -26,8 +26,12 @@ public final class AppState: ObservableObject {
     /// The built-in Mock Sandbox (no CLI installed): privileged commands change the mock instead
     /// of opening Terminal.
     var sandboxMock: MockContainerRuntimeService? {
-        (runtimeService as? MockContainerRuntimeService).flatMap { $0 === mockService ? $0 : nil }
+        (runtimeService as? MockContainerRuntimeService).flatMap { $0 === mockService || injectedMockActsAsSandbox ? $0 : nil }
     }
+
+    /// Tests: an injected mock runtime behaves as the built-in Mock Sandbox (which needs a missing
+    /// CLI and the user's own activity log to reach otherwise).
+    var injectedMockActsAsSandbox = false
 
     // MARK: - Navigation & Global UI State
 
@@ -95,6 +99,13 @@ public final class AppState: ObservableObject {
     public var privilegedScriptLauncher: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// The runtime's user `config.toml` (see `ContainerConfigFile`). Replaced in tests.
     public var containerConfigURL: URL = ContainerConfigFile.userConfigURL()
+    /// The config.toml the Mock Sandbox reads and writes instead: a file in a private temporary
+    /// folder, so the sandbox never changes the real runtime's settings. Replaced in tests.
+    public var mockSandboxConfigURL: URL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("Lada-MockSandbox-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("config.toml")
+    /// The config.toml Låda reads and edits: the user's, or the Mock Sandbox's own.
+    public var effectiveContainerConfigURL: URL { sandboxMock == nil ? containerConfigURL : mockSandboxConfigURL }
     @Published public var latestReleaseInfo: ReleaseAssetInfo?
 
     // MARK: - Resource Inventories
@@ -1337,6 +1348,19 @@ public final class AppState: ObservableObject {
                 detail: detail,
                 redactedCommand: redactedCommand,
                 outcome: .success,
+                durationMs: elapsed,
+                startedAt: start
+            )
+        } catch let warning as ActivityWarning {
+            let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            activeError = LadaError(category: .unsupportedOperation, explanation: warning.warningMessage,
+                                    suggestedRemediation: warning.warningRemedy, isRetryable: false, documentationURL: nil)
+            recordActivity(
+                category: category,
+                title: title,
+                detail: warning.warningMessage,
+                redactedCommand: redactedCommand,
+                outcome: .warning,
                 durationMs: elapsed,
                 startedAt: start
             )

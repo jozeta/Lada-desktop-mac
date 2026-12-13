@@ -163,7 +163,7 @@ struct CreateDNSDomainSheet: View {
             }
             NordicFormField(
                 title: "Default domain",
-                hint: "Written to [dns] domain in \(appState.containerConfigURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")). Restart the runtime services afterwards to apply it."
+                hint: "Written to [dns] domain in \(appState.containerConfigPathForDisplay). Restart the runtime services afterwards to apply it."
             ) {
                 Toggle("Make it the default domain, so single-word names such as db work", isOn: $makeDefault)
                     .accessibilityIdentifier(AccessibilityID.dnsCreateMakeDefault)

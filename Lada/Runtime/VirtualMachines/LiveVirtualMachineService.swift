@@ -221,9 +221,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func start(id: UUID) async throws {
         try refuseWhileBlocked()
-        try requireEntitlement()
         let (vm, config) = try usable(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "start", vm.state) }
+        if let problem = VMSnapshotRules.interruptedRevertProblem(vm) { throw VMErrors.failure(problem) }
+        try requireEntitlement()
         if config.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.needsInstall { throw VMErrors.failure("macOS isn't installed in “\(vm.name)” yet.", remedy: "Install macOS first.") }
         let bundle = bundle(id)
@@ -339,15 +340,19 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     public func forceStop(id: UUID) async throws {
-        let (vm, machine) = try running(id, action: "force stop")
+        let (vm, machine) = try running(id, action: "force stop", allowWhileSaving: true)
         guard machine.canStop else { throw VMErrors.invalidState(vm.name, "force stop", vm.state) }
         try await machine.stop()
         release(id)
     }
 
-    private func running(_ id: UUID, action: String) throws -> (VMSummary, VZVirtualMachine) {
+    /// The VM's live instance. While its state is being saved (Save & Quit, a snapshot) only Force
+    /// Stop may act on it.
+    private func running(_ id: UUID, action: String, allowWhileSaving: Bool = false) throws -> (VMSummary, VZVirtualMachine) {
         let vm = try existing(id)
-        guard let machine = instances[id], vm.state != .installing else { throw VMErrors.invalidState(vm.name, action, vm.state) }
+        guard let machine = instances[id], vm.state != .installing, allowWhileSaving || vm.state != .saving else {
+            throw VMErrors.invalidState(vm.name, action, vm.state)
+        }
         return (vm, machine)
     }
 
@@ -528,6 +533,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         }
         do {
             return try await body()
+        } catch let paused as VMSnapshotTakenButPaused {
+            throw paused
         } catch {
             throw Self.mapped(error)
         }
@@ -543,37 +550,21 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         }
     }
 
-    /// Pause → save the memory state into the snapshot → clone the files → resume (if it ran).
+    /// Pause → save the memory state into the snapshot → clone the files → resume (if it ran). A
+    /// VM that stays paused afterwards gets a note and `VMSnapshotTakenButPaused` is thrown.
     private func takeLiveSnapshot(_ vm: VMSummary, store: VMSnapshotStore, name: String, note: String) async throws -> VMSnapshot {
-        if let problem = VMSnapshotRules.nameProblem(name) ?? VMSnapshotRules.noteProblem(note) { throw VMErrors.failure(problem) }
         guard let machine = instances[vm.id] else { throw VMErrors.invalidState(vm.name, "take a snapshot of", vm.state) }
-        let wasRunning = vm.state == .running
-        let snapshotID = UUID()
-        let folder = try store.prepareFolder(for: snapshotID)
         update(vm.id) { $0.state = .saving }
         defer {
-            if instances[vm.id] != nil { update(vm.id) { $0.state = machine.state == .running ? .running : .paused } }
+            if instances[vm.id] === machine { update(vm.id) { $0.state = machine.state == .running ? .running : .paused } }
         }
-        do {
-            if machine.state == .running {
-                guard machine.canPause else { throw VMErrors.failure("“\(vm.name)” can't be paused right now.") }
-                try await machine.pause()
-            }
-            try await machine.saveMachineStateTo(url: folder.appendingPathComponent(VMSnapshotStore.saveFileName))
-        } catch {
-            try? FileManager.default.removeItem(at: folder)
-            if wasRunning, machine.canResume { try? await machine.resume() }
-            throw VMErrors.failure("Couldn't save the memory state of “\(vm.name)” for the snapshot: \(Self.mapped(error).localizedDescription)",
-                                   remedy: "Shut it down and take the snapshot then. Some guests can't be saved while running.")
+        let (snapshot, stillPaused) = try await VMLiveSnapshot.take(machine: machine, vmName: vm.name, store: store, name: name, note: note)
+        if let stillPaused {
+            let outcome = VMSnapshotTakenButPaused(snapshot: snapshot, vmName: vm.name, reason: stillPaused)
+            update(vm.id) { $0.note = outcome.message }
+            throw outcome
         }
-        do {
-            let snapshot = try store.capture(name: name, note: note, date: Date(), id: snapshotID)
-            if wasRunning, machine.canResume { try await machine.resume() }
-            return snapshot
-        } catch {
-            if wasRunning, machine.canResume { try? await machine.resume() }
-            throw error
-        }
+        return snapshot
     }
 
     public func revert(id: UUID, to snapshotID: UUID, current: VMCurrentStateChoice) async throws {

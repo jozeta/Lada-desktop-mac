@@ -93,6 +93,7 @@ public struct VMSnapshotTree: Codable, Equatable, Sendable {
     public func sanitized() -> VMSnapshotTree {
         var seen: Set<UUID> = []
         var clean = VMSnapshotTree(snapshots: snapshots.filter { seen.insert($0.id).inserted }, currentParentID: currentParentID)
+        clean.version = version
         let ids = Set(clean.snapshots.map(\.id))
         for index in clean.snapshots.indices {
             if let parent = clean.snapshots[index].parentID, !ids.contains(parent) || parent == clean.snapshots[index].id {
@@ -218,12 +219,20 @@ public enum VMSnapshotRules {
         return nil
     }
 
+    /// Set when a revert stopped half-way: what to do, in plain words.
+    public static func interruptedRevertProblem(_ vm: VMSummary) -> String? {
+        guard let id = vm.interruptedRevertID else { return nil }
+        let name = vm.snapshots.snapshot(id)?.name
+        return "Reverting “\(vm.name)” to \(name.map { "“\($0)”" } ?? "a snapshot") was interrupted, so its files may be mixed. Revert it again before starting it."
+    }
+
     /// Why a snapshot can't be taken now, or nil. Stopped (with or without a saved state), running
     /// or paused VMs can be snapshotted.
     public static func takeProblem(_ vm: VMSummary) -> String? {
         if let problem = usableProblem(vm) { return problem }
         if vm.pendingImageID != nil { return "“\(vm.name)” is waiting for its installer image." }
         if vm.needsInstall { return "macOS isn't installed in “\(vm.name)” yet, so there is nothing to snapshot." }
+        if let problem = interruptedRevertProblem(vm) { return problem }
         switch vm.state {
         case .stopped, .running, .paused: return nil
         default: return "Wait until “\(vm.name)” is no longer \(vm.state.displayName.lowercased())."
@@ -272,7 +281,7 @@ public struct VMFileCloner: Sendable {
             throw VMFileCloner.error(errno: errno, source: source)
         }
     }, fullCopy: { source, destination in
-        guard copyfile(source.path, destination.path, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_SECURITY)) == 0 else {
+        guard copyfile(source.path, destination.path, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_DATA_SPARSE | COPYFILE_SECURITY)) == 0 else {
             throw VMErrors.failure("Couldn't copy \(source.lastPathComponent): \(String(cString: strerror(errno))).",
                                    remedy: "Free up space and try again.")
         }
@@ -341,14 +350,43 @@ public struct VMSnapshotStore: Sendable {
     public func readTree() throws -> VMSnapshotTree {
         let url = bundle.snapshotsIndexURL
         guard FileManager.default.fileExists(atPath: url.path) else { return VMSnapshotTree() }
+        let tree: VMSnapshotTree
         do {
-            return try Self.decoder.decode(VMSnapshotTree.self, from: Data(contentsOf: url)).sanitized()
+            tree = try Self.decoder.decode(VMSnapshotTree.self, from: Data(contentsOf: url))
         } catch {
             throw VMErrors.failure(Self.damagedIndexReason, remedy: "Move Snapshots/snapshots.json out of the virtual machine's bundle to start a new snapshot list.")
         }
+        // A newer Låda's list is never rewritten in this version's format.
+        guard tree.version <= Self.indexVersion else {
+            throw VMErrors.failure(Self.newerIndexReason, remedy: "Use the newer version of Låda for this virtual machine's snapshots.")
+        }
+        return tree.sanitized()
     }
 
+    static let indexVersion = 1
     static let damagedIndexReason = "Its snapshot list (Snapshots/snapshots.json) can't be read."
+    static let newerIndexReason = "Its snapshot list was written by a newer version of Låda."
+
+    // MARK: Interrupted revert
+
+    /// Written before a revert replaces the bundle's files and removed once it's done: while it
+    /// exists, the bundle may hold a mix of two states.
+    var interruptedRevertURL: URL { bundle.snapshotsFolderURL.appendingPathComponent(".interrupted-revert") }
+
+    /// The snapshot a revert was replacing the files with when it stopped (Låda quit or crashed), or nil.
+    public func interruptedRevert() -> UUID? {
+        guard let text = try? String(contentsOf: interruptedRevertURL, encoding: .utf8) else { return nil }
+        return UUID(uuidString: text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? UUID(uuid: UUID_NULL)
+    }
+
+    /// Staging folders a revert left behind when Låda stopped mid-way.
+    func removeStaleStagingFolders() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(atPath: bundle.snapshotsFolderURL.path) else { return }
+        for item in items where item.hasPrefix(".revert-") {
+            try? fm.removeItem(at: bundle.snapshotsFolderURL.appendingPathComponent(item))
+        }
+    }
 
     public func writeTree(_ tree: VMSnapshotTree) throws {
         try FileManager.default.createDirectory(at: bundle.snapshotsFolderURL, withIntermediateDirectories: true)
@@ -414,9 +452,8 @@ public struct VMSnapshotStore: Sendable {
         guard let snapshot = tree.snapshot(id) else { throw VMErrors.failure("That snapshot no longer exists.") }
         let fm = FileManager.default
         let source = folder(for: id)
-        for required in ["Disk.img", "config.json"] where !fm.fileExists(atPath: source.appendingPathComponent(required).path) {
-            throw VMErrors.failure("The snapshot “\(snapshot.name)” is missing its \(required).", remedy: "Delete the snapshot.")
-        }
+        _ = try requireFiles(of: snapshot)
+        removeStaleStagingFolders()
         let staging = bundle.snapshotsFolderURL.appendingPathComponent(".revert-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: staging) }
         var staged: [String] = []
@@ -436,8 +473,16 @@ public struct VMSnapshotStore: Sendable {
         }
         try Self.encoder.encode(config).write(to: stagedConfigURL, options: .atomic)
 
-        // Commit: same volume, so each rename is atomic.
+        // Commit: same volume, so each rename is atomic. The marker tells a later scan (and Start)
+        // when Låda stopped in the middle.
+        try id.uuidString.write(to: interruptedRevertURL, atomically: true, encoding: .utf8)
         if fm.fileExists(atPath: bundle.saveFileURL.path) { try fm.removeItem(at: bundle.saveFileURL) }
+        // Files the snapshot has no copy of that belong to one state (a Linux VM's EFI variables,
+        // made at first start) go too, so they don't mix with the snapshot's disk.
+        for fileName in Self.resetWhenMissing where !staged.contains(fileName) {
+            let current = bundle.url.appendingPathComponent(fileName)
+            if fm.fileExists(atPath: current.path) { try fm.removeItem(at: current) }
+        }
         for fileName in staged {
             let from = staging.appendingPathComponent(fileName)
             let to = bundle.url.appendingPathComponent(fileName)
@@ -448,7 +493,26 @@ public struct VMSnapshotStore: Sendable {
         }
         tree.currentParentID = id
         try writeTree(tree)
+        try? fm.removeItem(at: interruptedRevertURL)
         return snapshot
+    }
+
+    /// Files a revert removes when the snapshot has none (identity files stay: they never change).
+    static let resetWhenMissing = ["NVRAM"]
+
+    /// The snapshot's settings, after checking it has every file a VM of its kind boots from.
+    private func requireFiles(of snapshot: VMSnapshot) throws -> VMConfig {
+        let fm = FileManager.default
+        let source = folder(for: snapshot.id)
+        func missing(_ name: String) -> LadaError {
+            VMErrors.failure("The snapshot “\(snapshot.name)” is missing its \(name).", remedy: "Delete the snapshot.")
+        }
+        let configURL = source.appendingPathComponent("config.json")
+        guard fm.fileExists(atPath: configURL.path) else { throw missing("config.json") }
+        let config = try Self.decoder.decode(VMConfig.self, from: Data(contentsOf: configURL))
+        let required = config.kind == .macOS ? ["Disk.img", "AuxiliaryStorage", "HardwareModel"] : ["Disk.img"]
+        for name in required where !fm.fileExists(atPath: source.appendingPathComponent(name).path) { throw missing(name) }
+        return config
     }
 
     // MARK: Delete, rename
@@ -486,10 +550,10 @@ public struct VMSnapshotStore: Sendable {
     public func cloneToNewVM(_ id: UUID, name: String, root: URL, allowFullCopy: Bool = false,
                              newMacMachineIdentifier: () -> Data) throws -> VMCloneResult {
         let tree = try readTree()
-        guard tree.snapshot(id) != nil else { throw VMErrors.failure("That snapshot no longer exists.") }
+        guard let snapshot = tree.snapshot(id) else { throw VMErrors.failure("That snapshot no longer exists.") }
         let fm = FileManager.default
         let source = folder(for: id)
-        var config = try Self.decoder.decode(VMConfig.self, from: Data(contentsOf: source.appendingPathComponent("config.json")))
+        var config = try requireFiles(of: snapshot)
         config.id = UUID()
         config.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         config.macAddress = nil

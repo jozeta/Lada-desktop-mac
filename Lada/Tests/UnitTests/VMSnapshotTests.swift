@@ -545,3 +545,267 @@ final class VMSnapshotActionsTests: XCTestCase {
 extension MockVirtualMachineService {
     fileprivate func machine(where name: String) -> VMSummary? { machines.first { $0.name == name } }
 }
+
+// MARK: - Snapshots of running VMs (a fake machine; nothing boots)
+
+@MainActor
+private final class FakeSnapshotMachine: VMSnapshotMachine {
+    var isRunning: Bool
+    var canPause = true
+    var canResume = true
+    var saveError: Error?
+    var resumeError: Error?
+    private(set) var resumes = 0
+
+    init(running: Bool) { isRunning = running }
+
+    var resumable: Bool { canResume }
+
+    func pause() async throws { isRunning = false }
+
+    func resume() async throws {
+        resumes += 1
+        if let resumeError { throw resumeError }
+        isRunning = true
+    }
+
+    func saveMachineStateTo(url: URL) async throws {
+        if let saveError { throw saveError }
+        try Data("memory".utf8).write(to: url)
+    }
+}
+
+@MainActor
+final class VMLiveSnapshotTests: XCTestCase {
+    private var root: URL!
+    private var store: VMSnapshotStore!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("lada-vm-live-\(UUID().uuidString)", isDirectory: true)
+        let config = VMConfigTests.linux()
+        let bundle = VMBundle(url: VMBundle.url(for: config.id, in: root))
+        try bundle.create(config)
+        try Data("disk".utf8).write(to: bundle.diskURL)
+        store = VMSnapshotStore(bundle: bundle)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func testARunningVMIsSavedSnapshottedAndResumed() async throws {
+        let machine = FakeSnapshotMachine(running: true)
+        let (snapshot, stillPaused) = try await VMLiveSnapshot.take(machine: machine, vmName: "vm", store: store, name: "Live", note: "")
+        XCTAssertTrue(snapshot.hasState)
+        XCTAssertNil(stillPaused)
+        XCTAssertTrue(machine.isRunning)
+    }
+
+    func testAPausedVMStaysPausedWithoutAWarning() async throws {
+        let machine = FakeSnapshotMachine(running: false)
+        let (_, stillPaused) = try await VMLiveSnapshot.take(machine: machine, vmName: "vm", store: store, name: "Paused", note: "")
+        XCTAssertNil(stillPaused)
+        XCTAssertEqual(machine.resumes, 0, "a VM the user paused isn't resumed")
+    }
+
+    func testAFailedResumeAfterTheSnapshotIsReportedNotHidden() async throws {
+        let machine = FakeSnapshotMachine(running: true)
+        machine.resumeError = VMErrors.failure("Internal Virtualization error.")
+        let (snapshot, stillPaused) = try await VMLiveSnapshot.take(machine: machine, vmName: "vm", store: store, name: "Live", note: "")
+        XCTAssertEqual(stillPaused, "Internal Virtualization error.")
+        XCTAssertEqual(try store.readTree().snapshots.map(\.id), [snapshot.id], "the snapshot exists: not reported as a failure")
+        let warning = VMSnapshotTakenButPaused(snapshot: snapshot, vmName: "vm", reason: try XCTUnwrap(stillPaused))
+        XCTAssertEqual(warning.message, "Snapshot “Live” was taken, but “vm” is still paused: Internal Virtualization error. Resume it to continue.")
+    }
+
+    func testAVMThatCantResumeIsReported() async throws {
+        let machine = FakeSnapshotMachine(running: true)
+        machine.canResume = false
+        let (_, stillPaused) = try await VMLiveSnapshot.take(machine: machine, vmName: "vm", store: store, name: "Live", note: "")
+        XCTAssertNotNil(stillPaused, "no silent success while the VM stays paused")
+    }
+
+    func testASaveFailureSaysWhenTheVMStayedPaused() async throws {
+        let machine = FakeSnapshotMachine(running: true)
+        machine.saveError = VMErrors.failure("The guest can't be saved")
+        machine.resumeError = VMErrors.failure("Resume refused")
+        do {
+            _ = try await VMLiveSnapshot.take(machine: machine, vmName: "vm", store: store, name: "Live", note: "")
+            XCTFail("no snapshot was made")
+        } catch {
+            let text = (error as? LadaError)?.explanation ?? ""
+            XCTAssertTrue(text.contains("The guest can't be saved."), text)
+            XCTAssertTrue(text.contains("“vm” is still paused: Resume refused."), text)
+        }
+        XCTAssertEqual(try store.readTree().snapshots, [])
+        let folders = (try? FileManager.default.contentsOfDirectory(atPath: store.bundle.snapshotsFolderURL.path)) ?? []
+        XCTAssertTrue(folders.isEmpty, "\(folders)")
+
+        // When the resume works, the error is only about the save.
+        machine.resumeError = nil
+        machine.isRunning = true
+        do {
+            _ = try await VMLiveSnapshot.take(machine: machine, vmName: "vm", store: store, name: "Live", note: "")
+            XCTFail("no snapshot was made")
+        } catch {
+            XCTAssertFalse(((error as? LadaError)?.explanation ?? "").contains("still paused"))
+            XCTAssertTrue(machine.isRunning)
+        }
+    }
+
+    func testTheWarningReachesActivityAndTheVM() async throws {
+        let vms = MockVirtualMachineService.withSampleMachines()
+        vms.snapshotResumeFailure = "Internal error."
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService(), virtualMachineService: vms)
+        let running = try XCTUnwrap(vms.machines.first { $0.state == .running })
+        await VMSnapshotActions.take(appState: state, id: running.id, name: "Live", note: "")
+        let event = try XCTUnwrap(state.activityEvents.first { $0.title == "Take snapshot of \(running.name)" })
+        XCTAssertEqual(event.outcome, .warning)
+        XCTAssertTrue(event.detail.contains("was taken, but"), event.detail)
+        XCTAssertEqual(vms.machine(running.id)?.state, .paused)
+        XCTAssertTrue(vms.machine(running.id)?.note?.contains("still paused") == true)
+        XCTAssertEqual(vms.machine(running.id)?.snapshots.snapshots.count, 1)
+        XCTAssertTrue(state.activeError?.explanation.contains("still paused") == true)
+    }
+}
+
+// MARK: - Review fixes on disk
+
+final class VMSnapshotStoreHardeningTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("lada-vm-hard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeBundle(_ config: VMConfig = VMConfigTests.linux()) throws -> VMBundle {
+        let bundle = VMBundle(url: VMBundle.url(for: config.id, in: root))
+        try bundle.create(config)
+        try Data("disk".utf8).write(to: bundle.diskURL)
+        return bundle
+    }
+
+    @MainActor
+    func testAnInterruptedRevertIsReportedAndBlocksStartUntilRevertedAgain() async throws {
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
+        var config = VMConfigTests.linux()
+        config.diskGB = 8
+        try await service.create(config)
+        let bundle = VMBundle(url: VMBundle.url(for: config.id, in: root))
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "A", note: "", date: Date())
+        // Låda stopped mid-revert: the marker and a staging folder are left.
+        try snapshot.id.uuidString.write(to: store.interruptedRevertURL, atomically: true, encoding: .utf8)
+        let stale = bundle.snapshotsFolderURL.appendingPathComponent(".revert-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+        service.refresh()
+        let vm = try XCTUnwrap(service.machine(config.id))
+        XCTAssertEqual(vm.interruptedRevertID, snapshot.id)
+        XCTAssertEqual(VMSnapshotRules.interruptedRevertProblem(vm),
+                       "Reverting “ubuntu-dev” to “A” was interrupted, so its files may be mixed. Revert it again before starting it.")
+        XCTAssertNotNil(VMSnapshotRules.takeProblem(vm))
+        XCTAssertNil(VMSnapshotRules.revertProblem(vm), "reverting again is the way out")
+        do {
+            try await service.start(id: config.id)
+            XCTFail("a mixed bundle must not boot")
+        } catch {
+            XCTAssertTrue((error as? LadaError)?.explanation.contains("interrupted") == true, "\(error)")
+        }
+        try await service.revert(id: config.id, to: snapshot.id, current: .discard)
+        XCTAssertNil(service.machine(config.id)?.interruptedRevertID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path), "stale staging folders are removed")
+    }
+
+    func testRevertRefusesAMacOSSnapshotWithoutItsBootFiles() throws {
+        let bundle = try makeBundle(VMConfigTests.macOS())
+        try Data("aux".utf8).write(to: bundle.auxiliaryStorageURL)
+        try Data("model".utf8).write(to: bundle.hardwareModelURL)
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "A", note: "", date: Date())
+        try FileManager.default.removeItem(at: store.folder(for: snapshot.id).appendingPathComponent("AuxiliaryStorage"))
+        XCTAssertThrowsError(try store.revert(to: snapshot.id)) { error in
+            XCTAssertEqual((error as? LadaError)?.explanation, "The snapshot “A” is missing its AuxiliaryStorage.")
+        }
+        XCTAssertThrowsError(try store.cloneToNewVM(snapshot.id, name: "c", root: root, newMacMachineIdentifier: { Data() }))
+    }
+
+    func testCloneRefusesASnapshotWithoutADisk() throws {
+        let bundle = try makeBundle()
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "A", note: "", date: Date())
+        try FileManager.default.removeItem(at: store.folder(for: snapshot.id).appendingPathComponent("Disk.img"))
+        XCTAssertThrowsError(try store.cloneToNewVM(snapshot.id, name: "c", root: root, newMacMachineIdentifier: { Data() }))
+        XCTAssertEqual(VMBundleScanner.scan(root: root).count, 1, "no damaged clone is left")
+    }
+
+    func testRevertDropsEFIVariablesTheSnapshotDidntHave() throws {
+        let bundle = try makeBundle()
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "Before first boot", note: "", date: Date())
+        try Data("efi".utf8).write(to: bundle.efiVariableStoreURL)
+        try Data("id".utf8).write(to: bundle.machineIdentifierURL)
+        try store.revert(to: snapshot.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.efiVariableStoreURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.machineIdentifierURL.path), "the identity stays")
+    }
+
+    func testANewerSnapshotListIsRefusedAndKept() throws {
+        let bundle = try makeBundle()
+        try FileManager.default.createDirectory(at: bundle.snapshotsFolderURL, withIntermediateDirectories: true)
+        let newer = #"{"version":2,"snapshots":[]}"#
+        try Data(newer.utf8).write(to: bundle.snapshotsIndexURL)
+        let store = VMSnapshotStore(bundle: bundle)
+        XCTAssertThrowsError(try store.capture(name: "x", note: "", date: Date()))
+        XCTAssertEqual(String(decoding: try Data(contentsOf: bundle.snapshotsIndexURL), as: UTF8.self), newer)
+        XCTAssertEqual(VMBundleScanner.scan(root: root).first?.snapshotsDamageReason, "Its snapshot list was written by a newer version of Låda.")
+    }
+
+    func testAFullCopyKeepsASparseDiskSparse() throws {
+        let bundle = try makeBundle()
+        let handle = try FileHandle(forWritingTo: bundle.diskURL)
+        try handle.truncate(atOffset: 512 * 1_048_576)
+        try handle.close()
+        var store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "A", note: "", date: Date())
+        store.cloner = .refusing(errno: ENOTSUP)
+        let result = try store.cloneToNewVM(snapshot.id, name: "c", root: root, allowFullCopy: true, newMacMachineIdentifier: { Data() })
+        let disk = VMBundle(url: VMBundle.url(for: result.id, in: root)).diskURL
+        let size = try XCTUnwrap(VMStorageMeasure.measure(disk))
+        XCTAssertLessThan(size.allocatedBytes, 64 * 1_048_576, "the holes stay holes")
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: disk.path)[.size] as? Int, 512 * 1_048_576)
+    }
+}
+
+// MARK: - The Mock Sandbox's config.toml
+
+@MainActor
+final class MockSandboxConfigTests: XCTestCase {
+    func testTheMockSandboxNeverWritesTheRealConfig() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lada-sandbox-cfg-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let real = dir.appendingPathComponent("real.toml")
+        let original = "[dns]\ndomain = \"real\"\n"
+        try original.write(to: real, atomically: true, encoding: .utf8)
+
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
+        XCTAssertNil(state.sandboxMock)
+        state.injectedMockActsAsSandbox = true
+        XCTAssertNotNil(state.sandboxMock, "the Mock Sandbox is active")
+        state.containerConfigURL = real
+        state.mockSandboxConfigURL = dir.appendingPathComponent("sandbox/config.toml")
+
+        XCTAssertTrue(state.setDefaultDNSDomain("sandbox"))
+        XCTAssertTrue(state.saveContainerDNSDefaults(ContainerDNSDefaults(nameservers: ["1.1.1.1"])))
+        XCTAssertEqual(try String(contentsOf: real, encoding: .utf8), original, "the real config.toml is untouched")
+        let sandbox = try String(contentsOf: state.mockSandboxConfigURL, encoding: .utf8)
+        XCTAssertTrue(sandbox.contains("sandbox"), sandbox)
+        XCTAssertEqual(state.loadContainerDNSDefaults().nameservers, ["1.1.1.1"])
+        XCTAssertFalse(state.containerConfigPathForDisplay.contains("real.toml"))
+    }
+}

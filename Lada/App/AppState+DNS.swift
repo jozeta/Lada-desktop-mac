@@ -124,7 +124,7 @@ extension AppState {
 
     /// The config path with the home folder as `~`.
     var containerConfigPathForDisplay: String {
-        containerConfigURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+        effectiveContainerConfigURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
     }
 
     /// The one way Låda changes the user's config.toml: reads it (a symlink is followed and
@@ -135,7 +135,7 @@ extension AppState {
                              manual: (String) -> String) -> Bool {
         let displayPath = containerConfigPathForDisplay
         let fm = FileManager.default
-        let target = containerConfigURL.resolvingSymlinksInPath()
+        let target = effectiveContainerConfigURL.resolvingSymlinksInPath()
         do {
             let exists = fm.fileExists(atPath: target.path)
             let existing = exists ? try String(contentsOf: target, encoding: .utf8) : ""
@@ -165,7 +165,7 @@ extension AppState {
 
     /// The `[container.dns]` defaults in the user's config.toml (empty when it has none or can't be read).
     public func loadContainerDNSDefaults() -> ContainerDNSDefaults {
-        let target = containerConfigURL.resolvingSymlinksInPath()
+        let target = effectiveContainerConfigURL.resolvingSymlinksInPath()
         guard let toml = try? String(contentsOf: target, encoding: .utf8) else { return ContainerDNSDefaults() }
         return ContainerConfigFile.containerDNSDefaults(in: toml)
     }

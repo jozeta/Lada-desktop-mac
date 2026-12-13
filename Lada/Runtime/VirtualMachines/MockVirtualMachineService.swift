@@ -105,6 +105,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
         try refuseWhileBlocked()
         let vm = try existing(id)
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "start", vm.state) }
+        if let problem = VMSnapshotRules.interruptedRevertProblem(vm) { throw VMErrors.failure(problem) }
         if vm.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.kind == .macOS {
             guard !vm.needsInstall else { throw VMErrors.failure("macOS isn't installed in this virtual machine yet.") }
@@ -255,10 +256,19 @@ public final class MockVirtualMachineService: VirtualMachineService {
         return snapshot
     }
 
+    /// Test hook: a running VM can't be resumed after its snapshot, for this reason.
+    @ObservationIgnored public var snapshotResumeFailure: String?
+
     public func takeSnapshot(id: UUID, name: String, note: String) async throws -> VMSnapshot {
         let vm = try existing(id)
         if let problem = VMSnapshotRules.takeProblem(vm) { throw VMErrors.failure(problem) }
-        return try capture(vm, name: name, note: note)
+        let snapshot = try capture(vm, name: name, note: note)
+        if vm.state == .running, let reason = snapshotResumeFailure {
+            let outcome = VMSnapshotTakenButPaused(snapshot: snapshot, vmName: vm.name, reason: reason)
+            update(id) { $0.state = .paused; $0.note = outcome.message }
+            throw outcome
+        }
+        return snapshot
     }
 
     public func revert(id: UUID, to snapshotID: UUID, current: VMCurrentStateChoice) async throws {

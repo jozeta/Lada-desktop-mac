@@ -6,6 +6,25 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.28.2] - 2026-12-13
+
+### Fixed
+
+- Snapshots of running VMs: when the VM can't be resumed afterwards, Låda says the snapshot was
+  taken and the VM is still paused (an Activity warning, a note on the VM and an error with the
+  reason) instead of reporting a failure or a silent success; a failed save says too when the VM
+  stayed paused
+- Pause, resume and shut down are refused while a VM's state is being saved (Force Stop still works)
+- A revert that Låda couldn't finish (it quit or crashed half-way) is remembered: the VM can't
+  start or take snapshots until it is reverted again, and leftover staging folders are removed
+- Revert and clone refuse a snapshot missing the files its VM boots from (macOS: auxiliary storage
+  and hardware model); a revert to a snapshot taken before a Linux VM's first start drops the EFI
+  variables made later; a clone needs the snapshot's disk
+- A snapshot list written by a newer Låda is refused, not rewritten in the older format
+- A full copy (clone on a volume without APFS clones) keeps a sparse disk sparse
+- The Mock Sandbox writes its DNS settings to its own temporary config.toml, never the user's
+  `~/.config/container/config.toml`
+
 ## [1.28.1] - 2026-12-13
 
 ### Fixed

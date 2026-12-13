@@ -327,6 +327,9 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     public var snapshots: VMSnapshotTree
     /// Why the snapshot list can't be read, in plain words; snapshot actions are refused meanwhile.
     public var snapshotsDamageReason: String?
+    /// A revert to this snapshot stopped half-way (Låda quit): the files may be mixed. Starting and
+    /// new snapshots are refused until it is reverted again.
+    public var interruptedRevertID: UUID?
 
     /// The VM's name, or its bundle folder's name when the settings can't be used.
     public var name: String { config?.name ?? bundleURL.deletingPathExtension().lastPathComponent }
@@ -373,6 +376,7 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
         self.init(id: entry.id, config: entry.config, bundleURL: entry.url, state: pending ? .interruptedDownload : .stopped,
                   hasSavedState: entry.hasSavedState, needsInstall: entry.needsInstall, damageReason: entry.damageReason,
                   snapshots: entry.snapshots, snapshotsDamageReason: entry.snapshotsDamageReason)
+        interruptedRevertID = entry.interruptedRevertID
     }
 }
 
@@ -497,6 +501,7 @@ public struct VMBundleEntry: Equatable, Sendable {
     public let folderName: String
     public var snapshots = VMSnapshotTree()
     public var snapshotsDamageReason: String?
+    public var interruptedRevertID: UUID?
 
     public var displayName: String { config?.name ?? folderName }
 }
@@ -540,11 +545,13 @@ public enum VMBundleScanner {
             var entry = VMBundleEntry(id: id, url: url, config: config, damageReason: reason,
                                       hasSavedState: fm.fileExists(atPath: bundle.saveFileURL.path),
                                       needsInstall: needsInstall, folderName: folderName)
+            let store = VMSnapshotStore(bundle: bundle)
             do {
-                entry.snapshots = try VMSnapshotStore(bundle: bundle).readTree()
+                entry.snapshots = try store.readTree()
             } catch {
-                entry.snapshotsDamageReason = VMSnapshotStore.damagedIndexReason
+                entry.snapshotsDamageReason = (error as? LadaError)?.explanation ?? VMSnapshotStore.damagedIndexReason
             }
+            entry.interruptedRevertID = store.interruptedRevert()
             entries.append(entry)
         }
         return entries.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
@@ -615,7 +622,7 @@ public enum VMErrors {
     public static func cloneUnsupported(_ reason: String, fullCopyOffered: Bool = false) -> LadaError {
         LadaError(id: cloneUnsupportedID, category: .unsupportedOperation, explanation: reason,
                   suggestedRemediation: fullCopyOffered
-                    ? "Make a full copy instead: it takes as much space as the snapshot's disk."
+                    ? "Make a full copy instead: it uses as much space as the snapshot's disk holds, up to the disk's full size."
                     : "Snapshots need the virtual machines folder on an APFS volume.",
                   isRetryable: false, documentationURL: nil)
     }
