@@ -772,12 +772,14 @@ final class ActivityLogEdgeCaseTests: XCTestCase {
         return String(decoding: try ActivityAuditLog.encoder().encode(entry), as: UTF8.self)
     }
 
-    func testA131ForkedLogFromAClockSetAheadIsAccepted() async throws {
+    /// Any fork (two entries following the same one) is a change, also the shape unreleased 1.31
+    /// test builds wrote after a clock set ahead was fixed (one side in a future-dated file).
+    func testAForkIsReportedEvenWithOneSideInAFutureDatedFile() async throws {
         let storage = FileActivityLogStorage(folder: folder)
         let a = try line("before", prev: "", at: today)
         let f1 = try line("clock ahead 1", prev: ActivityAuditLog.hash(a), at: ahead)
         let f2 = try line("clock ahead 2", prev: ActivityAuditLog.hash(f1), at: ahead)
-        let b = try line("fixed", prev: ActivityAuditLog.hash(a), at: today)   // the 1.31 fork
+        let b = try line("fixed", prev: ActivityAuditLog.hash(a), at: today)
         try storage.append(line: a, month: "2026-12")
         try storage.append(line: f1, month: "2027-06")
         try storage.append(line: f2, month: "2027-06")
@@ -785,21 +787,27 @@ final class ActivityLogEdgeCaseTests: XCTestCase {
         try storage.writeHead(ActivityAuditLog.hash(b))
 
         let before = await log(at: today).verify()
-        XCTAssertEqual(before, .futureDated(files: ["activity-2027-06.jsonl"], entries: 4))
+        guard case .broken = before else { return XCTFail("\(before)") }
         await record("after the upgrade", at: today)
+        let recorded = try FileActivityLogStorage(folder: folder).readCuts()
+        XCTAssertEqual(recorded?.text.contains("fork"), false)
         let after = await log(at: today).verify()
-        XCTAssertEqual(after, .futureDated(files: ["activity-2027-06.jsonl"], entries: 5))
+        guard case .broken = after else { return XCTFail("\(after)") }
+    }
 
-        // Only that fork: the same shape without a future-dated side is still a change.
-        try FileManager.default.removeItem(at: folder)
-        let storage2 = FileActivityLogStorage(folder: folder)
+    func testAForkInOneFileIsReported() async throws {
+        let storage = FileActivityLogStorage(folder: folder)
+        let a = try line("first", prev: "", at: today)
+        let b = try line("one side", prev: ActivityAuditLog.hash(a), at: today)
         let c = try line("other side", prev: ActivityAuditLog.hash(a), at: today)
-        try storage2.append(line: a, month: "2026-12")
-        try storage2.append(line: c, month: "2026-12")
-        try storage2.append(line: b, month: "2026-12")
-        try storage2.writeHead(ActivityAuditLog.hash(b))
-        let plain = await log(at: today).verify()
-        guard case .broken = plain else { return XCTFail("\(plain)") }
+        try storage.append(line: a, month: "2026-12")
+        try storage.append(line: b, month: "2026-12")
+        try storage.append(line: c, month: "2026-12")
+        try storage.writeHead(ActivityAuditLog.hash(c))
+        let result = await log(at: today).verify()
+        guard case .broken(let file, let line, _) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(file, "activity-2026-12.jsonl")
+        XCTAssertEqual(line, 3)
     }
 
     /// N1: an unreadable `activity-pruned` is reported and never overwritten.
@@ -902,6 +910,38 @@ final class VulnerableLabEntryPointTests: XCTestCase {
         let results = await [first, second]
         XCTAssertEqual(results.map(\.problem), [nil, nil])
         XCTAssertEqual(mock.recordedOperations.filter { $0 == "createNetwork:lada-lab" }.count, 1)
+    }
+}
+
+@MainActor
+final class StackVulnerableImageTests: XCTestCase {
+    private func start(_ yaml: String) async -> (MockContainerRuntimeService, StackWorkspace) {
+        let mock = MockContainerRuntimeService()
+        let preferences = AppPreferences()
+        preferences.hasCompletedFirstLaunchSetup = true
+        let state = AppState(preferences: preferences, injectedService: mock)
+        await state.refreshAll(isUserInitiated: false)
+        let work = StackWorkspace()
+        work.yamlText = yaml
+        await work.start(appState: state)
+        return (mock, work)
+    }
+
+    func testAVulnerableImageInAnOpenStackStartsNothing() async {
+        let (mock, work) = await start("name: mine\nservices:\n  shop:\n    image: bkimminich/juice-shop:latest\n  web:\n    image: nginx:1.29\n")
+        XCTAssertFalse(mock.recordedOperations.contains { $0.hasPrefix("createOrRunContainer:") }, "\(work.consoleLines)")
+        XCTAssertTrue(work.consoleLines.contains { $0.contains("shop") && $0.contains("internal") }, "\(work.consoleLines)")
+    }
+
+    func testAVulnerableImageInAnInternalStackStarts() async {
+        let yaml = "name: mine\nservices:\n  shop:\n    image: bkimminich/juice-shop:latest\nnetworks:\n  default:\n    internal: true\n"
+        let (mock, work) = await start(yaml)
+        XCTAssertTrue(mock.recordedOperations.contains { $0.hasPrefix("createOrRunContainer:") }, "\(work.consoleLines)")
+    }
+
+    func testAnOrdinaryOpenStackStillStarts() async {
+        let (mock, work) = await start("name: mine\nservices:\n  web:\n    image: nginx:1.29\n")
+        XCTAssertTrue(mock.recordedOperations.contains { $0.hasPrefix("createOrRunContainer:") }, "\(work.consoleLines)")
     }
 }
 

@@ -1932,7 +1932,8 @@ public final class AppState: ObservableObject {
         }
 
         // Step 2: Create or Run the Container. An intentionally vulnerable image never starts on a
-        // network that isn't internal, whichever path led here (checked against the runtime's list).
+        // network that isn't internal (checked against the runtime's list). Only images Låda knows by
+        // their reference: a retag, a local build or a mirror of one isn't recognised.
         if VulnerableLab.isVulnerable(imageReference: effectiveRequest.imageReference) {
             let current = (try? await runtimeService.listNetworks()) ?? networks
             if let problem = VulnerableLab.createProblem(request: effectiveRequest, networks: current) {

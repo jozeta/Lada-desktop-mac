@@ -123,6 +123,16 @@ public struct ParsedComposeStack: Sendable, Equatable {
         !declaredNetworks.isEmpty && declaredNetworks.allSatisfy(internalNetworks.contains)
     }
 
+    /// Services whose image Låda knows as intentionally vulnerable (by its reference, as in the
+    /// Image Library) run only in a stack whose network is internal.
+    public var vulnerableImageProblems: [String] {
+        guard !usesInternalNetwork else { return [] }
+        return services.filter { VulnerableLab.isVulnerable(imageReference: $0.imageReference) }.map {
+            "'\($0.serviceName)' uses the intentionally vulnerable image \($0.imageReference), which runs only on an internal "
+                + "network. Add `networks: default: internal: true` to the file."
+        }
+    }
+
     /// Låda runs a stack on one network: a file making some networks internal and others not
     /// can't be honoured, so the stack doesn't start (it never runs open by accident).
     public var mixedInternalNetworksProblem: String? {

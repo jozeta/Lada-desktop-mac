@@ -6,6 +6,19 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.33.3] - 2026-12-13
+
+### Fixed
+
+- Activity → Verify reports any fork (two entries following the same entry) as a change; the
+  acceptance of forks from unreleased 1.31 test builds is removed (such a log may verify as
+  changed: delete it in Settings)
+- Compose stacks apply the vulnerable-image rule: a service whose image Låda knows as
+  intentionally vulnerable (Juice Shop, DVWA, by reference) starts only when the stack's network
+  is internal, checked before anything is created and again before the container starts
+- The docs say which images the rule recognises: retags, local builds and mirrors under another
+  name aren't
+
 ## [1.33.2] - 2026-12-13
 
 ### Fixed

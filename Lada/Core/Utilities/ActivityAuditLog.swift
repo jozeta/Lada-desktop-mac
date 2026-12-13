@@ -167,20 +167,14 @@ public enum ActivityExportFormat: String, CaseIterable, Sendable {
 public struct ActivityRetentionCuts: Equatable, Sendable {
     public var starts: Set<String> = []
     public var ends: Set<String> = []
-    /// Entries Låda 1.31.1–1.31.3 continued twice (`fork <hash>`): after a clock set ahead was
-    /// fixed, the next entry followed this month's last one while the future-dated file had also
-    /// gone on from it. Recorded once, when a log from before 1.32.3 is first written to.
-    public var forks: Set<String> = []
 
-    public init(starts: Set<String> = [], ends: Set<String> = [], forks: Set<String> = []) {
+    public init(starts: Set<String> = [], ends: Set<String> = []) {
         self.starts = starts
         self.ends = ends
-        self.forks = forks
     }
 
     var text: String {
-        (starts.sorted().map { "start \($0)" } + ends.sorted().map { "end \($0)" } + forks.sorted().map { "fork \($0)" })
-            .map { $0 + "\n" }.joined()
+        (starts.sorted().map { "start \($0)" } + ends.sorted().map { "end \($0)" }).map { $0 + "\n" }.joined()
     }
 
     init(text: String) {
@@ -189,7 +183,6 @@ public struct ActivityRetentionCuts: Equatable, Sendable {
             guard parts.count == 2 else { continue }
             if parts[0] == "start" { starts.insert(String(parts[1])) }
             if parts[0] == "end" { ends.insert(String(parts[1])) }
-            if parts[0] == "fork" { forks.insert(String(parts[1])) }
         }
     }
 }
@@ -603,24 +596,13 @@ public final class ActivityAuditLog: @unchecked Sendable {
             let file = FileActivityLogStorage.fileName(month: month)
             links += try storedLinks(months: [month]).map { (file, $0.hash, $0.prev) }
         }
-        try storage.writeCuts(Self.legacyCuts(links, futureFiles: Set(future.map { FileActivityLogStorage.fileName(month: $0) })))
+        try storage.writeCuts(Self.legacyCuts(links))
     }
 
-    /// What a log from before 1.32.3 is taken to have: its gaps are retention's, and an entry
-    /// continued twice with one side in a future-dated file is the 1.31.1–1.31.3 fork (that
-    /// side's last entry ends its part).
-    static func legacyCuts(_ links: [(file: String, hash: String, prev: String)], futureFiles: Set<String>) -> ActivityRetentionCuts {
+    /// What a log from before 1.32.3 is taken to have: its gaps are retention's.
+    static func legacyCuts(_ links: [(file: String, hash: String, prev: String)]) -> ActivityRetentionCuts {
         let hashes = Set(links.map(\.hash))
-        var cuts = ActivityRetentionCuts(starts: Set(links.map(\.prev).filter { !$0.isEmpty && !hashes.contains($0) }))
-        let children = Dictionary(grouping: links, by: \.prev)
-        for (parent, kids) in children where hashes.contains(parent) && kids.count == 2 {
-            guard let side = kids.first(where: { futureFiles.contains($0.file) }) else { continue }
-            cuts.forks.insert(parent)
-            var end = side.hash
-            while let next = children[end], next.count == 1 { end = next[0].hash }
-            cuts.ends.insert(end)
-        }
-        return cuts
+        return ActivityRetentionCuts(starts: Set(links.map(\.prev).filter { !$0.isEmpty && !hashes.contains($0) }))
     }
 
     /// Records the chain's first entry, so Verify can tell a log started again. A log written
@@ -826,10 +808,14 @@ public final class ActivityAuditLog: @unchecked Sendable {
         } catch {
             return .unreadable(file: "activity-pruned", reason: error.localizedDescription)
         }
-        let futureFiles = Set(future.map { FileActivityLogStorage.fileName(month: $0) })
         // A log from before the record: what its first write will record (see `legacyCuts`).
-        let known = cuts ?? Self.legacyCuts(files.flatMap { $0.map { ($0.file, $0.hash, $0.prev) } }, futureFiles: futureFiles)
+        let known = cuts ?? Self.legacyCuts(files.flatMap { $0.map { ($0.file, $0.hash, $0.prev) } })
         let hashes = Set(files.flatMap { $0.map(\.hash) })
+        // No entry is followed twice: a fork means an entry was added or changed.
+        var followed = Set<String>()
+        for entry in files.flatMap({ $0 }) where hashes.contains(entry.prev) && !followed.insert(entry.prev).inserted {
+            return .broken(file: entry.file, line: entry.line, reason: notFollowing)
+        }
         var starts: [(file: Int, position: Int)] = []
         for (fileIndex, entries) in files.enumerated() {
             for (position, entry) in entries.enumerated() where !hashes.contains(entry.prev) {
@@ -890,14 +876,7 @@ public final class ActivityAuditLog: @unchecked Sendable {
                 walked += 1
             }
             while true {
-                var next = files.indices.filter { cursors[$0] < files[$0].count && files[$0][cursors[$0]].prev == last.hash }
-                if next.count == 2, known.forks.contains(last.hash) {
-                    // The recorded 1.31 fork: go on in this month's files; the future-dated side
-                    // is walked as a part of its own.
-                    let side = next.first { futureFiles.contains(files[$0][cursors[$0]].file) } ?? next[1]
-                    starts.append((side, cursors[side]))
-                    next = next.filter { $0 != side }
-                }
+                let next = files.indices.filter { cursors[$0] < files[$0].count && files[$0][cursors[$0]].prev == last.hash }
                 if next.count > 1 {
                     let entry = files[next[1]][cursors[next[1]]]
                     return .broken(file: entry.file, line: entry.line, reason: notFollowing)

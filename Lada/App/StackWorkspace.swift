@@ -189,6 +189,7 @@ public final class StackWorkspace: ObservableObject {
         var builds: [(service: ComposeServiceSpec, request: ImageBuildRequest)] = []
         var problems: [String] = []
         if let problem = stack.mixedInternalNetworksProblem { problems.append(problem) }
+        problems += stack.vulnerableImageProblems
         for svc in stack.topologicalServices {
             var envNotes: [String] = []
             switch ComposeEnvFile.environment(for: svc, composeDirectory: composeDirectory, notes: &envNotes) {
@@ -276,6 +277,7 @@ public final class StackWorkspace: ObservableObject {
             consoleLines.append("==> Creating \(stack.usesInternalNetwork ? "internal " : "")network '\(network.name)'…")
             do {
                 try await appState.runtimeService.createNetwork(request: stack.networkCreateRequest(name: network.name))
+                if let updated = try? await appState.runtimeService.listNetworks() { appState.networks = updated }
             } catch {
                 let reason = SecretRedactor.redact(error.localizedDescription)
                 if stack.usesInternalNetwork {
@@ -364,6 +366,13 @@ public final class StackWorkspace: ObservableObject {
             if let problem = ComposeParser.verifyBindMounts(of: deployed, composeDirectory: composeDirectory, allowed: allowed) {
                 failed.insert(svc.serviceName)
                 consoleLines.append("    ✗ Not starting '\(svc.serviceName)': \(problem.message)")
+                continue
+            }
+            // The last check before the container exists: a vulnerable image only on an internal network.
+            if VulnerableLab.isVulnerable(imageReference: req.imageReference),
+               let problem = VulnerableLab.networkProblem(networkName: req.networkName, networks: appState.networks) {
+                failed.insert(svc.serviceName)
+                consoleLines.append("    ✗ Not starting '\(svc.serviceName)': \(problem)")
                 continue
             }
             consoleLines.append("==> Starting service '\(svc.serviceName)' (\(svc.imageReference))…")
