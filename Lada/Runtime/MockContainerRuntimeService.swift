@@ -23,7 +23,7 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
     /// Operations that fail on their own, by recorded name (e.g. `startContainer:web`), for tests
     /// of partial failures.
     public var failingOperations: Set<String> = []
-    /// Whether the simulated `container run --help` lists `--restart` (1.6.1 doesn't).
+    /// Whether the simulated `container run --help` lists `--restart` (1.6.1 and 1.7.1 don't).
     public var simulatedRunHelpAdvertisesRestart = false
     /// Runs after a list call has read its snapshot and before it returns it (by recorded name,
     /// e.g. `listImages`), so tests can hold a refresh in flight while something else changes.
@@ -53,13 +53,13 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
             executablePath: isInstalled ? "/usr/local/bin/container" : nil,
             installRootPath: isInstalled ? "/usr/local" : nil,
             appRootPath: ("~/Library/Application Support/com.apple.container" as NSString).expandingTildeInPath,
-            cliVersion: isInstalled ? SemanticVersion(major: 1, minor: 6, patch: 1) : nil,
-            rawVersionString: isInstalled ? "1.6.1" : nil,
+            cliVersion: isInstalled ? SemanticVersion(major: 1, minor: 7, patch: 1) : nil,
+            rawVersionString: isInstalled ? "1.7.1" : nil,
             buildType: "release",
-            commitHash: "150a9c3",
+            commitHash: "a15b460",
             helperPluginsPresent: isInstalled,
             defaultKernelInstalled: isInstalled,
-            kernelBinaryPath: isInstalled ? "opt/kata/share/kata-containers/vmlinux-6.18.35-197" : nil
+            kernelBinaryPath: isInstalled ? "opt/kata/share/kata-containers/vmlinux-6.18.56-208-debug" : nil
         )
         self.simulatedServiceState = serviceState
 
@@ -282,7 +282,7 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
         self.simulatedBuilderStatus = BuilderStatusModel(
             isRunning: true,
             id: "buildkit",
-            imageReference: "ghcr.io/apple/container-builder-shim/builder:0.13.1",
+            imageReference: "ghcr.io/apple/container-builder-shim/builder:0.13.3",
             state: "running",
             ipAddress: "192.168.64.5",
             cpus: 2,
@@ -290,13 +290,13 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
         )
 
         self.simulatedProperties = SystemProperties(
-            build: .init(cpus: 2, memory: "2048mb", rosetta: true, image: "ghcr.io/apple/container-builder-shim/builder:0.13.1"),
+            build: .init(cpus: 2, memory: "2048mb", rosetta: true, image: "ghcr.io/apple/container-builder-shim/builder:0.13.3"),
             container: .init(cpus: 4, memory: "1gb"),
             dns: .init(domain: "test"),
-            kernel: .init(binaryPath: "opt/kata/share/kata-containers/vmlinux-6.18.35-197"),
+            kernel: .init(binaryPath: "opt/kata/share/kata-containers/vmlinux-6.18.56-208-debug"),
             network: .init(),
             registry: .init(domain: "docker.io"),
-            vminit: .init(image: "ghcr.io/apple/containerization/vminit:0.53.0"),
+            vminit: .init(image: "ghcr.io/apple/containerization/vminit:0.54.0"),
             machine: .init(cpus: 4, memory: "8gb", homeMount: .rw, virtualization: false)
         )
         self.simulatedDNSDomains = ["test"]
@@ -336,9 +336,9 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
             let running = simulatedContainers.filter { $0.state == .running }.count
             return RuntimeSystemStatus(
                 state: simulatedServiceState,
-                clientVersion: RuntimeComponentVersion(appName: "container", version: "1.6.1", buildType: "release", commit: "aa8d76b"),
+                clientVersion: RuntimeComponentVersion(appName: "container", version: "1.7.1", buildType: "release", commit: "a15b460"),
                 serverVersion: simulatedServiceState == .running
-                    ? RuntimeComponentVersion(appName: "container-apiserver", version: "container-apiserver version 1.6.1 (build: release, commit: aa8d76b)", buildType: "release", commit: "aa8d76b")
+                    ? RuntimeComponentVersion(appName: "container-apiserver", version: "container-apiserver version 1.7.1 (build: release, commit: a15b460)", buildType: "release", commit: "a15b460")
                     : nil,
                 appRoot: simulatedInstallation.appRootPath,
                 installRoot: simulatedInstallation.installRootPath,
@@ -353,8 +353,8 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
     public func getSystemVersions() async throws -> [RuntimeComponentVersion] {
         try record("getSystemVersions")
         return [
-            RuntimeComponentVersion(appName: "container", version: "1.6.1", buildType: "release", commit: "aa8d76b"),
-            RuntimeComponentVersion(appName: "container-apiserver", version: "1.6.1", buildType: "release", commit: "aa8d76b")
+            RuntimeComponentVersion(appName: "container", version: "1.7.1", buildType: "release", commit: "a15b460"),
+            RuntimeComponentVersion(appName: "container-apiserver", version: "1.7.1", buildType: "release", commit: "a15b460")
         ]
     }
 
@@ -392,7 +392,7 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
     public func fetchSystemLogs(lastPeriod: String) async throws -> String {
         try record("fetchSystemLogs:\(lastPeriod)")
         return """
-        2026-10-16 10:00:01.102+0200 Info container-apiserver: [com.apple.container:APIServer] container-apiserver v1.6.1 initialized
+        2026-10-16 10:00:01.102+0200 Info container-apiserver: [com.apple.container:APIServer] container-apiserver v1.7.1 initialized
         2026-10-16 10:00:02.410+0200 Info container-network-vmnet: [com.apple.container:NetworkVmnetHelper] allocated subnet 192.168.64.0/24 [id=default]
         2026-10-16 10:01:12.008+0200 Info container-runtime-linux: [com.apple.container:RuntimeLinuxHelper] started container [uuid=nginx-ingress]
         """
@@ -935,7 +935,7 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
             simulatedBuilderStatus = BuilderStatusModel(
                 isRunning: true,
                 id: "buildkit",
-                imageReference: "ghcr.io/apple/container-builder-shim/builder:0.13.1",
+                imageReference: "ghcr.io/apple/container-builder-shim/builder:0.13.3",
                 state: "running",
                 ipAddress: "192.168.64.5",
                 cpus: cpus,

@@ -21,6 +21,7 @@ final class LiveImageLibraryPresetTests: XCTestCase {
         let cli = ContainerCLIClient()
         let existingVolumes = Set(try await cli.listVolumes().map(\.name))
         var failures: [String] = []
+        var results: [String] = []
         for item in presets {
             var req = item.buildDeployRequest(selectedTag: item.availableTags.first ?? "latest", defaultCPUs: 2, defaultMemoryMB: 1024)
             req.name = "lada-preset-" + item.name.replacingOccurrences(of: "[^a-z0-9-]", with: "-", options: .regularExpression)
@@ -31,11 +32,13 @@ final class LiveImageLibraryPresetTests: XCTestCase {
                 _ = try await cli.createOrRunContainer(request: req)
                 try await Task.sleep(for: .seconds(15))
                 let state = try await cli.inspectContainer(id: req.name).state
+                results.append("PRESET \(item.slug) \(req.imageReference): \(state.rawValue)")
                 if state != .running {
                     let logs = (try? await cli.fetchContainerLogs(id: req.name, bootLogs: false, tailLines: 15)) ?? ""
                     failures.append("\(item.slug): \(state.rawValue)\n\(logs)")
                 }
             } catch {
+                results.append("PRESET \(item.slug) \(req.imageReference): error")
                 failures.append("\(item.slug): \(error)")
             }
             try? await cli.deleteContainer(id: req.name, force: true)
@@ -43,6 +46,8 @@ final class LiveImageLibraryPresetTests: XCTestCase {
         for vol in try await cli.listVolumes().map(\.name) where vol.hasPrefix("lada-preset-") && !existingVolumes.contains(vol) {
             try? await cli.deleteVolume(name: vol)
         }
+        // One line per preset, for the compatibility notes.
+        print(results.joined(separator: "\n"))
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n---\n"))
     }
 }

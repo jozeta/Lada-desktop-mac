@@ -100,12 +100,12 @@ public enum ContainerConfigFile {
         return lines.joined(separator: eol)
     }
 
-    private static func lineEnding(of toml: String) -> String {
+    static func lineEnding(of toml: String) -> String {
         toml.contains("\r\n") ? "\r\n" : "\n"
     }
 
     /// `[name]` → `name` for a table header line (not `[[array]]`), nil for any other line.
-    private static func tableName(_ line: String) -> String? {
+    static func tableName(_ line: String) -> String? {
         var trimmed = line.trimmingCharacters(in: .whitespaces)
         if let hash = trimmed.firstIndex(of: "#") {
             trimmed = String(trimmed[..<hash]).trimmingCharacters(in: .whitespaces)

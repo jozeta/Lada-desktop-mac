@@ -155,6 +155,60 @@ extension AppState {
         }
     }
 
+    /// The `[container.dns]` defaults in the user's config.toml (empty when it has none or can't be read).
+    public func loadContainerDNSDefaults() -> ContainerDNSDefaults {
+        let target = containerConfigURL.resolvingSymlinksInPath()
+        guard let toml = try? String(contentsOf: target, encoding: .utf8) else { return ContainerDNSDefaults() }
+        return ContainerConfigFile.containerDNSDefaults(in: toml)
+    }
+
+    /// Writes the default DNS for containers to `[container.dns]` in config.toml, changing only
+    /// its nameservers, searchDomains and options lines. Containers created after the container
+    /// services restart get them (`dnsDefaultNeedsRestart`).
+    @discardableResult
+    public func saveContainerDNSDefaults(_ defaults: ContainerDNSDefaults) -> Bool {
+        if let problem = defaults.problem {
+            activeError = LadaError(category: .invalidConfiguration, explanation: problem,
+                                    suggestedRemediation: "Correct the value, then save again.", isRetryable: false)
+            return false
+        }
+        let url = containerConfigURL
+        let displayPath = url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+        let manual = "Put this in \(displayPath) by hand:\n" + ContainerConfigFile.containerDNSSnippet(defaults)
+            + "\nThen restart the container services."
+        let fm = FileManager.default
+        let target = url.resolvingSymlinksInPath()
+        do {
+            let exists = fm.fileExists(atPath: target.path)
+            let existing = exists ? try String(contentsOf: target, encoding: .utf8) : ""
+            if let reason = ContainerConfigFile.unsupportedContainerDNSLayout(in: existing) {
+                activeError = LadaError(
+                    category: .invalidConfiguration,
+                    explanation: "Låda didn't change \(displayPath): \(reason), so an automatic edit could leave the runtime unable to read it.",
+                    suggestedRemediation: manual, isRetryable: false)
+                return false
+            }
+            let updated = ContainerConfigFile.setContainerDNSDefaults(defaults, in: existing)
+            if updated != existing {
+                let mode = exists ? (try fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int) : nil
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try updated.write(to: target, atomically: true, encoding: .utf8)
+                if let mode { try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path) }
+            }
+            dnsDefaultNeedsRestart = true
+            recordActivity(category: "Runtime", title: "Default DNS for Containers Saved",
+                           detail: (defaults.isEmpty ? "Removed the default DNS for containers" : "Updated [container.dns]")
+                               + " in \(displayPath). Restart the container services; containers created afterwards use it.",
+                           redactedCommand: ContainerConfigFile.containerDNSSnippet(defaults))
+            return true
+        } catch {
+            activeError = LadaError(category: .permissionError,
+                                    explanation: "Couldn't update \(displayPath): \(error.localizedDescription)",
+                                    suggestedRemediation: manual, isRetryable: true)
+            return false
+        }
+    }
+
     public func presentCreateDNSDomain(suggested: String = "") {
         dnsDomainCreateDraft = suggested
     }

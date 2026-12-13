@@ -126,6 +126,37 @@ final class ViewSnapshotTests: XCTestCase {
                      size: CGSize(width: 1100, height: 1300))
     }
 
+    /// Settings → System & Runtime: Default DNS for Containers with saved values (container
+    /// 1.7.1), and greyed out on 1.7.0.
+    func testContainerDNSSnapshots() async throws {
+        _ = try outputDirectory()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lada-snap-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("config.toml")
+        try "[container.dns]\nnameservers = [\"1.1.1.1\", \"2606:4700:4700::1111\"]\nsearchDomains = [\"corp.example.com\"]\noptions = [\"ndots:2\", \"timeout:1\"]\n"
+            .write(to: url, atomically: true, encoding: .utf8)
+        let state = await makeAppState()
+        state.containerConfigURL = url
+        try snapshot(ContainerDNSDefaultsCard(appState: state).padding(20).frame(width: 760).nordicPageBackground(),
+                     name: "settings-runtime-container-dns", size: CGSize(width: 760, height: 560))
+        try snapshot(SettingsView(appState: state, initialTab: "runtime"), name: "settings-runtime-tall",
+                     size: CGSize(width: 1100, height: 1900))
+
+        let old = MockContainerRuntimeService()
+        let base = old.simulatedInstallation
+        old.simulatedInstallation = RuntimeInstallation(
+            isInstalled: true, executablePath: base.executablePath, installRootPath: base.installRootPath,
+            appRootPath: base.appRootPath, cliVersion: SemanticVersion(major: 1, minor: 7, patch: 0),
+            rawVersionString: "1.7.0", buildType: base.buildType, commitHash: base.commitHash,
+            helperPluginsPresent: true, defaultKernelInstalled: true, kernelBinaryPath: base.kernelBinaryPath)
+        let oldState = AppState(preferences: AppPreferences(), injectedService: old)
+        await oldState.refreshAll(isUserInitiated: false)
+        oldState.containerConfigURL = dir.appendingPathComponent("none.toml")
+        try snapshot(ContainerDNSDefaultsCard(appState: oldState).padding(20).frame(width: 760).nordicPageBackground(),
+                     name: "settings-runtime-container-dns-unsupported", size: CGSize(width: 760, height: 520))
+    }
+
     func testSettingsSnapshots() async throws {
         _ = try outputDirectory()
         let state = await makeAppState()

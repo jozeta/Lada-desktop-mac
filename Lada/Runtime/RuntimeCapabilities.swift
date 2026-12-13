@@ -42,6 +42,8 @@ public struct RuntimeCapabilities: Sendable, Codable, Equatable {
     public let systemDiskUsage: FeatureSupportState
     public let systemProperties: FeatureSupportState
     public let kubernetesClusters: FeatureSupportState
+    /// `[container.dns]` defaults in config.toml (apple/container#1614, first released in 1.7.1).
+    public let defaultContainerDNS: FeatureSupportState
 
     public init(
         detectedVersion: SemanticVersion?,
@@ -70,6 +72,7 @@ public struct RuntimeCapabilities: Sendable, Codable, Equatable {
             self.systemDiskUsage = .unsupported(reason: reason)
             self.systemProperties = .unsupported(reason: reason)
             self.kubernetesClusters = .unsupported(reason: reason)
+            self.defaultContainerDNS = .unsupported(reason: reason)
             return
         }
 
@@ -107,6 +110,12 @@ public struct RuntimeCapabilities: Sendable, Codable, Equatable {
         self.kubernetesClusters = .experimental(
             reason: "`container k8s` is an upstream experimental plugin."
         )
+        if let detectedVersion, detectedVersion >= SemanticVersion(major: 1, minor: 7, patch: 1) {
+            self.defaultContainerDNS = .supported
+        } else {
+            let have = detectedVersion.map { " (this Mac has \($0.major).\($0.minor).\($0.patch))" } ?? " (the version couldn't be read)"
+            self.defaultContainerDNS = .unsupported(reason: "Default DNS for containers needs container 1.7.1 or newer\(have).")
+        }
     }
 
     static let restartUnsupportedReason = "This `container` runtime has no `--restart` flag (`container run --help`), so Låda restarts containers itself while it runs."

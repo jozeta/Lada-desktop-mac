@@ -6,6 +6,22 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.27.0] - 2026-12-13
+
+### Added
+
+- Settings → System & Runtime → Default DNS for Containers (container 1.7.1+): nameservers,
+  search domains and resolver options, validated, with a preview of the `[container.dns]` table
+  Låda writes to config.toml (`nameservers`, `searchDomains`, `options`; `domain` and the rest of
+  the file are kept) and Restart Runtime Services; greyed out with the reason on older runtimes
+
+### Changed
+
+- Tested on container 1.7.1: README compatibility table updated from the 1.7.1 release notes
+  (Kubernetes cluster changes not supported, Time Machine exclusion, Kata 4.3.1 kernel), Mock
+  Sandbox reports 1.7.1, and parser tests use output captured from 1.7.1
+- The live Image Library preset check prints one result line per preset
+
 ## [1.26.1] - 2026-12-13
 
 ### Fixed

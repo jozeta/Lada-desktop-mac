@@ -297,6 +297,8 @@ public struct SettingsView: View {
             .padding(14)
             .nordicSurface()
 
+            ContainerDNSDefaultsCard(appState: appState)
+
             ThisMacCard(appState: appState)
 
             VStack(alignment: .leading, spacing: 8) {

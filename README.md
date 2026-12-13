@@ -4,18 +4,19 @@
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS%20Apple%20Silicon-black.svg)](#prerequisites)
 [![Swift: 6.0+](https://img.shields.io/badge/Swift-6.0%2B-F05138.svg)](#building-testing-and-packaging)
 
-**Låda** (Swedish for *"box"* or *"crate"*) is a native macOS desktop application written in Swift and SwiftUI for managing Apple's official [`container`](https://github.com/apple/container) runtime (`v1.5.0+`; tested against `v1.6.1`).
+**Låda** (Swedish for *"box"* or *"crate"*) is a native macOS desktop application written in Swift and SwiftUI for managing Apple's official [`container`](https://github.com/apple/container) runtime (`v1.5.0+`; tested against `v1.7.1`).
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.26.1** · [Changelog](CHANGELOG.md)
+**Version: 1.27.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.26.1
+## What's new in 1.27.0
 
-This section covers 1.17.0 to 1.26.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.27.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Default DNS for containers (1.27.0):** Settings → System & Runtime sets the nameservers, search domains and resolver options new containers get (`[container.dns]` in config.toml, container 1.7.1+), with a preview and a Restart Runtime Services button. Låda is now tested on container 1.7.1, and all 35 Image Library presets start on it.
 - **Fixes (1.26.1):** starting or stopping the container system updates the Dashboard, Settings, the menu-bar popover and every list at once, and the Refresh and Retry buttons always refresh.
 - **Activity is an audit log (1.26.0):** Activity is now saved on this Mac and kept across launches (30, 90 or 365 days or forever; 90 by default) instead of being cleared. Each entry is linked to the one before, so **Verify Log** shows whether anything was changed or removed. The page has search, period, category and result filters, and **Export** saves the shown entries as JSON Lines or CSV with secrets removed. See [Activity](#12-activity-audit-log).
 - **Fixes (1.25.3):** a deleted image leaves the Images list at once (before, it could stay until the next full refresh, and deleting it again failed); every change Låda makes refreshes the lists when it's done, and an older background refresh can no longer put back what was removed. The sidebar's Infrastructure group now comes before Library, and **Duplicate…** is also in the Virtual Machines list's and VM Overview's right-click menus.
@@ -188,6 +189,7 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 - **ⓘ Info Tips**: hover cards explain sections, settings and form fields across the app.
 - **Create Sheets**: networks, volumes, container machines and registry logins share one layout with live validation (duplicate names, overlapping subnets, sizes vs. free space), a command preview and plain-language hints.
 - **Appearance**: ten accent themes shown as swatches, light/dark/system, and an Interface Density setting (Compact: smaller controls, tighter panels and rows).
+- **Default DNS for Containers** (Settings → System & Runtime, container 1.7.1 or newer): nameservers (IPv4 or IPv6 addresses), search domains and resolver options (`rotate`, `ndots:2`, `timeout:1`…), separated by commas or spaces and checked as you type. A preview shows the `[container.dns]` table Låda writes to `~/.config/container/config.toml` (or `$XDG_CONFIG_HOME/container/config.toml`); Save changes only the `nameservers`, `searchDomains` and `options` lines and leaves `domain`, comments and other tables as they are (an empty field removes its line). The runtime reads the file when its services start, so restart them (**Restart Runtime Services**); containers created afterwards get these settings unless they pass their own `--dns` flags, and running containers keep theirs. Files Låda can't edit safely (dotted keys, inline tables, multi-line lists) are left alone, with the lines to add by hand. On older runtimes the card is greyed out and says which version is needed.
 - **DNS Domains** (Settings → Resources & DNS): list, create and delete local DNS domains, and choose the default domain. Creating or deleting one needs your Mac password: Låda opens Terminal, which runs `sudo container system dns create|delete <name>`, and then watches the domain list for up to 90 seconds. Make Default writes only `[dns] domain` in `~/.config/container/config.toml` (or `$XDG_CONFIG_HOME/container/config.toml` when that is set in Låda's own environment; a value only in your shell profile doesn't reach an app opened from the Dock) and offers to restart the runtime services, which read the file when they start. A symlinked file is edited at its target with its permissions kept. If `dns` is written in a form Låda doesn't edit safely (a dotted key such as `dns.domain = …`, an inline table, a quoted `["dns"]` header, mixed line endings), Låda leaves the file alone and shows the lines to change by hand.
 - **Error fixes**: common failures are explained in plain words with a fix button: create a missing DNS domain, start the container system, start the builder, pull a missing image, or find a free host port.
 - **About**: version, runtime and Mac details with Copy Version Info.
@@ -222,13 +224,14 @@ Nothing updates until a release with the zip is published on GitHub.
 
 ---
 
-## Upstream Runtime Compatibility (`apple/container` v1.6.1)
+## Upstream Runtime Compatibility (`apple/container` v1.7.1)
 
-| Capability | Upstream `container` 1.6.1 CLI / Service | Låda Support Status |
+| Capability | Upstream `container` 1.7.1 CLI / Service | Låda Support Status |
 |---|---|---|
 | **Host Baseline** | Apple silicon (`arm64`) + macOS 26+ | **Supported** — Verified by `RuntimeDiscoveryService` & `RuntimeHealthService` |
 | **System Lifecycle** | `container system start \| stop \| status \| version \| df \| logs \| property \| dns \| kernel` | **Supported** — Dashboard, Setup Wizard, Menu Bar Popover, and Settings → System & Runtime |
 | **Local DNS Domains** | `container system dns list \| create \| delete` (create and delete need administrator rights); default domain in `config.toml` `[dns] domain` (`system property set` was removed in 1.0.0) | **Supported** — Settings → Resources & DNS; create and delete run with `sudo` in Terminal.app, Låda never holds the password |
+| **Default DNS for Containers** | `config.toml` `[container.dns]`: `nameservers`, `searchDomains`, `options` (1.7.1+, apple/container#1614), used by `container run`, `container build` and `container builder start` when no `--dns`, `--dns-search` or `--dns-option` is given; read when the container services start | **Supported (1.7.1+)** — Settings → System & Runtime → Default DNS for Containers: validated fields, a TOML preview, Save (only these three keys change; `domain` and the rest of the file stay as they are) and Restart Runtime Services. Greyed out, with the reason, on older runtimes |
 | **Container Lifecycle** | `container run \| create \| start \| stop \| kill \| delete \| clean \| prune \| ls \| inspect \| logs \| stats \| exec \| export` (Låda's Restart is `stop` + `start`; upstream has no `restart`) | **Supported** — Container table with stack groups, creation wizard, 8-tab inspector, live command preview, Kill submenu with signal choice, Inspect JSON sheet |
 | **In-Container File Browser** | `container copy` for transfers; `container exec` (no shell) for `ls`, `mkdir`, `rm`, `stat` | **Supported** — Directory browser, editor for text files up to 1 MiB (keeps mode and owner on save), byte-exact upload and download |
 | **Multi-Container Stacks** | `docker-compose.yml` / `compose.yaml` orchestration | **Supported** — Topological service ordering, `build:`, `healthcheck` with `service_healthy` waits (via `container exec`), `env_file`, named volumes, a `<project>_default` network per stack on macOS 26+, service names as DNS aliases (needs a default DNS domain for single-label names) |
@@ -241,12 +244,12 @@ Nothing updates until a release with the zip is published on GitHub.
 | **Container Machines** | `container machine list \| create \| inspect \| stop \| delete \| set \| set-default \| logs \| run` (start = `machine run … true`); `machine.*` defaults from `system property list`; `stats`, `exec` and `copy` on the machine's `containerId` | **Supported** — Inspector with live charts, login-shell terminal, file browser, logs, settings (save and restart), Terminal.app |
 | **OCI Registries** | `container registry login --password-stdin \| logout \| list` | **Supported** — macOS Keychain (`Security.framework`) credential storage + stdin piping (never passed in CLI argv) |
 | **Nested Virtualization** | `--virtualization` (`CONFIG_KVM=y` on Apple silicon M3+) | **Supported (Hardware-Gated)** — Automatically enabled on M3/M4/M5 chips; explained when unavailable |
-| **Path Masking** | `--masked-path`, `--read-only-path` | **Experimental** — Clearly badged as experimental in `container` 1.6.1 |
+| **Path Masking** | `--masked-path`, `--read-only-path` | **Experimental** — Clearly badged as experimental since `container` 1.5.0 |
 | **Runtime Health** | `container system status`, `system version` | **Supported** — Flags a CLI/API-server version mismatch (e.g. after upgrading without restarting services) with a Restart Services action, and runtimes older than 1.6.0 for GHSA-vgrw-36j7-r93w and GHSA-fqxg-rrf3-358v |
-| **Kubernetes Clusters** | `container cluster create \| list \| delete \| load-image \| write-config` (experimental, 1.6.1) | **Not yet supported** |
+| **Kubernetes Clusters** | `container cluster create \| list \| delete \| write-config` (experimental; 1.7.1 adds `--shared-image-store` and worker `--workers count=,cpus=,memory=`, removes `load-image`, shows one row per cluster in `list`, and container lifecycle commands no longer act on cluster nodes) | **Not supported** — Låda doesn't manage clusters; cluster node containers are left alone |
 | **Commit** | `container commit <id> <reference>` (1.6.0+) | **Supported** — "Save as Image…" on the container menu and inspector, gated on runtime 1.6.0+ |
-| **Runtime 1.7.1** | Tested on 1.6.1; 1.7.1 changes (from its release notes): `container stats` JSON gains `cpuUtilization`, default DNS settings in `config.toml`, Kubernetes `cluster` CLI changes, container data excluded from Time Machine. Outbound TCP on `--internal` networks still works up to 1.7.1 (apple/container #2062) | **Partly supported** — Låda uses `cpuUtilization` when present and falls back to CPU time deltas; the other changes are not used yet |
-| **Restart Policies** | `--restart` (not in 1.6.1; apple/container#286) | **Supervised by Låda** — Låda restarts containers itself (backoff 2–60 s, gives up after 5 restarts in 10 minutes). `--restart` is passed only when `container run --help` lists it, and blocked by `ValidationUtils` otherwise |
+| **Runtime 1.7.1** | Tested on 1.7.1. From its release notes: `container stats` JSON gains `cpuUtilization`; image snapshots and container filesystems are excluded from Time Machine; the default kernel is Kata 4.3.1 (`vmlinux-6.18.56-208-debug`, `container system kernel set --recommended`); Containerization 0.54.0 and vminit 0.54.0; builder shim 0.13.3 and `container build` fixes; default DNS in `config.toml` (row above). Outbound TCP on `--internal` networks still works up to 1.7.1 (apple/container #2062) | **Supported** — Låda uses `cpuUtilization` when present (falls back to CPU time deltas), shows the kernel and builder image the runtime reports, and needs nothing for the Time Machine exclusion. All 35 Image Library presets start and keep running on 1.7.1 (`LADA_LIVE_PRESETS=all`) |
+| **Restart Policies** | `--restart` (not in 1.6.1 or 1.7.1; apple/container#286) | **Supervised by Låda** — Låda restarts containers itself (backoff 2–60 s, gives up after 5 restarts in 10 minutes). `--restart` is passed only when `container run --help` lists it, and blocked by `ValidationUtils` otherwise |
 
 ---
 
