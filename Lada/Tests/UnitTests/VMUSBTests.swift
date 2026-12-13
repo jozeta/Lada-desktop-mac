@@ -199,16 +199,6 @@ final class VMUSBTests: XCTestCase {
         XCTAssertEqual(VMUSBDrive(id: UUID(), path: "/a/stick.img", readOnly: false).title, "stick.img")
     }
 
-    /// macOS 27 adds physical USB passthrough, but only for apps signed with Apple's restricted
-    /// USB accessory entitlement (an ad-hoc build carrying it is killed; without it devices can't be listed).
-    func testPassthroughNoteFollowsTheMacOSVersion() {
-        XCTAssertEqual(VMUSBRules.passthroughNote(macOSMajor: 26),
-                       "Physical USB devices aren't supported by Apple's Virtualization framework before macOS 27.")
-        XCTAssertEqual(VMUSBRules.passthroughNote(macOSMajor: 27),
-                       "Physical USB devices need Apple's USB accessory entitlement in a signed release: not available in this build.")
-        XCTAssertEqual(VMUSBRules.passthroughNote(macOSMajor: 28), VMUSBRules.passthroughNote(macOSMajor: 27))
-    }
-
     // MARK: Mock service
 
     @MainActor

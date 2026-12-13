@@ -2,22 +2,30 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The display window's USB menu: attach a disk image as a USB drive, eject attached drives.
-/// Physical USB devices can't be passed through (the Virtualization framework has no API for it).
+/// The display window's USB menu: attach a disk image as a USB drive, eject attached drives, and
+/// pass physical USB devices the user allowed for Låda through to the VM (macOS 27, with Apple's
+/// "Claim USB Accessory" capability; otherwise the menu says what is missing).
 struct VMUSBMenu: View {
     @ObservedObject var appState: AppState
     let vm: VMSummary
 
     var body: some View {
+        let count = vm.usbDrives.count + vm.passthroughDevices.count
         Menu {
             VMUSBMenuItems(appState: appState, vm: vm)
         } label: {
-            Label(vm.usbDrives.isEmpty ? "USB" : "USB (\(vm.usbDrives.count))", systemImage: "externaldrive")
+            Label(count == 0 ? "USB" : "USB (\(count))", systemImage: "externaldrive")
         }
-        .help(vm.usbDrives.isEmpty
-              ? "Disk images as USB drives"
-              : "\(vm.usbDrives.count) USB drive\(vm.usbDrives.count == 1 ? "" : "s") attached: \(vm.usbDrives.map(\.title).joined(separator: ", "))")
+        .help(help)
         .accessibilityIdentifier(AccessibilityID.vmDisplayUSBMenu)
+        // Asks the system for the allowed devices once (nothing happens without the capability).
+        .task { appState.usbAccessories.start() }
+    }
+
+    private var help: String {
+        let attached = vm.usbDrives.map(\.title) + vm.passthroughDevices.map(\.title)
+        guard !attached.isEmpty else { return "Disk images as USB drives, and USB devices" }
+        return "Attached: \(attached.joined(separator: ", "))"
     }
 }
 
@@ -43,8 +51,56 @@ struct VMUSBMenuItems: View {
                 }
             }
         }
-        Section {
-            Text(VMUSBRules.passthroughNote())
+        let source = appState.usbAccessories
+        let menu = VMUSBDeviceMenu.make(vm: vm, machines: appState.virtualMachines.machines,
+                                        availability: source.availability, accessories: source.accessories)
+        Section("USB Devices") {
+            ForEach(menu.rows) { row in
+                Button(row.label) { act(row, connected: source.accessories) }
+                    .disabled(!row.enabled)
+                    .accessibilityIdentifier(Self.identifier(row.action))
+            }
+            if let message = menu.message {
+                Text(message).accessibilityIdentifier(AccessibilityID.vmDisplayUSBDeviceMessage)
+            }
+            if let hint = menu.hint { Text(hint) }
+        }
+    }
+
+    static func identifier(_ action: VMUSBDeviceMenu.Action) -> String {
+        switch action {
+        case .attach: return AccessibilityID.vmDisplayUSBDeviceAttach
+        case .detach: return AccessibilityID.vmDisplayUSBDeviceDetach
+        case .inUse: return AccessibilityID.vmDisplayUSBDeviceInUse
+        }
+    }
+
+    private func act(_ row: VMUSBDeviceMenu.Row, connected: [USBAccessory]) {
+        let service = appState.virtualMachines
+        let id = vm.id
+        let name = vm.name
+        let device = row.device
+        switch row.action {
+        case .attach:
+            Task {
+                await VMActions.run(appState, "Attach USB device to VM \(name)") {
+                    if let vm = service.machine(id),
+                       let problem = VMUSBDeviceRules.attachProblem(vm, device: device, machines: service.machines, connected: connected) {
+                        throw VMErrors.failure(problem)
+                    }
+                    try await service.attachUSBDevice(id: id, device: device)
+                    return "Attached “\(device.title)” to “\(name)”."
+                }
+            }
+        case .detach:
+            Task {
+                await VMActions.run(appState, "Detach USB device from VM \(name)") {
+                    try await service.detachUSBDevice(id: id, deviceID: device.id)
+                    return "Gave “\(device.title)” back to the Mac from “\(name)”."
+                }
+            }
+        case .inUse:
+            break
         }
     }
 

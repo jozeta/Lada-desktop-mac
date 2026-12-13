@@ -143,6 +143,28 @@ public final class MockVirtualMachineService: VirtualMachineService {
         update(id) { $0.usbDrives.removeAll { $0.id == driveID } }
     }
 
+    public func attachUSBDevice(id: UUID, device: USBAccessory) async throws {
+        let vm = try existing(id)
+        if let problem = VMUSBDeviceRules.attachProblem(vm, device: device, machines: machines) { throw VMErrors.failure(problem) }
+        update(id) { $0.passthroughDevices.append(device) }
+    }
+
+    public func detachUSBDevice(id: UUID, deviceID: UInt64) async throws {
+        let vm = try existing(id)
+        if let problem = VMUSBDeviceRules.detachProblem(vm, deviceID: deviceID) { throw VMErrors.failure(problem) }
+        update(id) { $0.passthroughDevices.removeAll { $0.id == deviceID } }
+    }
+
+    public func usbAccessoryDisconnected(_ deviceID: UInt64) {
+        for vm in machines {
+            guard let device = vm.passthroughDevices.first(where: { $0.id == deviceID }) else { continue }
+            update(vm.id) {
+                $0.passthroughDevices.removeAll { $0.id == deviceID }
+                $0.note = VMUSBDeviceRules.disconnectedNote(device: device.title, vm: vm.name)
+            }
+        }
+    }
+
     public func pause(id: UUID) async throws {
         try transition(id, from: [.running], to: .paused, action: "pause")
     }
@@ -153,11 +175,13 @@ public final class MockVirtualMachineService: VirtualMachineService {
     }
 
     public func saveAndStop(id: UUID) async throws {
+        if let vm = machine(id), let problem = VMUSBRules.saveProblem(vm) { throw VMErrors.failure(problem, remedy: VMUSBRules.pausedSaveRemedy) }
         let hadDrives = machine(id)?.usbDrives.isEmpty == false
+        let hadDevices = machine(id)?.passthroughDevices.isEmpty == false
         try transition(id, from: [.running, .paused], to: .stopped, action: "save")
         update(id) {
             $0.hasSavedState = true
-            if hadDrives { $0.note = VMUSBRules.ejectedBeforeSaving }
+            if let note = VMUSBRules.savedNote(drives: hadDrives, devices: hadDevices) { $0.note = note }
         }
     }
 
@@ -412,6 +436,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
             $0.state = to
             if to == .stopped {
                 $0.usbDrives = []
+                $0.passthroughDevices = []
                 $0.usbRestartNeeded = false
             }
         }

@@ -376,15 +376,16 @@ public struct VirtualMachinesView: View {
 @MainActor
 enum VMActions {
     /// Before Save State and Stop: true when nothing writable would be unplugged, or the user
-    /// agreed to eject the writable USB drives (`VMUSBRules.saveConfirmation`).
+    /// agreed to eject the writable USB drives and disconnect USB devices (`VMUSBRules.saveConfirmation`).
     @MainActor
     static func confirmSave(_ vm: VMSummary) -> Bool {
-        guard let question = VMUSBRules.saveConfirmation(vm) else { return true }
+        // A refused save (`VMUSBRules.saveProblem`) unplugs nothing: its error says why, no question first.
+        guard VMUSBRules.saveProblem(vm) == nil, let question = VMUSBRules.saveConfirmation(vm) else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = question
-        alert.informativeText = "Saving the state unplugs the virtual machine's USB drives."
-        alert.addButton(withTitle: "Eject and Save")
+        alert.informativeText = "Saving the state unplugs the virtual machine's USB drives and devices."
+        alert.addButton(withTitle: vm.passthroughDevices.isEmpty ? "Eject and Save" : "Disconnect and Save")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }

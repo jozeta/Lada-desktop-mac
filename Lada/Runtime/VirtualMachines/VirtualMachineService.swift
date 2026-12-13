@@ -59,10 +59,20 @@ public protocol VirtualMachineService: AnyObject {
     // MARK: USB drives (VMUSB.swift; `VMSummary.usbDrives` lists each VM's)
 
     /// Attaches a disk image to a running VM as a USB drive, hot-plugged. Refused per
-    /// `VMUSBRules.attachProblem`. Physical USB devices can't be passed through.
+    /// `VMUSBRules.attachProblem`.
     func attachUSBDrive(id: UUID, path: String, readOnly: Bool) async throws -> VMUSBDrive
     /// Unplugs an attached drive (the guest should eject it first, as with a real USB stick).
     func ejectUSBDrive(id: UUID, driveID: UUID) async throws
+    // MARK: USB devices (USBAccessories/; `VMSummary.passthroughDevices` lists each VM's)
+
+    /// Passes a physical USB device the user allowed for Låda through to a running VM (macOS 27,
+    /// hot-plugged). Refused per `VMUSBDeviceRules.attachProblem`: one VM per device.
+    func attachUSBDevice(id: UUID, device: USBAccessory) async throws
+    /// Gives the device back to the Mac.
+    func detachUSBDevice(id: UUID, deviceID: UInt64) async throws
+    /// The device left the Mac (unplugged, or taken back by the system): every VM that had it
+    /// loses it, with a note saying so. Never fails.
+    func usbAccessoryDisconnected(_ deviceID: UInt64)
     // MARK: Snapshots (VMSnapshot.swift; `VMSummary.snapshots` holds each VM's tree)
 
     /// Takes a snapshot under the current state. Stopped VMs: APFS clones of the bundle's files (and

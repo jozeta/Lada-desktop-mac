@@ -552,10 +552,13 @@ struct VMStopMenu: View {
         Menu {
             Button("Save State and Stop") {
                 guard VMActions.confirmSave(service.machine(vm.id) ?? vm) else { return }
-                let hadDrives = !vm.usbDrives.isEmpty
+                let current = service.machine(vm.id) ?? vm
+                let hadDrives = !current.usbDrives.isEmpty
+                let hadDevices = !current.passthroughDevices.isEmpty
                 Task { await VMActions.run(appState, "Save VM \(vm.name)") {
                     try await service.saveAndStop(id: vm.id)
                     return "Saved the state of “\(vm.name)”; Start resumes it." + (hadDrives ? " Its USB drives were ejected first." : "")
+                        + (hadDevices ? " Its USB devices were disconnected first." : "")
                 } }
             }
             .disabled(!(vm.state == .running || vm.state == .paused))

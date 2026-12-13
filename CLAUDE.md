@@ -86,6 +86,11 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   ssh master may still hold the pipe) and closes it once, under the stream's read lock. Past the
   output cap a stream stops reading at once and the command gets SIGTERM, then SIGKILL after 1 s.
   Tests use `MockVMProcessReader` and `MockVMGuestShell`; never connect to a real guest in tests.
+  USB device passthrough (`Runtime/VirtualMachines/USBAccessories/`, macOS 27): `USBAccessorySource`
+  (`LiveUSBAccessorySource` on AccessoryAccess, only after `USBAccessoryEntitlement` finds the
+  restricted entitlement, which is never in `Lada.entitlements`; `MockUSBAccessorySource` in tests)
+  lists devices the user allowed in the Accessory Access menu; `VMUSBDeviceRules` (one VM per
+  device, running VMs only) and `VMUSBDeviceMenu` feed the USB menu; never touch a real device in tests.
 - **Exception: Terminal scripts.** For commands that need an administrator
   (`container system dns create|delete`), `PrivilegedCommandScript` writes a `sudo` `.command`
   script (mode 0700, in a private 0700 temp folder) and `AppState.privilegedScriptLauncher` hands

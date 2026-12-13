@@ -6,6 +6,27 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.35.0] - 2026-12-13
+
+### Added
+
+- Physical USB devices pass through to running VMs on macOS 27: the display window's USB menu lists
+  the devices allowed for Låda in the system's Accessory Access menu, with Attach and Detach. A
+  device goes to one VM at a time (others show which VM has it); one unplugged from the Mac, or
+  taken back in the Accessory Access menu, leaves the VM with a note (and if detaching it fails,
+  the note says the VM may still hold it). Save State and Stop disconnects devices first (asking
+  first), then ejects drives, and says so; if a drive then can't be ejected, the devices stay
+  disconnected, and the error names them. Saving a paused VM that holds devices is refused before
+  anything is unplugged (resume it, then detach the devices or save it; or Force Stop it), and the
+  Save & Quit question names such VMs up front. USB operations on one VM run one at a time. Take Snapshot waits until
+  devices are detached. If the system refuses to list devices, Låda asks again the next time the
+  USB menu appears. Needs Apple's "Claim USB Accessory" capability and a provisioning profile;
+  without them the menu says what to enable (see the README)
+
+### Fixed
+
+- A VM list refresh no longer forgets the USB drives attached to a running VM
+
 ## [1.34.10] - 2026-12-13
 
 ### Changed

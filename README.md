@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.34.10** · [Changelog](CHANGELOG.md)
+**Version: 1.35.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.34.10
+## What's new in 1.35.0
 
-This section covers 1.17.0 to 1.34.10; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.35.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **1.35.0:** physical USB devices (macOS 27): allow a device from the Accessory Access menu, then attach it to a running VM from its USB menu (needs the Claim USB Accessory capability, see below).
 - **1.34.10:** the New VM wizard asks for the name first; Delete VM no longer fails on a Quick Install volume that can't be deleted; a damaged VM folder that still holds one says so; finish notes keep the guest's error and name leftover files after a failed restore.
 - **Fixes (1.34.9):** a finished install whose Quick Install volume can't be deleted says it finished and what is left, and scans leave damaged bundles alone.
 - **Fixes (1.34.8):** leftover Quick Install files are retried and reported on every scan (the warning goes once they are gone), and a cancelled SSH read is never a failure; a command cancelled before launch never starts, one cancelled while launching is stopped at once.
@@ -131,7 +132,8 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 - **Duplicate…:** in a VM's ⋯ menu, the VM list's right-click menu and each VM Overview row's right-click menu. It copies a shut-down VM under a new name (Låda suggests "<name> copy", numbered if that is taken) as an APFS clone, so the copy takes almost no space at first; for a running, paused or unreadable VM it is unavailable and says why.
 - **Folders:** **New Folder** in the Virtual Machines list adds a folder and lets you name it at once (double-click a folder or use its right-click **Rename…** later; names are unique, ignoring case, up to 64 characters). Drag a VM onto a folder to move it in, onto **Not in a Folder** to take it out, or onto another VM to put it just above that one (in a folder or at the top level); a dashed outline shows where it will go. A VM's right-click menu also has **Move to Folder** and **Remove from Folder**. Each folder shows how many VMs it holds and how many run, and its arrow collapses or expands it. **Delete Folder** removes only the folder: its VMs move to the top level. A VM leaves its folder only when Låda deletes it (a VM missing from one scan keeps its place), and a duplicate joins its original's folder. A damaged folder file is kept as `VMFolders.damaged-<time>.json` and the list starts without folders. VM Overview lists the VMs under their folder names too. One level of folders; a VM is in at most one. Saved in `~/Library/Application Support/Lada/VMFolders.json` (the Mock Sandbox keeps folders in memory only).
 - **Display window:** a running VM's screen opens in its own window with a compact toolbar: **Configure…** (the VM's settings, read-only while it runs), **Take Snapshot**, **USB**, **Pause/Resume** and the stop menu (Save State and Stop, Shut Down, Force Stop).
-- **USB drives from disk images:** the display window's **USB** menu → **Attach Disk Image…** picks an `.img`, `.iso`, `.dmg` or `.raw` file and plugs it into the running VM as a USB drive; **Read-only** (on by default) keeps the VM from changing the image. Attached drives are listed with **Eject** (eject it in the guest first, as with a real USB stick). Only raw images work: a compressed `.dmg` is refused with the framework's error. A file already attached to a VM is refused. Physical USB devices (sticks, keyboards, phones) aren't passed through: Apple's Virtualization framework supports it only from macOS 27, and only for apps signed with Apple's restricted USB accessory entitlement, which this build doesn't have (the menu says which applies). VMs get their USB port when they boot; a VM resumed from a state saved by Låda 1.30 or earlier has none until it is shut down and started again (the menu says so). **Save State and Stop** ejects the drives first (it asks first when a drive is writable, and the Save & Quit question names such drives), and **Take Snapshot** waits until they are ejected. A VM's installer ISO and images in Låda's VM Library attach only read-only (Låda offers that instead), and no file inside a VM's folder attaches at all.
+- **USB drives from disk images:** the display window's **USB** menu → **Attach Disk Image…** picks an `.img`, `.iso`, `.dmg` or `.raw` file and plugs it into the running VM as a USB drive; **Read-only** (on by default) keeps the VM from changing the image. Attached drives are listed with **Eject** (eject it in the guest first, as with a real USB stick). Only raw images work: a compressed `.dmg` is refused with the framework's error. A file already attached to a VM is refused. VMs get their USB port when they boot; a VM resumed from a state saved by Låda 1.30 or earlier has none until it is shut down and started again (the menu says so). **Save State and Stop** ejects the drives first (it asks first when a drive is writable, and the Save & Quit question names such drives), and **Take Snapshot** waits until they are ejected. A VM's installer ISO and images in Låda's VM Library attach only read-only (Låda offers that instead), and no file inside a VM's folder attaches at all.
+- **USB devices (macOS 27):** physical USB devices (sticks, keyboards, phones, serial adapters) can be passed through to a running VM. First allow the device for Låda from the system's **Accessory Access** menu in the menu bar: Låda only sees devices allowed there and never captures one on its own. The display window's **USB** menu then lists them under **USB Devices** by the name and vendor:product ID the device reports, with **Attach** (the VM captures it; the Mac can't use it meanwhile) and **Detach** (gives it back to the Mac). A device is attached to one VM at a time: in another VM's menu it shows which VM has it. A device unplugged from the Mac leaves the VM, and the VM's note says so. **Save State and Stop** disconnects attached devices first (it asks first, and the Save & Quit question names them), as a restored state comes back without them; a paused VM holding devices can't be saved until it is resumed (then detach the devices or save it; or Force Stop it), and the Save & Quit question names such VMs; **Take Snapshot** waits until they are detached; shutting the VM down gives them back to the Mac. This needs macOS 27 and a Låda signed with Apple's restricted **Claim USB Accessory** capability (see [USB device passthrough: signing](#usb-device-passthrough-signing)); without it the menu explains what's missing instead of listing devices, and disk images as USB drives still work.
 - **VM Overview:** tiles (running VMs, macOS VMs, allocated vCPUs and memory, disk use), **Live VM Performance** charts for all running VMs together (CPU, memory, network, disk; every 2 seconds for the last 5 minutes, with peak and average and a hover readout), every VM with its live CPU and memory next to its settings, things that need attention and recent VM activity. CPU, memory and disk are measured on each VM's process on this Mac: macOS runs every VM in its own `com.apple.Virtualization.VirtualMachine` process, which Låda reads with libproc (CPU time, memory footprint, disk reads and writes). Låda tells its VMs' processes from other apps' by the app macOS records as responsible for them, and which process is which VM by when Låda started the VM; VMs whose processes can't be told apart count only in the total (the page says so). Network is measured inside the guests over SSH. Numbers are read only while VM Overview or a VM page is on screen, over one SSH connection per VM that closes 30 seconds after the last read or when the VM stops (sampling stops 3 seconds after the last VM view closes).
 - **A VM's page** has six tabs: **Overview** (its process on this Mac: CPU as a share of its vCPUs, memory, disk; and **In the Guest**: Linux's own CPU, memory, network and disk from `/proc`, read over SSH), **Terminal** (a login shell over SSH in Låda's terminal), **Files** (the container file browser over SSH: browse, edit, upload, download, new folder, delete; copies use `scp`), **Logs** (the serial console log, when **Console log** is on), **Settings** (the settings, Guest Access and the guest commands) and **Snapshots**.
 - **Guest access (SSH):** Låda logs in as the VM's guest user with its own key (`~/Library/Application Support/Lada/SSH/id_ed25519`). Quick Install sets the user and installs the key; for a manual install, set the user in **Configure… → Guest Access** (user, SSH port, default 22; editable at any time, also while the VM runs), click **Copy Låda's Public Key** and add the line to the user's `~/.ssh/authorized_keys` in the guest. Every connection uses only that key (no SSH agent, no `~/.ssh/config`), never asks for a password, and checks the guest's host key against Låda's own `known_hosts` (in the same folder), stored per VM: the first key is accepted, a changed one is refused until you click **Forget Host Key**. When SSH isn't available the tabs say why: no user set, no address yet (Låda reads it from macOS's NAT leases), no network, the guest refused the key, no SSH server, the guest doesn't answer, or the host key changed. Guest numbers need Linux; a macOS guest with Remote Login on gets Terminal and Files only.
@@ -479,6 +481,33 @@ chmod +x Scripts/package-app.sh
 ./Scripts/package-app.sh
 open "build/Lada.app"
 ```
+
+### USB device passthrough: signing
+
+Passing physical USB devices through to VMs uses Apple's AccessoryAccess framework (macOS 27), which
+only works in an app signed with the restricted `com.apple.developer.accessory-access.usb`
+entitlement. Låda checks the running binary for it and, while it is missing, the USB menu explains
+what to enable instead of listing devices. The entitlement is deliberately **not** in
+`Lada/Resources/Lada.entitlements`: `Scripts/sign-debug.sh` and `Scripts/package-app.sh` sign with that
+file, and a restricted entitlement without a matching provisioning profile stops the app from
+launching. To enable it:
+
+1. In the Apple Developer account (Certificates, Identifiers & Profiles → Identifiers), open Låda's
+   App ID (its bundle identifier from `Lada/Resources/Info.plist`) and enable the **Claim USB
+   Accessory** capability (Apple may have to approve the request first).
+2. Create a **Developer ID** provisioning profile for that App ID that includes the capability, and
+   download it.
+3. Embed it in the app as `Lada.app/Contents/embedded.provisionprofile`.
+4. Sign with an entitlements file that adds, next to the ones in `Lada.entitlements`:
+   ```xml
+   <key>com.apple.developer.accessory-access.usb</key>
+   <true/>
+   <key>com.apple.application-identifier</key>
+   <string>TEAMID.your.bundle.identifier</string>
+   <key>com.apple.developer.team-identifier</key>
+   <string>TEAMID</string>
+   ```
+   using the same Developer ID Application certificate as the profile, then notarize as usual.
 
 ---
 

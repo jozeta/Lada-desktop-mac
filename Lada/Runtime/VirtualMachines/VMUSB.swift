@@ -18,18 +18,10 @@ public struct VMUSBDrive: Identifiable, Equatable, Sendable {
     public var title: String { readOnly ? "\(name) (read-only)" : name }
 }
 
-/// When a disk image may be attached as a USB drive, in plain words.
+/// When a disk image may be attached as a USB drive, in plain words (physical USB devices:
+/// `VMUSBDeviceRules`).
 public enum VMUSBRules {
     public static let imageExtensions = ["img", "iso", "dmg", "raw"]
-    /// Physical USB passthrough: macOS 27 adds it (`VZUSBPassthroughDevice`), but only for apps
-    /// signed with Apple's restricted `com.apple.developer.accessory-access.usb` entitlement, which
-    /// this build doesn't have.
-    public static func passthroughNote(macOSMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> String {
-        macOSMajor >= 27
-            ? "Physical USB devices need Apple's USB accessory entitlement in a signed release: not available in this build."
-            : "Physical USB devices aren't supported by Apple's Virtualization framework before macOS 27."
-    }
-
     /// The configurations `start` tries when restoring a saved state: with the USB controller,
     /// then without. The framework restores a state only into the configuration it was saved
     /// with ("invalid argument" otherwise), and states saved before Låda 1.31 have no controller.
@@ -37,6 +29,46 @@ public enum VMUSBRules {
 
     /// Save & Quit unplugs the drives first: a restored state comes back without them.
     public static let ejectedBeforeSaving = "USB drives were ejected before the state was saved."
+
+    /// Why Save State is refused before anything is unplugged, or nil: a paused VM can't give its
+    /// passthrough devices back (Låda detaches them only while it runs). Stop and Force Stop still work.
+    public static func saveProblem(_ vm: VMSummary) -> String? {
+        guard vm.state == .paused, !vm.passthroughDevices.isEmpty else { return nil }
+        return "“\(vm.name)” is paused with USB devices attached, so its state can't be saved."
+    }
+
+    /// What works instead (Detach is refused while paused; Force Stop always works).
+    public static let pausedSaveRemedy = "Resume it, then detach the devices or save it; or Force Stop it."
+
+    /// The Save & Quit (or Restart) question's line about paused VMs that hold devices, or nil.
+    public static func pausedQuitWarning(_ machines: [VMSummary], verb: String) -> String? {
+        let paused = machines.filter { saveProblem($0) != nil }
+        guard !paused.isEmpty else { return nil }
+        let one = paused.count == 1
+        return "\(listed(paused.map { "“\($0.name)”" })) \(one ? "is" : "are") paused with USB devices attached, "
+            + "so Save & \(verb) can't save \(one ? "it" : "them"). "
+            + "Cancel, resume \(one ? "it" : "them") and detach the devices first, or choose Stop & \(verb)."
+    }
+
+    /// Save State disconnected the devices, then a drive couldn't be ejected.
+    public static func drivesFailedAfterDevices(devices: [String], vm: String, reason: String) -> String {
+        let one = devices.count == 1
+        return "\(listed(devices.map { "“\($0)”" })) \(one ? "was" : "were") disconnected from “\(vm)”, "
+            + "but its USB drives couldn't be ejected: \(LiveVirtualMachineService.sentence(reason)) "
+            + "Attach the \(one ? "device" : "devices") again if you keep the VM running."
+    }
+
+    /// The note after Save State unplugged drives and/or passthrough devices (a restored state
+    /// comes back without either), or nil when nothing was attached.
+    public static func savedNote(drives: Bool, devices: Bool) -> String? {
+        switch (drives, devices) {
+        case (false, false): return nil
+        case (true, false): return ejectedBeforeSaving
+        case (false, true): return "USB devices were disconnected before the state was saved; attach them again after it starts."
+        case (true, true):
+            return "USB drives were ejected and USB devices disconnected before the state was saved; attach them again after it starts."
+        }
+    }
 
     /// The VM resumed from a state saved without a USB controller.
     public static func restartNeeded(_ name: String) -> String {
@@ -148,21 +180,40 @@ public enum VMUSBRules {
 
     public static func writableDrives(_ vm: VMSummary) -> [VMUSBDrive] { vm.usbDrives.filter { !$0.readOnly } }
 
-    /// The question before Save State and Stop unplugs writable drives, or nil when there are none
-    /// (read-only drives are ejected without asking).
+    /// The question before Save State and Stop unplugs writable drives or passthrough devices, or
+    /// nil when there are none (read-only drives are ejected without asking).
     public static func saveConfirmation(_ vm: VMSummary) -> String? {
+        var parts: [String] = []
         let writable = writableDrives(vm)
-        guard !writable.isEmpty else { return nil }
-        let names = listed(writable.map { "“\($0.name)”" })
-        return "Eject \(names) from “\(vm.name)”? Unwritten data in the guest may be lost: eject \(writable.count == 1 ? "it" : "them") in the guest first."
+        if !writable.isEmpty {
+            let names = listed(writable.map { "“\($0.name)”" })
+            parts.append("Eject \(names) from “\(vm.name)”? Unwritten data in the guest may be lost: eject \(writable.count == 1 ? "it" : "them") in the guest first.")
+        }
+        let devices = vm.passthroughDevices
+        if !devices.isEmpty {
+            let names = listed(devices.map { "“\($0.title)”" })
+            parts.append("Disconnect \(names) from “\(vm.name)”? The guest loses \(devices.count == 1 ? "it" : "them") until you attach "
+                + "\(devices.count == 1 ? "it" : "them") again: finish what \(devices.count == 1 ? "it is" : "they are") doing first.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    /// The line the Save & Quit (or restart) question adds when saving would unplug writable drives.
+    /// The lines the Save & Quit (or restart) question adds when saving would unplug writable
+    /// drives or passthrough devices.
     public static func quitWarning(_ machines: [VMSummary]) -> String? {
+        var parts: [String] = []
         let pairs = machines.flatMap { vm in writableDrives(vm).map { "“\($0.name)” from “\(vm.name)”" } }
-        guard !pairs.isEmpty else { return nil }
-        return "Saving ejects writable USB drives (\(pairs.joined(separator: ", "))). "
-            + "Unwritten data in the guest may be lost: eject \(pairs.count == 1 ? "it" : "them") in the guest first."
+        if !pairs.isEmpty {
+            parts.append("Saving ejects writable USB drives (\(pairs.joined(separator: ", "))). "
+                + "Unwritten data in the guest may be lost: eject \(pairs.count == 1 ? "it" : "them") in the guest first.")
+        }
+        // Paused VMs holding devices can't be saved at all (`pausedQuitWarning` names them).
+        let devices = machines.filter { !$0.passthroughDevices.isEmpty && saveProblem($0) == nil }
+            .map { vm in "\(listed(vm.passthroughDevices.map { "“\($0.title)”" })) from “\(vm.name)”" }
+        if !devices.isEmpty {
+            parts.append("Saving disconnects USB devices (\(devices.joined(separator: ", "))); attach them again after it starts.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     private static func listed(_ items: [String]) -> String {

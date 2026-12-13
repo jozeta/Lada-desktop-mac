@@ -206,6 +206,9 @@ public final class AppState: ObservableObject {
     public let virtualMachines: any VirtualMachineService
     /// Låda's private VM networks (vmnet, macOS 26).
     public let vmNetworks: any VMNetworkService
+    /// Physical USB devices the user allowed for Låda, for passthrough into VMs (AccessoryAccess,
+    /// macOS 27; none under the mock runtime unless a test adds them).
+    public let usbAccessories: any USBAccessorySource
     /// Folders in the Virtual Machines list (in memory under the mock runtime).
     public let vmFolders: VMFolderModel
     /// Installer images for VMs: catalog, library and downloads (owned here so VMs can wait on them).
@@ -307,7 +310,8 @@ public final class AppState: ObservableObject {
         restartPolicyStore: RestartPolicyStore? = nil,
         virtualMachineService: (any VirtualMachineService)? = nil,
         vmImageService: (any VMImageService)? = nil,
-        vmNetworkService: (any VMNetworkService)? = nil
+        vmNetworkService: (any VMNetworkService)? = nil,
+        usbAccessorySource: (any USBAccessorySource)? = nil
     ) {
         self.credentialStore = credentialStore
         let resolvedPreferences = preferences ?? AppPreferences()
@@ -338,6 +342,8 @@ public final class AppState: ObservableObject {
             ?? (injectedService is MockContainerRuntimeService
                 ? MockVirtualMachineService.withSampleMachines(networks: networks)
                 : LiveVirtualMachineService(networks: networks))
+        self.usbAccessories = usbAccessorySource
+            ?? (injectedService is MockContainerRuntimeService ? MockUSBAccessorySource() : LiveUSBAccessorySource())
         // Tests and snapshots neither read nor save the user's map arrangement.
         self.networkMap = NetworkMapState(defaults: injectedService == nil ? .standard : nil)
         let usesMockUpdates = injectedService is MockContainerRuntimeService
@@ -398,6 +404,10 @@ public final class AppState: ObservableObject {
 
         vmFolders.knownVMs = { [weak self] in Set(self?.virtualMachines.machines.map(\.id) ?? []) }
         reconcileVMWorkspacesOnChange()
+        // A device unplugged from the Mac leaves the VM that had it.
+        usbAccessories.onDisconnect = { [weak self] deviceID in
+            self?.virtualMachines.usbAccessoryDisconnected(deviceID)
+        }
         virtualMachines.onNetworkLost = { [weak self] id, message in
             let name = self?.virtualMachines.machine(id)?.name ?? "VM"
             self?.recordActivity(category: "Virtual Machines", title: "VM \(name) Lost Its Network", detail: message, outcome: .failure)

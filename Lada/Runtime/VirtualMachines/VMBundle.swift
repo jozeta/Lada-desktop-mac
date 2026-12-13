@@ -357,6 +357,9 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     public var interruptedRevertID: UUID?
     /// Disk images attached as USB drives while it runs (`VMUSBDrive`); empty when stopped.
     public var usbDrives: [VMUSBDrive] = []
+    /// Physical USB devices passed through to it while it runs (`USBAccessory`, macOS 27); empty
+    /// when stopped. A device is attached to one VM at a time.
+    public var passthroughDevices: [USBAccessory] = []
     /// Running, but resumed from a state saved without a USB controller: no drives until a cold boot.
     public var usbRestartNeeded = false
     /// When Låda last started (or began installing) this VM: when its Virtualization process

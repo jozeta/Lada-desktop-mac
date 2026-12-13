@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 @preconcurrency import Virtualization
+#if canImport(AccessoryAccess)
+import AccessoryAccess
+#endif
 
 /// Virtual machines on Apple's Virtualization framework, run in Låda's own process on the main
 /// actor. Bundles live in `~/Library/Application Support/Lada/VirtualMachines/`.
@@ -21,6 +24,14 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private var serialLogs: [UUID: VMSerialLog] = [:]
     /// Each running VM's hot-plugged USB drives, by `VMUSBDrive.id` (the device's UUID).
     @ObservationIgnored private var usbDevices: [UUID: [UUID: VZUSBMassStorageDevice]] = [:]
+    /// Each running VM's passed-through USB devices (`VZUSBPassthroughDevice`), by `USBAccessory.id`.
+    @ObservationIgnored private var passthroughDevices: [UUID: [UInt64: any VZUSBDevice]] = [:]
+    /// Each running VM's USB controller delegate (hears a passed-through device being unplugged).
+    @ObservationIgnored private var usbControllerDelegates: [UUID: NSObject] = [:]
+    /// One USB operation at a time per VM (attach, detach, eject, unplug handling, Save State's unplugging).
+    @ObservationIgnored private let usbGate = SerialGate<UUID>()
+    /// Devices whose leaving is being handled (a second disconnect for one starts nothing).
+    @ObservationIgnored private var detachingDevices: Set<VMUSBDeviceKey> = []
     /// VMs with a snapshot action under way (one at a time per VM).
     @ObservationIgnored private var snapshotBusy: Set<UUID> = []
     /// How files are cloned (tests replace it to act out a volume without APFS clones).
@@ -56,7 +67,14 @@ public final class LiveVirtualMachineService: VirtualMachineService {
                     summary.state = old.state
                     summary.progress = old.progress
                     summary.startedAt = old.startedAt
-                } else if case .waitingForImage = old.state, summary.pendingImageID != nil {
+                }
+                if liveIDs.contains(entry.id) {
+                    // Still plugged in: only this process knows what is attached to a running VM.
+                    summary.usbDrives = old.usbDrives
+                    summary.passthroughDevices = old.passthroughDevices
+                    summary.usbRestartNeeded = old.usbRestartNeeded
+                }
+                if !busy, case .waitingForImage = old.state, summary.pendingImageID != nil {
                     summary.state = old.state
                 }
             }
@@ -498,33 +516,56 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     public func saveAndStop(id: UUID) async throws {
         let (vm, machine) = try running(id, action: "save")
         guard vm.state == .running || vm.state == .paused else { throw VMErrors.invalidState(vm.name, "save", vm.state) }
+        if let problem = VMUSBRules.saveProblem(vm) { throw VMErrors.failure(problem, remedy: VMUSBRules.pausedSaveRemedy) }
         let wasRunning = vm.state == .running
         let saveURL = bundle(id).saveFileURL
-        // A restored state comes back without hot-plugged drives, so they are unplugged first.
+        // A restored state comes back without hot-plugged drives and devices, so they are unplugged
+        // first, with the VM marked busy so no other action starts meanwhile. Devices go first: if
+        // one can't be detached, no drive has been ejected yet (a drive that then fails to eject
+        // leaves the devices detached).
         let hadDrives = !vm.usbDrives.isEmpty
-        if hadDrives { try await ejectAllUSBDrives(id) }
+        let hadDevices = !vm.passthroughDevices.isEmpty
         update(id) { $0.state = .saving }
+        if hadDevices || hadDrives {
+            do {
+                try await unplugForSave(id, machine: machine, vmName: vm.name)
+            } catch {
+                if Self.mayRestoreState(started: machine, current: instances[id], machineState: machine.state) {
+                    update(id) { $0.state = machine.state == .running ? .running : .paused }
+                }
+                throw error
+            }
+            // Force-stopped meanwhile: release() has set its state; there is nothing to save.
+            guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id]) else {
+                throw VMErrors.failure("“\(vm.name)” stopped before its state could be saved.")
+            }
+        }
         do {
             if machine.canPause { try await machine.pause() }
             try await machine.saveMachineStateTo(url: saveURL)
         } catch {
             try? FileManager.default.removeItem(at: saveURL)
             if wasRunning, machine.canResume { try? await machine.resume() }
-            update(id) { $0.state = machine.state == .running ? .running : .paused }
+            if Self.mayRestoreState(started: machine, current: instances[id], machineState: machine.state) {
+                update(id) { $0.state = machine.state == .running ? .running : .paused }
+            }
             throw VMErrors.failure("Couldn't save the state of “\(vm.name)”: \(error.localizedDescription)",
                                    remedy: "Shut it down instead. Some guests (and older macOS versions) can't be saved.")
         }
         do {
             try await machine.stop()
         } catch {
-            // Saved but still alive: show its real state so Force Stop stays reachable.
-            update(id) { $0.state = machine.state == .running ? .running : .paused; $0.hasSavedState = true }
+            // Saved but still alive: show its real state so Force Stop stays reachable (not after a
+            // Force Stop already released it).
+            if Self.mayRestoreState(started: machine, current: instances[id], machineState: machine.state) {
+                update(id) { $0.state = machine.state == .running ? .running : .paused; $0.hasSavedState = true }
+            }
             throw Self.mapped(error)
         }
         release(id)
         update(id) {
             $0.hasSavedState = true
-            if hadDrives { $0.note = VMUSBRules.ejectedBeforeSaving }
+            if let note = VMUSBRules.savedNote(drives: hadDrives, devices: hadDevices) { $0.note = note }
         }
     }
 
@@ -599,6 +640,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     /// The VM's private-network lease and serial log (both kept only while it runs).
     private func releaseResources(_ id: UUID) {
         usbDevices[id] = nil
+        passthroughDevices[id] = nil
+        usbControllerDelegates[id] = nil
         networks.release(vm: id)
         serialLogs.removeValue(forKey: id)?.close()
     }
@@ -615,59 +658,271 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             $0.progress = nil
             $0.hasSavedState = hasSave
             $0.usbDrives = []
+            $0.passthroughDevices = []
             $0.usbRestartNeeded = false
         }
     }
 
-    // MARK: USB drives
+    // MARK: USB drives and devices
+    //
+    // Every attach, detach, eject, unplug handling and Save State's unplugging runs through
+    // `usbGate`, one at a time per VM. After every await an operation checks `VMUSBGuard.mayWrite`
+    // (still the same running instance, the device still listed) and otherwise stops without
+    // writing any state or note: `release()` owns a stopped VM's state.
 
     public func attachUSBDrive(id: UUID, path: String, readOnly: Bool) async throws -> VMUSBDrive {
-        let (vm, machine) = try running(id, action: "attach a USB drive to")
-        if let problem = VMUSBRules.attachProblem(vm, path: path, readOnly: readOnly, machines: machines) {
-            throw VMErrors.failure(problem)
+        _ = try running(id, action: "attach a USB drive to")
+        return try await usbGate.run(id) { [self] in
+            let (vm, machine) = try running(id, action: "attach a USB drive to")
+            if let problem = VMUSBRules.attachProblem(vm, path: path, readOnly: readOnly, machines: machines) {
+                throw VMErrors.failure(problem)
+            }
+            guard let controller = machine.usbControllers.first else { throw VMErrors.failure(VMUSBRules.restartNeeded(vm.name)) }
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            // Listed before the await, so a second attach of the same image meanwhile is refused.
+            let reservation = VMUSBDrive(id: UUID(), path: url.path, readOnly: readOnly)
+            update(id) { $0.usbDrives.append(reservation) }
+            let device: VZUSBMassStorageDevice
+            do {
+                let attachment = try VZDiskImageStorageDeviceAttachment(url: url, readOnly: readOnly)
+                device = VZUSBMassStorageDevice(configuration: VZUSBMassStorageDeviceConfiguration(attachment: attachment))
+                try await controller.attach(device: device)
+            } catch {
+                if VMUSBGuard.mayWrite(startedWith: machine, current: instances[id]) {
+                    update(id) { $0.usbDrives.removeAll { $0.id == reservation.id } }
+                }
+                throw VMErrors.failure("Couldn't attach “\(url.lastPathComponent)” to “\(vm.name)”: \(error.localizedDescription)",
+                                       remedy: VMUSBRules.attachFailureRemedy(path: url.path, readOnly: readOnly))
+            }
+            guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id]) else {
+                throw VMErrors.failure("“\(vm.name)” stopped while “\(url.lastPathComponent)” was being attached.")
+            }
+            let drive = VMUSBDrive(id: device.uuid, path: url.path, readOnly: readOnly)
+            usbDevices[id, default: [:]][drive.id] = device
+            update(id) {
+                if let index = $0.usbDrives.firstIndex(where: { $0.id == reservation.id }) { $0.usbDrives[index] = drive }
+            }
+            return drive
         }
-        guard let controller = machine.usbControllers.first else { throw VMErrors.failure(VMUSBRules.restartNeeded(vm.name)) }
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        // Listed before the await, so a second attach of the same image meanwhile is refused.
-        let reservation = VMUSBDrive(id: UUID(), path: url.path, readOnly: readOnly)
-        update(id) { $0.usbDrives.append(reservation) }
-        let device: VZUSBMassStorageDevice
-        do {
-            let attachment = try VZDiskImageStorageDeviceAttachment(url: url, readOnly: readOnly)
-            device = VZUSBMassStorageDevice(configuration: VZUSBMassStorageDeviceConfiguration(attachment: attachment))
-            try await controller.attach(device: device)
-        } catch {
-            update(id) { $0.usbDrives.removeAll { $0.id == reservation.id } }
-            throw VMErrors.failure("Couldn't attach “\(url.lastPathComponent)” to “\(vm.name)”: \(error.localizedDescription)",
-                                   remedy: VMUSBRules.attachFailureRemedy(path: url.path, readOnly: readOnly))
-        }
-        let drive = VMUSBDrive(id: device.uuid, path: url.path, readOnly: readOnly)
-        usbDevices[id, default: [:]][drive.id] = device
-        update(id) {
-            if let index = $0.usbDrives.firstIndex(where: { $0.id == reservation.id }) { $0.usbDrives[index] = drive }
-        }
-        return drive
     }
 
     public func ejectUSBDrive(id: UUID, driveID: UUID) async throws {
-        let (vm, _) = try running(id, action: "eject a USB drive from")
-        if let problem = VMUSBRules.ejectProblem(vm, driveID: driveID) { throw VMErrors.failure(problem) }
-        try await detach(id, driveID: driveID)
+        _ = try running(id, action: "eject a USB drive from")
+        try await usbGate.run(id) { [self] in
+            let (vm, machine) = try running(id, action: "eject a USB drive from")
+            if let problem = VMUSBRules.ejectProblem(vm, driveID: driveID) { throw VMErrors.failure(problem) }
+            try await detach(id, driveID: driveID, machine: machine)
+        }
     }
 
-    private func detach(_ id: UUID, driveID: UUID) async throws {
+    /// Inside the gate.
+    private func detach(_ id: UUID, driveID: UUID, machine: VZVirtualMachine) async throws {
         if let device = usbDevices[id]?[driveID], let controller = device.usbController {
             try await controller.detach(device: device)
         }
+        guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id]) else { return }
         usbDevices[id]?[driveID] = nil
         update(id) { $0.usbDrives.removeAll { $0.id == driveID } }
     }
 
-    /// Save State: every drive, also from a paused VM (the caller asked about writable ones).
-    private func ejectAllUSBDrives(_ id: UUID) async throws {
-        for drive in machine(id)?.usbDrives ?? [] {
-            try await detach(id, driveID: drive.id)
+    /// Save State: every drive (inside the gate).
+    private func ejectAllUSBDrives(_ id: UUID, machine: VZVirtualMachine) async throws {
+        for drive in self.machine(id)?.usbDrives ?? [] {
+            guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id]) else { return }
+            try await detach(id, driveID: drive.id, machine: machine)
         }
+    }
+
+    // MARK: USB devices (passthrough, macOS 27)
+
+    public func attachUSBDevice(id: UUID, device: USBAccessory) async throws {
+        _ = try running(id, action: "attach a USB device to")
+        try await usbGate.run(id) { [self] in
+            try await attachDeviceInGate(id, device: device)
+        }
+    }
+
+    private func attachDeviceInGate(_ id: UUID, device: USBAccessory) async throws {
+        let (vm, instance) = try running(id, action: "attach a USB device to")
+        if let problem = VMUSBDeviceRules.attachProblem(vm, device: device, machines: machines) { throw VMErrors.failure(problem) }
+        guard let controller = instance.usbControllers.first else {
+            throw VMErrors.failure(VMUSBDeviceRules.availabilityProblem(vm) ?? VMUSBDeviceRules.restartNeeded(vm.name))
+        }
+        #if canImport(AccessoryAccess)
+        guard #available(macOS 27, *) else {
+            throw VMErrors.failure(USBAccessoryRules.explanation(.unsupportedSystem) ?? "")
+        }
+        guard let accessory = device.handle?.object as? AAUSBAccessory else {
+            throw VMErrors.failure("“\(device.title)” isn't connected any more.", remedy: VMUSBDeviceRules.attachFailureRemedy)
+        }
+        // Listed before the await, so attaching it to another VM meanwhile is refused.
+        update(id) { $0.passthroughDevices.append(device) }
+        func listed() -> Bool { machine(id)?.passthroughDevices.contains { $0.id == device.id } == true }
+        let passthrough: VZUSBPassthroughDevice
+        do {
+            passthrough = try VZUSBPassthroughDevice(configuration: VZUSBPassthroughDeviceConfiguration(device: accessory))
+            if controller.delegate == nil {
+                let proxy = VMUSBControllerDelegateProxy { [weak self] uuid in self?.passthroughDeviceUnplugged(id, deviceUUID: uuid) }
+                usbControllerDelegates[id] = proxy
+                controller.delegate = proxy
+            }
+            try await controller.attach(device: passthrough)
+        } catch {
+            if VMUSBGuard.mayWrite(startedWith: instance, current: instances[id]) {
+                update(id) { $0.passthroughDevices.removeAll { $0.id == device.id } }
+            }
+            throw VMErrors.failure("Couldn't attach “\(device.title)” to “\(vm.name)”: \(Self.sentence(Self.usbDeviceErrorText(error)))",
+                                   remedy: VMUSBDeviceRules.attachFailureRemedy)
+        }
+        // Stopped meanwhile: the VM let go of it, and release() owns its state.
+        guard VMUSBGuard.mayWrite(startedWith: instance, current: instances[id]) else {
+            throw VMErrors.failure("“\(vm.name)” stopped while “\(device.title)” was being attached.",
+                                   remedy: VMUSBDeviceRules.attachFailureRemedy)
+        }
+        guard listed() else {
+            // The device left meanwhile (it was forgotten): give it back, and keep it listed with
+            // a note when that fails.
+            if let controller = passthrough.usbController {
+                do {
+                    try await controller.detach(device: passthrough)
+                } catch {
+                    guard VMUSBGuard.mayWrite(startedWith: instance, current: instances[id]) else { throw error }
+                    passthroughDevices[id, default: [:]][device.id] = passthrough
+                    let note = VMUSBDeviceRules.stillHeldNote(device: device.title, vm: vm.name, reason: error.localizedDescription)
+                    update(id) {
+                        if !$0.passthroughDevices.contains(where: { $0.id == device.id }) { $0.passthroughDevices.append(device) }
+                        $0.note = note
+                    }
+                    throw VMErrors.failure(note, remedy: VMUSBDeviceRules.stillHeldRemedy(vm: vm.name))
+                }
+            }
+            throw VMErrors.failure("“\(device.title)” was disconnected while it was being attached to “\(vm.name)”.",
+                                   remedy: VMUSBDeviceRules.attachFailureRemedy)
+        }
+        passthroughDevices[id, default: [:]][device.id] = passthrough
+        #else
+        throw VMErrors.failure(USBAccessoryRules.explanation(.unsupportedBuild) ?? "")
+        #endif
+    }
+
+    public func detachUSBDevice(id: UUID, deviceID: UInt64) async throws {
+        _ = try running(id, action: "detach a USB device from")
+        try await usbGate.run(id) { [self] in
+            let (vm, machine) = try running(id, action: "detach a USB device from")
+            if let problem = VMUSBDeviceRules.detachProblem(vm, deviceID: deviceID) { throw VMErrors.failure(problem) }
+            try await detachDevice(id, deviceID: deviceID, machine: machine)
+        }
+    }
+
+    public func usbAccessoryDisconnected(_ deviceID: UInt64) {
+        for vm in machines where vm.passthroughDevices.contains(where: { $0.id == deviceID }) {
+            let key = VMUSBDeviceKey(vm: vm.id, device: deviceID)
+            // A detach for it is already under way (or queued): not a second one.
+            guard !detachingDevices.contains(key) else { continue }
+            detachingDevices.insert(key)
+            let vmID = vm.id
+            Task { [self] in
+                defer { detachingDevices.remove(key) }
+                try? await usbGate.run(vmID) { [self] in
+                    await deviceLeft(vmID, deviceID: deviceID)
+                }
+            }
+        }
+    }
+
+    /// Inside the gate: the device left Låda's list (unplugged, or taken back in Accessory Access).
+    /// Unplugged: the framework has detached it already. Taken back: the VM may still hold it, so
+    /// it is detached here; if that fails it stays listed, with a note.
+    private func deviceLeft(_ id: UUID, deviceID: UInt64) async {
+        guard let machine = instances[id], let vm = self.machine(id),
+              let device = vm.passthroughDevices.first(where: { $0.id == deviceID }) else { return }
+        func listed() -> Bool { self.machine(id)?.passthroughDevices.contains { $0.id == deviceID } == true }
+        if let attached = passthroughDevices[id]?[deviceID], let controller = attached.usbController {
+            do {
+                try await controller.detach(device: attached)
+            } catch {
+                guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id], deviceListed: listed()) else { return }
+                update(id) { $0.note = VMUSBDeviceRules.stillHeldNote(device: device.title, vm: vm.name, reason: error.localizedDescription) }
+                return
+            }
+        }
+        guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id], deviceListed: listed()) else { return }
+        passthroughDevices[id]?[deviceID] = nil
+        update(id) {
+            $0.passthroughDevices.removeAll { $0.id == deviceID }
+            $0.note = VMUSBDeviceRules.disconnectedNote(device: device.title, vm: vm.name)
+        }
+    }
+
+    /// Inside the gate.
+    private func detachDevice(_ id: UUID, deviceID: UInt64, machine: VZVirtualMachine) async throws {
+        if let device = passthroughDevices[id]?[deviceID], let controller = device.usbController {
+            do {
+                try await controller.detach(device: device)
+            } catch {
+                let name = self.machine(id)?.passthroughDevices.first { $0.id == deviceID }?.title ?? "the USB device"
+                throw VMErrors.failure("Couldn't detach “\(name)”: \(Self.sentence(error.localizedDescription))",
+                                       remedy: "Shut the virtual machine down to give the device back to the Mac.")
+            }
+        }
+        guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id]) else { return }
+        passthroughDevices[id]?[deviceID] = nil
+        update(id) { $0.passthroughDevices.removeAll { $0.id == deviceID } }
+    }
+
+    /// Save State of a running VM: every passed-through device (inside the gate). A paused VM
+    /// holding devices is refused earlier (`VMUSBRules.saveProblem`). Returns the devices'
+    /// titles.
+    private func detachAllUSBDevices(_ id: UUID, machine: VZVirtualMachine) async throws -> [String] {
+        var detached: [String] = []
+        for device in self.machine(id)?.passthroughDevices ?? [] {
+            guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id]) else { break }
+            try await detachDevice(id, deviceID: device.id, machine: machine)
+            detached.append(device.title)
+        }
+        return detached
+    }
+
+    /// Save State's unplug phase, through the gate: devices first (if one can't be detached, no
+    /// drive has been ejected yet), then drives; a drive that then fails says which devices left.
+    private func unplugForSave(_ id: UUID, machine: VZVirtualMachine, vmName: String) async throws {
+        try await usbGate.run(id) { [self] in
+            let devices = try await detachAllUSBDevices(id, machine: machine)
+            do {
+                try await ejectAllUSBDrives(id, machine: machine)
+            } catch {
+                guard !devices.isEmpty else { throw error }
+                let reason = (error as? LadaError)?.explanation ?? error.localizedDescription
+                throw VMErrors.failure(VMUSBRules.drivesFailedAfterDevices(devices: devices, vm: vmName, reason: reason))
+            }
+        }
+    }
+
+    /// The framework detached a device whose IOService ended (unplugged from the Mac).
+    private func passthroughDeviceUnplugged(_ id: UUID, deviceUUID: UUID) {
+        guard let deviceID = passthroughDevices[id]?.first(where: { $0.value.uuid == deviceUUID })?.key else { return }
+        usbAccessoryDisconnected(deviceID)
+    }
+
+    /// Whether a failed save may set the VM's state back: only for the same instance, and only to
+    /// a state the machine is really in (never `.paused` for a stopped machine).
+    nonisolated static func mayRestoreState(started: AnyObject, current: AnyObject?, machineState: VZVirtualMachine.State) -> Bool {
+        VMUSBGuard.mayWrite(startedWith: started, current: current) && (machineState == .running || machineState == .paused)
+    }
+
+    /// AccessoryAccess errors in plain words; others as the framework said them.
+    nonisolated static func usbDeviceErrorText(_ error: Error) -> String {
+        let nsError = error as NSError
+        #if canImport(AccessoryAccess)
+        if #available(macOS 27, *), nsError.domain == AAErrorDomain {
+            switch nsError.code {
+            case AAError.Code.accessoryNotAccessible.rawValue: return "the device is in use by another app or process"
+            case AAError.Code.invalidAccessoryState.rawValue: return "the device isn't ready to be captured"
+            default: break
+            }
+        }
+        #endif
+        return nsError.localizedDescription
     }
 
     // MARK: Library
@@ -998,6 +1253,25 @@ private final class VMDelegateProxy: NSObject, VZVirtualMachineDelegate {
                                     attachmentWasDisconnectedWithError error: Error) {
         let message = error.localizedDescription
         MainActor.assumeIsolated { onNetworkLost(message) }
+    }
+}
+
+/// Hears the framework detach a passed-through USB device whose IOService ended (unplugged from
+/// the Mac) and passes its UUID to the service on the main actor (the header doesn't promise a queue).
+@available(macOS 27, *)
+@MainActor
+private final class VMUSBControllerDelegateProxy: NSObject, VZUSBController.Delegate {
+    private let onUnplugged: @MainActor (UUID) -> Void
+
+    init(onUnplugged: @escaping @MainActor (UUID) -> Void) {
+        self.onUnplugged = onUnplugged
+    }
+
+    nonisolated func usbController(_ usbController: VZUSBController, usbPassthroughDeviceDidDisconnect device: VZUSBPassthroughDevice) {
+        let uuid = device.uuid
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.onUnplugged(uuid) }
+        }
     }
 }
 

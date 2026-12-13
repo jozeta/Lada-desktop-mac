@@ -246,6 +246,9 @@ public enum VMSnapshotRules {
         if !vm.usbDrives.isEmpty {
             return "Eject the USB drives from “\(vm.name)” first: a snapshot can't keep them attached."
         }
+        if !vm.passthroughDevices.isEmpty {
+            return "Detach the USB devices from “\(vm.name)” first: a snapshot can't keep them attached."
+        }
         switch vm.state {
         case .stopped, .running, .paused: return nil
         default: return "Wait until “\(vm.name)” is no longer \(vm.state.displayName.lowercased())."

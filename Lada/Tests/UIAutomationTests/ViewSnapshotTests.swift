@@ -649,15 +649,36 @@ final class ViewSnapshotTests: XCTestCase {
         }
         let vm = try XCTUnwrap(service.machine(id))
         try windowSnapshot(VMDisplayWindow(appState: state, id: id), title: vm.name, name: "vm-display-toolbar", size: CGSize(width: 900, height: 420))
+        try snapshot(usbMenuPanel(state, vm), name: "vm-usb-menu-items", size: CGSize(width: 560, height: 300))
+    }
 
-        let panel = VStack(alignment: .leading, spacing: 6) {
+    /// The USB menu with passed-through devices (a test-only source; the mock runtime lists none),
+    /// and with the capability missing.
+    func testVMUSBDeviceMenuSnapshots() async throws {
+        _ = try outputDirectory()
+        let keyboard = USBAccessory(id: 1, name: "Magic Keyboard", manufacturer: "Apple Inc.", vendorID: 0x05AC, productID: 0x029C)
+        let reader = USBAccessory(id: 2, name: nil, manufacturer: nil, vendorID: 0x0BDA, productID: 0x0153)
+        let vms = MockVirtualMachineService.withSampleMachines()
+        let source = MockUSBAccessorySource(availability: .ready, accessories: [keyboard, reader])
+        let preferences = AppPreferences()
+        Self.useSnapshotDefaults(preferences)
+        let state = AppState(preferences: preferences, injectedService: MockContainerRuntimeService(),
+                             virtualMachineService: vms, usbAccessorySource: source)
+        let id = MockVirtualMachineService.sampleLinuxAddress.id
+        try await vms.attachUSBDevice(id: id, device: keyboard)
+        try snapshot(usbMenuPanel(state, try XCTUnwrap(vms.machine(id))), name: "vm-usb-device-menu", size: CGSize(width: 560, height: 300))
+        source.availability = .missingEntitlement
+        try snapshot(usbMenuPanel(state, try XCTUnwrap(vms.machine(id))), name: "vm-usb-device-menu-no-capability", size: CGSize(width: 560, height: 300))
+    }
+
+    private func usbMenuPanel(_ state: AppState, _ vm: VMSummary) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             VMUSBMenuItems(appState: state, vm: vm)
         }
         .buttonStyle(.borderless)
         .padding(14)
-        .frame(width: 520, height: 190, alignment: .topLeading)
+        .frame(width: 560, height: 300, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
-        try snapshot(panel, name: "vm-usb-menu-items", size: CGSize(width: 520, height: 190))
     }
 
     /// The README screenshots (Mock Sandbox data), written as `readme-<name>-<appearance>.png`.

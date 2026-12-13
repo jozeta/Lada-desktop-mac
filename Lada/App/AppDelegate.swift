@@ -87,6 +87,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = "Virtual machines stop when \(when). Save their state to carry on where you left off, or shut them down."
             + (installing ? " A macOS installation in progress is cancelled and has to start again." : "")
             + (VMUSBRules.quitWarning(active).map { "\n\n" + $0 } ?? "")
+            + (VMUSBRules.pausedQuitWarning(active, verb: purpose.verb).map { "\n\n" + $0 } ?? "")
         alert.addButton(withTitle: "Save & \(purpose.verb)")
         alert.addButton(withTitle: "Stop & \(purpose.verb)")
         alert.addButton(withTitle: "Cancel")
