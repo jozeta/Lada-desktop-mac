@@ -1030,6 +1030,51 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: folder.appendingPathComponent("missing.img"), vmID: qiVMID))
     }
 
+    private func quickInstallBundle(marker: Bool) throws -> (VMBundle, VMConfig) {
+        var config = VMConfigTests.linux()
+        config.id = qiVMID
+        config.installerPath = "/tmp/installer.iso"
+        config.quickInstallSeed = true
+        let bundle = VMBundle(url: folder.appendingPathComponent("qi.ladavm", isDirectory: true))
+        try bundle.create(config)
+        try Data("seed".utf8).write(to: bundle.quickInstallSeedURL)
+        try QuickInstallStatusDisk.prepare(at: bundle.quickInstallStatusURL)
+        if marker {
+            let handle = try FileHandle(forWritingTo: bundle.quickInstallStatusURL)
+            try handle.write(contentsOf: Data("LADA-QI-DONE-\(qiVMID.uuidString.lowercased())\n".utf8))
+            try handle.close()
+        }
+        return (bundle, config)
+    }
+
+    /// Every cold boot (also the fallback after a failed restore) checks the status disk first.
+    func testAColdBootFinishesOrResetsFirst() throws {
+        let (bundle, config) = try quickInstallBundle(marker: true)
+        let (finished, note) = try LiveVirtualMachineService.prepareColdBoot(config, bundle: bundle)
+        XCTAssertNil(finished.installerPath)
+        XCTAssertFalse(finished.quickInstallSeed)
+        XCTAssertNotNil(note)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path))
+        XCTAssertNil(try bundle.readConfig().installerPath)
+
+        try FileManager.default.removeItem(at: bundle.url)
+        let (fresh, freshConfig) = try quickInstallBundle(marker: false)
+        let (same, none) = try LiveVirtualMachineService.prepareColdBoot(freshConfig, bundle: fresh)
+        XCTAssertTrue(same.quickInstallSeed)
+        XCTAssertNil(none)
+        XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: fresh.quickInstallStatusURL, vmID: qiVMID))
+    }
+
+    /// If the new settings can't be written, the marker and the seed stay, so nothing reruns.
+    func testFinishingWritesTheSettingsBeforeDeletingAnything() throws {
+        let (bundle, config) = try quickInstallBundle(marker: true)
+        try FileManager.default.removeItem(at: bundle.configURL)
+        try FileManager.default.createDirectory(at: bundle.configURL, withIntermediateDirectories: false) // writing fails
+        XCTAssertThrowsError(try LiveVirtualMachineService.finishQuickInstall(config, bundle: bundle))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path))
+        XCTAssertTrue(QuickInstallStatusDisk.isFinished(at: bundle.quickInstallStatusURL, vmID: qiVMID))
+    }
+
     func testAFinishedInstallIsNeverStartedAgain() {
         var config = VMConfigTests.linux()
         config.quickInstallSeed = true

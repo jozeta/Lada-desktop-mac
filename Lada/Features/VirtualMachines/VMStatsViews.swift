@@ -53,15 +53,18 @@ enum VMCharts {
     }
 
     /// Guest samples of several VMs added up per reading time. A VM counts from its first reading
-    /// to its last; at a time it has no reading of its own (a late answer), its latest one stands
-    /// in, so the total doesn't dip.
-    static func summed(_ histories: [[VMGuestSample]]) -> [VMGuestSample] {
+    /// to its last; when it missed one reading (a late answer), its previous one stands in so the
+    /// total doesn't dip, but never for longer: older numbers aren't shown as current.
+    static func summed(_ histories: [[VMGuestSample]],
+                       interval: TimeInterval = 2) -> [VMGuestSample] {
         let histories = histories.filter { !$0.isEmpty }
         let times = Set(histories.flatMap { $0.map(\.timestamp) }).sorted()
         return times.compactMap { time in
             let group = histories.compactMap { history -> VMGuestSample? in
                 guard let first = history.first, let last = history.last, first.timestamp <= time, time <= last.timestamp else { return nil }
-                return history.last { $0.timestamp <= time }
+                guard let latest = history.last(where: { $0.timestamp <= time }),
+                      time.timeIntervalSince(latest.timestamp) <= interval * 1.5 else { return nil }
+                return latest
             }
             guard !group.isEmpty else { return nil }
             return VMGuestSample(timestamp: time, cpuPercent: 0, cpuCount: group.reduce(0) { $0 + $1.cpuCount },

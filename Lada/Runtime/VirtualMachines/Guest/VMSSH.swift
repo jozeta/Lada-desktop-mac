@@ -35,14 +35,24 @@ public struct VMSSHEndpoint: Equatable, Sendable {
     public let user: String
     public let privateKeyPath: String
     public let knownHostsPath: String
-    /// The usual home folder of a guest user (root's is /root).
-    public static func homeFolder(user: String) -> String { user == "root" ? "/root" : "/home/\(user)" }
+    /// A macOS guest (homes in /Users) rather than Linux (/home).
+    public let macOSGuest: Bool
+
+    /// The usual home folder of a guest user: /home/<user> (root: /root) on Linux, /Users/<user>
+    /// (root: /var/root) on macOS.
+    public static func homeFolder(user: String, macOS: Bool = false) -> String {
+        if macOS { return user == "root" ? "/var/root" : "/Users/\(user)" }
+        return user == "root" ? "/root" : "/home/\(user)"
+    }
+
+    public var homeFolder: String { Self.homeFolder(user: user, macOS: macOSGuest) }
 
     /// The socket that lets repeated commands share one connection (`ControlMaster`), or nil.
     public let controlPath: String?
 
     public init(vmID: UUID, host: String, port: Int, user: String, privateKeyPath: String, knownHostsPath: String,
-                controlPath: String? = nil) {
+                controlPath: String? = nil, macOSGuest: Bool = false) {
+        self.macOSGuest = macOSGuest
         self.vmID = vmID
         self.host = host
         self.port = port

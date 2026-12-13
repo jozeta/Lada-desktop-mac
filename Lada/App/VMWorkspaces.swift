@@ -36,6 +36,14 @@ public final class VMWorkspaceStore: ObservableObject {
 
     /// The VMs with a workspace.
     var ids: Set<UUID> { Set(workspaces.keys) }
+    /// The VMs and states of the last reconcile (a progress tick alone changes nothing here).
+    private var lastStates: [UUID: VMState]?
+    /// How many reconciles did any work (tests).
+    private(set) var reconciles = 0
+
+    /// Only a VM that really stopped (or never runs) loses its shell: a paused VM, or one saving
+    /// a snapshot, goes on with it.
+    static func endsShell(_ state: VMState) -> Bool { !state.isActive }
 
     public func workspace(for id: UUID) -> VMWorkspace {
         if let existing = workspaces[id] { return existing }
@@ -52,13 +60,17 @@ public final class VMWorkspaceStore: ObservableObject {
     /// Ends the shells of VMs that stopped or are gone; forgets the gone ones.
     public func reconcile(with machines: [VMSummary]) {
         let byID = Dictionary(machines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let states = byID.mapValues(\.state)
+        guard states != lastStates else { return }
+        lastStates = states
+        reconciles += 1
         for (id, workspace) in workspaces {
             guard let vm = byID[id] else {
                 workspace.terminal.terminateSession()
                 workspaces[id] = nil
                 continue
             }
-            if vm.state != .running { workspace.terminal.terminateSession() }
+            if Self.endsShell(vm.state) { workspace.terminal.terminateSession() }
         }
     }
 }

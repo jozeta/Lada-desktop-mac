@@ -76,6 +76,38 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     enum QuickInstallStart: Equatable { case none, finishFirst, resetStatusDisk }
 
+    /// Before any cold boot of a Quick Install VM: a finished install is finished (the installer
+    /// and seed detached, never booted again); otherwise the installer starts with an empty status
+    /// disk. Returns the configuration to boot and a note when the install was finished.
+    nonisolated static func prepareColdBoot(_ config: VMConfig, bundle: VMBundle) throws -> (VMConfig, String?) {
+        switch quickInstallStart(config, restoring: false,
+                                 markerFound: QuickInstallStatusDisk.isFinished(at: bundle.quickInstallStatusURL, vmID: config.id)) {
+        case .finishFirst:
+            let finished = try finishQuickInstall(config, bundle: bundle)
+            return (finished, "Installation finished: the installer and the Quick Install volume were detached before starting.")
+        case .resetStatusDisk:
+            try QuickInstallStatusDisk.reset(at: bundle.quickInstallStatusURL)
+            return (config, nil)
+        case .none:
+            return (config, nil)
+        }
+    }
+
+    /// Detaches the installer and deletes the Quick Install volume (it holds the password hash).
+    /// The settings are written first: if that fails, the marker and the seed are still there, so
+    /// the next start finishes again instead of booting the installer.
+    nonisolated static func finishQuickInstall(_ config: VMConfig, bundle: VMBundle) throws -> VMConfig {
+        var changed = config
+        changed.installerPath = nil
+        changed.quickInstallSeed = false
+        try bundle.writeConfig(changed)
+        if FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path) {
+            try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
+        }
+        try? FileManager.default.removeItem(at: bundle.quickInstallStatusURL)
+        return changed
+    }
+
     /// What a start does first for a Quick Install VM: a marker already there means the install
     /// finished (detach the installer, never boot it again); a fresh boot of the installer starts
     /// with an empty status disk; a restore leaves the disk as the saved state saw it.
@@ -259,16 +291,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         if vm.needsInstall { throw VMErrors.failure("macOS isn't installed in “\(vm.name)” yet.", remedy: "Install macOS first.") }
         let bundle = bundle(id)
         var finishedNote: String?
-        switch Self.quickInstallStart(config, restoring: FileManager.default.fileExists(atPath: bundle.saveFileURL.path),
-                                      markerFound: QuickInstallStatusDisk.isFinished(at: bundle.quickInstallStatusURL, vmID: id)) {
-        case .finishFirst:
-            try finishInstallation(id, config: config)
-            config = try bundle.readConfig()
-            finishedNote = "Installation finished: the installer and the Quick Install volume were detached before starting."
-        case .resetStatusDisk:
-            try QuickInstallStatusDisk.reset(at: bundle.quickInstallStatusURL)
-        case .none:
-            break
+        if !FileManager.default.fileExists(atPath: bundle.saveFileURL.path) {
+            (config, finishedNote) = try Self.prepareColdBoot(config, bundle: bundle)
+            if finishedNote != nil { refresh() }
         }
         update(id) { $0.state = .starting; $0.note = nil; $0.startedAt = Date() }
         do {
@@ -281,8 +306,12 @@ public final class LiveVirtualMachineService: VirtualMachineService {
                     withoutUSB = !withUSB
                     note = withUSB ? "Restored from the saved state." : "Restored from the saved state. " + VMUSBRules.restartNeeded(vm.name)
                 } catch {
-                    note = "The saved state couldn't be restored (\(error.localizedDescription)), so “\(vm.name)” started fresh."
-                    try await makeMachine(id, config: config, bundle: bundle).start()
+                    // A cold boot after all: the status disk decides first, as for any cold boot.
+                    let (cold, coldNote) = try Self.prepareColdBoot(config, bundle: bundle)
+                    if coldNote != nil { refresh() }
+                    note = ["The saved state couldn't be restored (\(error.localizedDescription)), so “\(vm.name)” started fresh.", coldNote]
+                        .compactMap { $0 }.joined(separator: " ")
+                    try await makeMachine(id, config: cold, bundle: bundle).start()
                 }
                 try? FileManager.default.removeItem(at: bundle.saveFileURL)
             } else {
@@ -449,15 +478,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     /// Detaches the installer and deletes the Quick Install volume (it holds the password hash).
     private func finishInstallation(_ id: UUID, config: VMConfig) throws {
-        let bundle = bundle(id)
-        if FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path) {
-            try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
-        }
-        try? FileManager.default.removeItem(at: bundle.quickInstallStatusURL)
-        var changed = config
-        changed.installerPath = nil
-        changed.quickInstallSeed = false
-        try bundle.writeConfig(changed)
+        _ = try Self.finishQuickInstall(config, bundle: bundle(id))
         refresh()
     }
 

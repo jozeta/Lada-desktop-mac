@@ -6,6 +6,24 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.5] - 2026-12-13
+
+### Fixed
+
+- Quick Install finish is crash-safe: the VM's settings are written before the Quick Install
+  volume and its status disk are deleted, so a failed write never leads to the installer booting
+  again; a saved state that can't be restored checks the status disk too before the VM starts
+  fresh
+- Command output stays bounded: past the output cap Låda stops reading at once and stops the
+  command (SIGTERM, then SIGKILL a second later), also after a timeout or a cancel
+- Streamed command output (logs, builds) uses the same safe reader as other commands: no crash
+  when a command ends mid-read and no wait for a child left holding its output
+- A VM's SSH terminal stays open while the VM is paused or saves a snapshot; workspaces are
+  checked only when a VM appears, goes or changes state
+- The total guest charts bridge one missed reading at most, so old numbers are never shown as
+  current
+- Files over SSH in a macOS guest offers /Users/<user> as the home folder
+
 ## [1.34.4] - 2026-12-13
 
 ### Fixed

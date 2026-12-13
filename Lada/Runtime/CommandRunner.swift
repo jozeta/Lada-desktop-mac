@@ -58,6 +58,19 @@ public actor CommandRunner: CommandExecuting {
     public static let shared = CommandRunner()
     /// The most read from the pipes after a command without a cap exited.
     static let drainLimit = 64 * 1_048_576
+    /// How long a command gets to exit after SIGTERM before SIGKILL.
+    static let killGrace: Duration = .seconds(1)
+
+    /// SIGTERM, then SIGKILL if it is still running a moment later (it may ignore SIGTERM).
+    static func stop(_ process: Process) {
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        process.terminate()
+        Task.detached {
+            try? await Task.sleep(for: killGrace)
+            if process.isRunning, process.processIdentifier == pid { kill(pid, SIGKILL) }
+        }
+    }
     /// When set, a command whose stdout and stderr together pass this many bytes is killed and
     /// `execute` throws (for output an untrusted side controls, such as a VM guest over SSH).
     public let maxOutputBytes: Int?
@@ -152,21 +165,21 @@ public actor CommandRunner: CommandExecuting {
 
         let accumulator = StreamAccumulator()
 
+        // The same reader as `execute`: read(2) on non-blocking descriptors, and at exit only what
+        // is already there (a child may still hold the pipe), closed once.
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            accumulator.drainStdout(handle).forEach(onStdoutLine)
+            accumulator.readChunk(.stdout, handle).forEach(onStdoutLine)
         }
 
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            accumulator.drainStderr(handle).forEach(onStderrLine)
+            accumulator.readChunk(.stderr, handle).forEach(onStderrLine)
         }
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { proc in
-                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                    stderrPipe.fileHandleForReading.readabilityHandler = nil
-                    accumulator.drainStdout(stdoutPipe.fileHandleForReading, toEnd: true).forEach(onStdoutLine)
-                    accumulator.drainStderr(stderrPipe.fileHandleForReading, toEnd: true).forEach(onStderrLine)
+                    accumulator.finishLines(.stdout, stdoutPipe.fileHandleForReading, limit: Self.drainLimit).forEach(onStdoutLine)
+                    accumulator.finishLines(.stderr, stderrPipe.fileHandleForReading, limit: Self.drainLimit).forEach(onStderrLine)
                     let (lastOut, lastErr) = accumulator.flushPartialLines()
                     lastOut.forEach(onStdoutLine)
                     lastErr.forEach(onStderrLine)
@@ -197,9 +210,7 @@ public actor CommandRunner: CommandExecuting {
                 }
             }
         } onCancel: {
-            if process.isRunning {
-                process.terminate()
-            }
+            CommandRunner.stop(process)
         }
     }
 
@@ -245,18 +256,18 @@ public actor CommandRunner: CommandExecuting {
         let cap = maxOutputBytes
         // Past the cap: stop reading and kill the process, so its output can't fill memory.
         let checkCap: @Sendable () -> Void = {
-            guard let cap, accumulator.byteCount > cap else { return }
-            overflowBox.markTimedOut()
-            if process.isRunning { process.terminate() }
+            guard let cap, accumulator.byteCount > cap, overflowBox.markTimedOutOnce() else { return }
+            CommandRunner.stop(process)
         }
         // read(2) on a non-blocking descriptor (never availableData): a callback that runs after
-        // the exit drain closed the pipe reads nothing (`StreamAccumulator.finish`).
+        // the exit drain closed the pipe reads nothing (`StreamAccumulator.finish`), and past the
+        // cap the streams stop reading at once.
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            _ = accumulator.readChunk(.stdout, handle)
+            _ = accumulator.readChunk(.stdout, handle, cap: cap)
             checkCap()
         }
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            _ = accumulator.readChunk(.stderr, handle)
+            _ = accumulator.readChunk(.stderr, handle, cap: cap)
             checkCap()
         }
 
@@ -270,7 +281,7 @@ public actor CommandRunner: CommandExecuting {
                 guard !Task.isCancelled else { return }
                 if process.isRunning {
                     timeoutBox.markTimedOut()
-                    process.terminate()
+                    CommandRunner.stop(process)
                 }
             }
         } else {
@@ -351,9 +362,7 @@ public actor CommandRunner: CommandExecuting {
             }
         } onCancel: {
             timeoutWorkItem?.cancel()
-            if process.isRunning {
-                process.terminate()
-            }
+            CommandRunner.stop(process)
         }
     }
 }
@@ -375,58 +384,80 @@ final class StreamAccumulator: @unchecked Sendable {
     private let stdoutReadLock = NSLock()
     private let stderrReadLock = NSLock()
 
-    /// Reads what's available (or, at exit, everything left) and appends it in order.
-    func drainStdout(_ handle: FileHandle, toEnd: Bool = false) -> [String] {
-        stdoutReadLock.lock()
-        defer { stdoutReadLock.unlock() }
-        let data = toEnd ? handle.readDataToEndOfFile() : handle.availableData
-        return data.isEmpty ? [] : appendStdout(data)
-    }
-
-    func drainStderr(_ handle: FileHandle, toEnd: Bool = false) -> [String] {
-        stderrReadLock.lock()
-        defer { stderrReadLock.unlock() }
-        let data = toEnd ? handle.readDataToEndOfFile() : handle.availableData
-        return data.isEmpty ? [] : appendStderr(data)
-    }
-
     enum Stream { case stdout, stderr }
 
-    /// Streams whose exit drain ran (guarded by that stream's read lock): their handle may be
-    /// closed, so a readability callback still queued must not touch it.
-    private var finishedStreams: Set<Stream> = []
+    /// Per stream, each guarded by that stream's read lock: `stopped` (nothing more is read: the
+    /// exit drain ran, or the output passed the cap) and `closed` (the read end is closed, so a
+    /// readability callback still queued must not touch the handle).
+    private var stdoutStopped = false, stderrStopped = false
+    private var stdoutClosed = false, stderrClosed = false
 
     private func readLock(_ stream: Stream) -> NSLock { stream == .stdout ? stdoutReadLock : stderrReadLock }
+
+    private func stopped(_ stream: Stream) -> Bool { stream == .stdout ? stdoutStopped : stderrStopped }
+
+    private func setStopped(_ stream: Stream) {
+        if stream == .stdout { stdoutStopped = true } else { stderrStopped = true }
+    }
+
+    private func closed(_ stream: Stream) -> Bool { stream == .stdout ? stdoutClosed : stderrClosed }
+
+    private func setClosed(_ stream: Stream) {
+        if stream == .stdout { stdoutClosed = true } else { stderrClosed = true }
+    }
 
     private func append(_ data: Data, to stream: Stream) -> [String] {
         data.isEmpty ? [] : (stream == .stdout ? appendStdout(data) : appendStderr(data))
     }
 
     /// For a readability callback: one read(2) of what's there (the descriptor is non-blocking, so
-    /// "nothing yet" is an empty read, never a wait or an exception). Nothing once `finish` ran.
-    func readChunk(_ stream: Stream, _ handle: FileHandle) -> [String] {
+    /// "nothing yet" is an empty read, never a wait or an exception). Past `cap` (stdout and stderr
+    /// together) the stream stops: its callback is removed and nothing more is read. Nothing once
+    /// `finish` ran.
+    func readChunk(_ stream: Stream, _ handle: FileHandle, cap: Int? = nil) -> [String] {
         let lock = readLock(stream)
         lock.lock()
         defer { lock.unlock() }
-        guard !finishedStreams.contains(stream) else { return [] }
+        guard !stopped(stream), !closed(stream) else { return [] }
+        if let cap, byteCount > cap {
+            setStopped(stream)
+            handle.readabilityHandler = nil
+            return []
+        }
         let (data, endOfFile) = Self.readWithoutWaiting(handle.fileDescriptor, limit: 65_535, once: true)
         // At end of file the callback would fire again and again: stop it.
         if endOfFile { handle.readabilityHandler = nil }
-        return append(data, to: stream)
+        let lines = append(data, to: stream)
+        if let cap, byteCount > cap {
+            setStopped(stream)
+            handle.readabilityHandler = nil
+        }
+        return lines
     }
 
-    /// After the process exited: reads what is in the pipe now (up to `limit` bytes) without
-    /// waiting for end-of-file, which never comes while another process (a child left running, an
-    /// ssh master) holds the write end; then closes the read end. Runs once per stream.
+    /// After the process exited: reads what is in the pipe now (up to `limit` bytes; nothing for a
+    /// stream stopped at the cap) without waiting for end-of-file, which never comes while another
+    /// process (a child left running, an ssh master) holds the write end; then closes the read end.
+    /// Runs once per stream.
     func finish(_ stream: Stream, _ handle: FileHandle, limit: Int) {
+        _ = finishLines(stream, handle, limit: limit)
+    }
+
+    /// `finish`, returning the lines the last read completed (for streamed commands).
+    func finishLines(_ stream: Stream, _ handle: FileHandle, limit: Int) -> [String] {
         let lock = readLock(stream)
         lock.lock()
         defer { lock.unlock() }
-        guard !finishedStreams.contains(stream) else { return }
-        finishedStreams.insert(stream)
+        guard !closed(stream) else { return [] }
         handle.readabilityHandler = nil
-        _ = append(Self.readWithoutWaiting(handle.fileDescriptor, limit: limit, once: false).data, to: stream)
+        var lines: [String] = []
+        if !stopped(stream) {
+            lines = append(Self.readWithoutWaiting(handle.fileDescriptor, limit: limit, once: false).data, to: stream)
+        }
+        setStopped(stream)
+        setClosed(stream)
         try? handle.close()
+        return lines
     }
 
     /// Up to `limit + 1` bytes (one more, so a caller can tell the cap was passed), without
@@ -519,6 +550,15 @@ private final class TimeoutFlagBox: @unchecked Sendable {
         lock.lock()
         timedOut = true
         lock.unlock()
+    }
+
+    /// Marks it; true only for the first call.
+    func markTimedOutOnce() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !timedOut else { return false }
+        timedOut = true
+        return true
     }
 
     var isTimedOut: Bool {

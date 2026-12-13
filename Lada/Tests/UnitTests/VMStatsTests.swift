@@ -462,6 +462,13 @@ final class VMSSHCommandTests: XCTestCase {
     }
 }
 
+private final class LockedStrings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func append(_ item: String) { lock.withLock { items.append(item) } }
+    var values: [String] { lock.withLock { items } }
+}
+
 private final class LockedCaps: @unchecked Sendable {
     private let lock = NSLock()
     private var caps: [Int] = []
@@ -507,6 +514,49 @@ final class GuestOutputCapTests: XCTestCase {
         let small = try await CommandRunner(maxOutputBytes: 65_536).execute(executablePath: "/bin/echo", arguments: ["ok"], environment: nil,
                                                                             stdinData: nil, timeoutSeconds: 10)
         XCTAssertEqual(small.stdout, "ok\n")
+    }
+
+    /// Streamed commands (logs, builds) use the same reader: every line arrives, in order, and a
+    /// child left holding the output doesn't keep the stream open.
+    func testStreamedLinesUseTheSafeReader() async throws {
+        let lines = LockedStrings()
+        let start = Date()
+        let result = try await CommandRunner().stream(
+            executablePath: "/bin/sh", arguments: ["-c", "sleep 20 & echo $! > \"$0\"; printf 'one\\ntwo\\nthree'", pidFile("streamsleep").path],
+            environment: nil, onStdoutLine: { lines.append($0) }, onStderrLine: { _ in })
+        XCTAssertEqual(lines.values, ["one", "two", "three"])
+        XCTAssertEqual(result.stdout, "one\ntwo\nthree")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
+    /// A command that ignores SIGTERM and keeps writing is stopped reading at the cap and killed.
+    func testACommandThatIgnoresTermIsKilledAtTheCap() async throws {
+        let start = Date()
+        do {
+            _ = try await CommandRunner(maxOutputBytes: 65_536).execute(
+                executablePath: "/bin/sh", arguments: ["-c", "trap '' TERM; exec /usr/bin/yes"], environment: nil, stdinData: nil,
+                timeoutSeconds: 30)
+            XCTFail("expected the cap to stop it")
+        } catch let error as LadaError {
+            XCTAssertTrue(error.explanation.contains("65536 bytes"), error.explanation)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 8, "killed about a second after the cap, not left running")
+    }
+
+    /// Once one stream passed the cap, the accumulator reads nothing more from it.
+    func testNothingIsReadPastTheCap() throws {
+        let pipe = Pipe()
+        let accumulator = StreamAccumulator()
+        try pipe.fileHandleForWriting.write(contentsOf: Data(count: 2_000))
+        _ = accumulator.readChunk(.stdout, pipe.fileHandleForReading, cap: 1_000)
+        let after = accumulator.byteCount
+        try pipe.fileHandleForWriting.write(contentsOf: Data(count: 2_000))
+        _ = accumulator.readChunk(.stdout, pipe.fileHandleForReading, cap: 1_000)
+        XCTAssertEqual(accumulator.byteCount, after, "stopped at the cap")
+        let fd = pipe.fileHandleForReading.fileDescriptor
+        accumulator.finish(.stdout, pipe.fileHandleForReading, limit: 1_000_000)
+        XCTAssertEqual(accumulator.byteCount, after, "the exit drain doesn't read a capped stream either")
+        XCTAssertEqual(fcntl(fd, F_GETFD), -1, "but it still closes the pipe")
     }
 
     /// A readability callback that runs after the exit drain finished (and closed the pipe) does
@@ -785,6 +835,9 @@ final class VMTelemetryTests: XCTestCase {
         await telemetry.tick(now: Date(timeIntervalSince1970: 0))
         XCTAssertEqual(telemetry.guestState(for: vm.id), .noProcStats)
         XCTAssertTrue(telemetry.guestState(for: vm.id).isConnected)
+        if case .success(let endpoint) = telemetry.endpoint(for: vm.id) {
+            XCTAssertEqual(endpoint.homeFolder, "/Users/lada", "Files offers a Mac's home folder")
+        } else { XCTFail("endpoint") }
     }
 
     func testTheKeyIsLoadedBySamplingNotByViewsAndAFailureWaitsForRetry() async {
@@ -912,6 +965,28 @@ final class VMTelemetryTests: XCTestCase {
 /// The Files tab over SSH runs argv commands through `ssh` and copies through `scp`.
 @MainActor
 final class VMWorkspaceLifetimeTests: XCTestCase {
+    func testShellsEndOnlyWhenTheVMReallyStops() {
+        XCTAssertFalse(VMWorkspaceStore.endsShell(.paused), "a paused VM resumes with its shell")
+        XCTAssertFalse(VMWorkspaceStore.endsShell(.saving), "a snapshot saves and goes on")
+        XCTAssertFalse(VMWorkspaceStore.endsShell(.running))
+        XCTAssertTrue(VMWorkspaceStore.endsShell(.stopped))
+    }
+
+    func testOnlyAChangeOfVMsOrStatesReconciles() {
+        let store = VMWorkspaceStore()
+        var vm = makeVM(3)
+        store.reconcile(with: [vm])
+        XCTAssertEqual(store.reconciles, 1)
+        vm.progress = 0.5
+        store.reconcile(with: [vm])
+        XCTAssertEqual(store.reconciles, 1, "a progress tick changes nothing that matters")
+        vm.state = .paused
+        store.reconcile(with: [vm])
+        XCTAssertEqual(store.reconciles, 2)
+        store.reconcile(with: [])
+        XCTAssertEqual(store.reconciles, 3)
+    }
+
     /// The VM page needn't be open: AppState reconciles the shells whenever the VM list changes.
     func testAGoneVMsWorkspaceGoesWithoutItsPageOpen() async throws {
         let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
@@ -943,12 +1018,30 @@ final class VMChartsSumTests: XCTestCase {
         XCTAssertEqual(summed.map(\.memoryUsedBytes), [15, 16, 16])
         XCTAssertEqual(summed.map(\.rxBps), [15, 16, 16])
     }
+
+    /// Only one missing reading is bridged: after that, the VM's old numbers aren't shown as now.
+    func testALongGapIsNotFilledWithOldNumbers() {
+        let a = [sample(0, 10), sample(2, 10), sample(4, 10), sample(6, 10)]
+        let b = [sample(0, 5), sample(6, 5)]      // missed 2 and 4
+        let summed = VMCharts.summed([a, b])
+        XCTAssertEqual(summed.map(\.memoryUsedBytes), [15, 15, 10, 15])
+    }
 }
 
 final class VMHomeFolderTests: XCTestCase {
     func testRootsHomeIsSlashRoot() {
         XCTAssertEqual(VMSSHEndpoint.homeFolder(user: "root"), "/root")
         XCTAssertEqual(VMSSHEndpoint.homeFolder(user: "lada"), "/home/lada")
+        XCTAssertEqual(VMSSHEndpoint.homeFolder(user: "lada", macOS: true), "/Users/lada")
+        XCTAssertEqual(VMSSHEndpoint.homeFolder(user: "root", macOS: true), "/var/root")
+    }
+
+    func testTheHomeFolderFollowsTheGuestKind() {
+        let mac = VMSSHEndpoint(vmID: UUID(), host: "192.168.64.4", port: 22, user: "lada", privateKeyPath: "/k/id",
+                                knownHostsPath: "/k/kh", macOSGuest: true)
+        XCTAssertEqual(mac.homeFolder, "/Users/lada")
+        let linux = VMSSHEndpoint(vmID: UUID(), host: "192.168.64.5", port: 22, user: "lada", privateKeyPath: "/k/id", knownHostsPath: "/k/kh")
+        XCTAssertEqual(linux.homeFolder, "/home/lada")
     }
 }
 

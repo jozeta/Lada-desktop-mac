@@ -219,7 +219,8 @@ public final class VMTelemetry: ObservableObject {
         }
         let endpoint = VMSSHEndpoint(vmID: id, host: address, port: access.port, user: access.user,
                                      privateKeyPath: paths.privateKey, knownHostsPath: paths.knownHosts,
-                                     controlPath: controlFolderURL.flatMap { VMSSHCommand.controlPath(in: $0, vmID: id) })
+                                     controlPath: controlFolderURL.flatMap { VMSSHCommand.controlPath(in: $0, vmID: id) },
+                                     macOSGuest: vm.kind == .macOS)
         if let problem = VMSSHCommand.problem(endpoint) { return .failure(VMGuestStateError(state: .setupProblem(problem))) }
         return .success(endpoint)
     }
