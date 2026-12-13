@@ -1075,6 +1075,7 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
 
     /// Leftovers of a finish are deleted at the next start, judged from the settings on disk.
     func testLeftoverQuickInstallFilesAreDeletedAtTheNextStart() throws {
+        try XCTSkipIf(getuid() == 0, "root ignores the read-only folder that makes a delete fail")
         let (bundle, config) = try quickInstallBundle(marker: true)
         try markFinishedOnDisk(bundle, config)
         XCTAssertNil(LiveVirtualMachineService.removeQuickInstallLeftovers(bundle: bundle))
@@ -1118,6 +1119,9 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
     /// sees no seed: the settings on disk decide, and the new seed survives the scan.
     func testAScanDuringCreateKeepsTheNewSeed() throws {
         let (bundle, config) = try quickInstallBundle(marker: false, name: "fresh")
+        var onDisk = config
+        onDisk.installerPath = nil // only the seed flag on disk protects it
+        try bundle.writeConfig(onDisk)
         let entry = finishedEntry(bundle, config, folder: "fresh") // what the scan saw
         let merged = LiveVirtualMachineService.merge(entries: [entry], previous: [], liveIDs: [])
         XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path))
@@ -1140,6 +1144,7 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
     /// The leftover warning is worked out again at every scan: it stays while the file is stuck
     /// and goes once it's gone, also when it follows another note.
     func testTheLeftoverNoteFollowsTheFiles() throws {
+        try XCTSkipIf(getuid() == 0, "root ignores the read-only folder that makes a delete fail")
         let (bundle, config) = try quickInstallBundle(marker: true, name: "stuck2")
         try markFinishedOnDisk(bundle, config)
         let entry = finishedEntry(bundle, config, folder: "stuck2")
@@ -1160,6 +1165,7 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
     }
 
     func testOnlyTheVolumeWarningMentionsThePasswordHash() throws {
+        try XCTSkipIf(getuid() == 0, "root ignores the read-only folder that makes a delete fail")
         let (bundle, config) = try quickInstallBundle(marker: true, name: "statusonly")
         try markFinishedOnDisk(bundle, config)
         try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
@@ -1170,12 +1176,35 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         XCTAssertFalse(note.contains("password hash"), note)
     }
 
+    /// A finish whose seed can't be deleted is still a finish: the note says so and names the
+    /// leftover, instead of "Couldn't detach the installer".
+    func testAFinishWithAStuckSeedSaysItFinishedAndWhatIsLeft() throws {
+        try XCTSkipIf(getuid() == 0, "root ignores the read-only folder that makes a delete fail")
+        let (bundle, config) = try quickInstallBundle(marker: true, name: "stuckseed")
+        // The seed as a folder holding a read-only folder: the settings can be written, the seed can't be deleted.
+        try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
+        let locked = bundle.quickInstallSeedURL.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: locked.appendingPathComponent("file"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+        let note = try LiveVirtualMachineService.finishWithNote(config, bundle: bundle)
+        XCTAssertTrue(note.hasPrefix("Installation finished"), note)
+        XCTAssertTrue(note.contains(VMQuickInstallNote.leftoverPrefix + " Quick Install volume"), note)
+        XCTAssertTrue(note.contains("password hash"), note)
+        XCTAssertNil(try bundle.readConfig().installerPath)
+        XCTAssertFalse(try bundle.readConfig().quickInstallSeed)
+    }
+
     func testTheLeftoverPartIsRemovedWhereverItIs() {
         let warning = "Låda couldn't delete the Quick Install volume (x.ladavm); delete it by hand, it holds the password hash."
         XCTAssertNil(LiveVirtualMachineService.withoutLeftoverNote(warning))
         XCTAssertEqual(LiveVirtualMachineService.withoutLeftoverNote("Restored. " + warning), "Restored.")
         XCTAssertEqual(LiveVirtualMachineService.withoutLeftoverNote("A. " + warning + " B."), "A. B.")
         XCTAssertEqual(LiveVirtualMachineService.withoutLeftoverNote("Other."), "Other.")
+        // Some other wording after the prefix: only that sentence goes.
+        XCTAssertEqual(LiveVirtualMachineService.withoutLeftoverNote("A. Låda couldn't delete the x (y.ladavm). B  stays."), "A. B  stays.")
+        XCTAssertEqual(LiveVirtualMachineService.withoutLeftoverNote("A.  Låda couldn't delete the x"), "A.")
     }
 
     /// A start's note keeps every part: what happened to the saved state and the leftover problem.

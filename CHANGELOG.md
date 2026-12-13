@@ -6,6 +6,16 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.9] - 2026-12-13
+
+### Fixed
+
+- When an install finishes but its Quick Install volume can't be deleted, the VM says the
+  installation finished and which file is left, instead of "Couldn't detach the installer"
+- Scans leave damaged or unreadable VM bundles alone, and only look further at VMs that still hold
+  a Quick Install file
+- Removing an old leftover warning from a note no longer cuts off the rest of the note
+
 ## [1.34.8] - 2026-12-13
 
 ### Fixed

@@ -100,8 +100,14 @@ public final class MockVMGuestShell: VMGuestShell, @unchecked Sendable {
     public var thrown: Error?
     /// When set, every call takes this long and answers anyway, also when cancelled (like an ssh
     /// read whose answer was already on its way).
-    public var delay: Duration?
-    public private(set) var commands: [[String]] = []
+    public var delay: Duration? {
+        get { lock.withLock { storedDelay } }
+        set { lock.withLock { storedDelay = newValue } }
+    }
+    private var storedDelay: Duration?
+    /// Every command run so far (read under the lock: `run` appends from other tasks).
+    public var commands: [[String]] { lock.withLock { storedCommands } }
+    private var storedCommands: [[String]] = []
 
     public init() {}
 
@@ -116,11 +122,11 @@ public final class MockVMGuestShell: VMGuestShell, @unchecked Sendable {
 
     public func run(_ endpoint: VMSSHEndpoint, _ command: [String], timeoutSeconds: TimeInterval,
                     maxOutputBytes: Int) async throws -> CommandExecutionResult {
-        let (failure, thrown, reads) = lock.withLock { () -> (String?, Error?, Int) in
-            commands.append(command)
+        let (failure, thrown, delay, reads) = lock.withLock { () -> (String?, Error?, Duration?, Int) in
+            storedCommands.append(command)
             caps.append(maxOutputBytes)
             if command == VMGuestProc.command { reads += 1 }
-            return (self.failure, self.thrown, reads)
+            return (self.failure, self.thrown, storedDelay, reads)
         }
         if let delay { try? await Task.sleep(for: delay) }
         if let thrown { throw thrown }

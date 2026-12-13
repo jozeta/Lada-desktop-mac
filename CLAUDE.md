@@ -61,7 +61,11 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   escaped; the password exists only until `QuickInstallPlanner` hashes it (`SHA512Crypt`), and the
   seed volume (`VMBundle.quickInstallSeedURL`, 0600) is deleted on finish, delete and duplicate.
   The install counts as finished only when the installer's last step wrote its marker to the
-  status disk (`QuickInstallStatusDisk`, `VMBundle.quickInstallStatusURL`).
+  status disk (`QuickInstallStatusDisk`, `VMBundle.quickInstallStatusURL`). A finish writes the
+  settings first; a seed or status disk it then can't delete is a leftover, retried at every scan
+  of a VM that isn't busy and at every start (`removeQuickInstallLeftovers`, judged from the
+  settings on disk, never the scan's copy: `createBundle` writes seed=true before the seed
+  exists), with a warning that is worked out afresh each scan.
   VM stats and SSH (`Runtime/VirtualMachines/Stats/`, `Guest/`, `App/VMTelemetry`): Mac-side
   numbers come from libproc on each VM's `com.apple.Virtualization.VirtualMachine` process
   (`VMProcessMap` pairs processes with VMs; ambiguous ones stay unmatched); guest access goes

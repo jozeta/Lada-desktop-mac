@@ -75,6 +75,10 @@ public enum VMGuestState: Equatable, Sendable {
 public final class VMTelemetry: ObservableObject {
     public static let historyLength = 150
     nonisolated public static let interval: Duration = .seconds(2)
+    /// `interval` in seconds, fractions included.
+    nonisolated static var intervalSeconds: TimeInterval {
+        TimeInterval(interval.components.seconds) + TimeInterval(interval.components.attoseconds) / 1e18
+    }
     /// After a failed SSH connection, the next try waits this long.
     static let retryAfterFailure: TimeInterval = 15
 

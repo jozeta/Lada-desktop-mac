@@ -40,7 +40,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     /// A fresh scan, keeping what only this process knows: notes, the state and progress of VMs
     /// with a live instance or an install, start or download under way, and why a VM still
-    /// waiting for its image is waiting.
+    /// waiting for its image is waiting. For a VM that isn't busy and whose bundle is readable,
+    /// Quick Install files left behind by a finish are deleted again (`removeQuickInstallLeftovers`,
+    /// judged from the settings on disk), and the warning about them is worked out afresh: shown
+    /// while they are still there, gone once they are.
     nonisolated static func merge(entries: [VMBundleEntry], previous: [VMSummary], liveIDs: Set<UUID>) -> [VMSummary] {
         let previous = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return entries.map { entry in
@@ -60,7 +63,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             if summary.note == nil, !liveIDs.contains(entry.id), let ran = quickInstallRan(summary) {
                 summary.note = ran ? VMQuickInstallNote.finishedPending : VMQuickInstallNote.stoppedEarly
             }
-            if !busy, let leftovers = removeQuickInstallLeftovers(bundle: VMBundle(url: entry.url)) {
+            if !busy, mayHaveQuickInstallLeftovers(entry), let leftovers = removeQuickInstallLeftovers(bundle: VMBundle(url: entry.url)) {
                 summary.note = joinedNote([summary.note, leftovers])
             }
             return summary
@@ -100,15 +103,47 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         return "\(VMQuickInstallNote.leftoverPrefix) \(stuck.joined(separator: " and ")) (\(bundle.url.lastPathComponent)); delete it by hand\(why)."
     }
 
+    /// A scan only looks further at a readable, undamaged bundle whose settings show no installer
+    /// or pending image and that still holds a Quick Install file (the settings on disk decide).
+    nonisolated static func mayHaveQuickInstallLeftovers(_ entry: VMBundleEntry) -> Bool {
+        guard let config = entry.config, entry.damageReason == nil, config.installerPath == nil, config.pendingImageID == nil else {
+            return false
+        }
+        let bundle = VMBundle(url: entry.url)
+        return [bundle.quickInstallSeedURL, bundle.quickInstallStatusURL].contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     /// A note without its leftover-files part (wherever it is in the note); nil when nothing is left.
     nonisolated static func withoutLeftoverNote(_ note: String?) -> String? {
         guard let note, let range = note.range(of: VMQuickInstallNote.leftoverPrefix) else { return note }
         let rest = note[range.lowerBound...]
-        let end = rest.range(of: "delete it by hand")
-            .flatMap { hand in rest[hand.upperBound...].firstIndex(of: ".").map { rest.index(after: $0) } } ?? note.endIndex
-        let kept = (note[..<range.lowerBound] + note[end...]).trimmingCharacters(in: .whitespaces)
-            .replacingOccurrences(of: "  ", with: " ")
-        return kept.isEmpty ? nil : kept
+        // The warning ends after "delete it by hand…."; otherwise at the next sentence end.
+        let searchFrom = rest.range(of: "delete it by hand")?.upperBound ?? rest.startIndex
+        let end = sentenceEnd(in: note, from: searchFrom)
+        let before = note[..<range.lowerBound].replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        let after = note[end...].replacingOccurrences(of: "^\\s+", with: "", options: .regularExpression)
+        return joinedNote([before.isEmpty ? nil : before, after.isEmpty ? nil : after])
+    }
+
+    /// Just past the first "." at or after `start` that ends a sentence (followed by a space or the
+    /// end), or the end of the text.
+    private nonisolated static func sentenceEnd(in text: String, from start: String.Index) -> String.Index {
+        var index = start
+        while let dot = text[index...].firstIndex(of: ".") {
+            let next = text.index(after: dot)
+            if next == text.endIndex || text[next].isWhitespace { return next }
+            index = next
+        }
+        return text.endIndex
+    }
+
+    /// The note for an install finished after the guest powered off, with any Quick Install file
+    /// that couldn't be deleted. Throws only when the settings couldn't be written (the installer
+    /// is then still attached).
+    nonisolated static func finishWithNote(_ config: VMConfig, bundle: VMBundle) throws -> String {
+        _ = try finishQuickInstall(config, bundle: bundle)
+        return joinedNote(["Installation finished: the installer and the Quick Install volume are detached.",
+                           removeQuickInstallLeftovers(bundle: bundle)]) ?? ""
     }
 
     /// The parts of a start's note that apply, in order, as one line; nil when none.
@@ -136,15 +171,15 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     /// Detaches the installer and deletes the Quick Install volume (it holds the password hash).
     /// The settings are written first: if that fails, the marker and the seed are still there, so
-    /// the next start finishes again instead of booting the installer.
+    /// the next start finishes again instead of booting the installer. Once they are written the
+    /// install is finished: files that can't be deleted are leftovers (`removeQuickInstallLeftovers`
+    /// retries and reports them), not a failed finish.
     nonisolated static func finishQuickInstall(_ config: VMConfig, bundle: VMBundle) throws -> VMConfig {
         var changed = config
         changed.installerPath = nil
         changed.quickInstallSeed = false
         try bundle.writeConfig(changed)
-        if FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path) {
-            try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
-        }
+        try? FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
         try? FileManager.default.removeItem(at: bundle.quickInstallStatusURL)
         return changed
     }
@@ -506,8 +541,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let finished = QuickInstallStatusDisk.isFinished(at: bundle(id).quickInstallStatusURL, vmID: id)
         if Self.finishesQuickInstall(config, markerFound: finished) {
             do {
-                try finishInstallation(id, config: config)
-                update(id) { $0.note = "Installation finished: the installer and the Quick Install volume are detached." }
+                let note = try Self.finishWithNote(config, bundle: bundle(id))
+                refresh()
+                update(id) { $0.note = note }
             } catch {
                 update(id) { $0.note = "Couldn't detach the installer: \(error.localizedDescription)" }
             }

@@ -58,7 +58,7 @@ enum VMCharts {
     /// doesn't dip, but numbers older than that aren't shown as current. `interval` is the
     /// sampling interval (`VMTelemetry.interval`).
     static func summed(_ histories: [[VMGuestSample]],
-                       interval: TimeInterval = TimeInterval(VMTelemetry.interval.components.seconds)) -> [VMGuestSample] {
+                       interval: TimeInterval = VMTelemetry.intervalSeconds) -> [VMGuestSample] {
         let histories = histories.filter { !$0.isEmpty }
         let tolerances = histories.map { history -> TimeInterval in
             let gaps = zip(history, history.dropFirst()).map { $1.timestamp.timeIntervalSince($0.timestamp) }.sorted()
