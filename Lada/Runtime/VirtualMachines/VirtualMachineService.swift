@@ -46,6 +46,8 @@ public protocol VirtualMachineService: AnyObject {
     /// change of kind or disk, for anything but its name and Start at launch while it has a saved
     /// state (restoring needs the same hardware), and for settings `problem`/`settingsProblem` reject.
     func updateConfig(_ config: VMConfig) async throws
+    /// Saves how Låda reaches the guest over SSH (any state, also while it runs).
+    func updateGuestAccess(id: UUID, access: VMGuestAccess?) async throws
     /// Every VM's MAC address (custom, or the automatic one in its bundle once it has one).
     func macAddresses() -> [UUID: String]
     func virtualMachine(for id: UUID) -> VZVirtualMachine?

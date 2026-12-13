@@ -82,4 +82,8 @@ public struct QuickInstallSupport: Equatable, Sendable {
 enum QuickInstallSample {
     static let hostDefaults = QuickInstallHostDefaults(timeZone: "Europe/Stockholm", locale: "sv_SE.UTF-8", keyboard: "se")
     static let publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExhZGFTYW1wbGVLZXlOb3RBUmVhbEtleUZvckRlbW8 lada@sample" // secret-scan:allow
+    /// Paths only: the mock guest shell never reads them.
+    static let key = LadaSSHKey(privateKeyURL: URL(fileURLWithPath: "/private/tmp/lada-sandbox/SSH/id_ed25519"),
+                                publicKeyURL: URL(fileURLWithPath: "/private/tmp/lada-sandbox/SSH/id_ed25519.pub"),
+                                publicKeyLine: publicKey)
 }

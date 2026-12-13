@@ -551,6 +551,89 @@ final class ViewSnapshotTests: XCTestCase {
                      name: "r8-settings-quick-install-preview", size: CGSize(width: 900, height: 1250), settle: 0.6)
     }
 
+    /// R9: VM Overview with live charts, the VM page's tabs, and the SSH states. The numbers are the
+    /// Sandbox's (mock processes and a mock guest), fed through the real sampling code.
+    func testVMStatsSnapshots() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        let service = try XCTUnwrap(state.virtualMachines as? MockVirtualMachineService)
+        let id = MockVirtualMachineService.sampleLinuxAddress.id
+        if service.machine(id)?.state.isActive == true { try await service.forceStop(id: id) }
+        try await service.updateGuestAccess(id: id, access: VMGuestAccess(user: "zeta", port: 22, authorizedKey: QuickInstallSample.publicKey))
+        let other = try await service.duplicate(id: id, newName: "build-runner")
+        try await service.start(id: id)
+        await state.refreshVMNetworkAddresses()
+        let reader = try XCTUnwrap(state.vmProcessReader as? MockVMProcessReader)
+        let telemetry = state.vmTelemetry
+        telemetry.startsSampling = false
+        let t0 = Date().addingTimeInterval(-300)
+        var cpu: [Int32: Double] = [101: 0, 202: 0], read: [Int32: UInt64] = [101: 0, 202: 0], written: [Int32: UInt64] = [101: 0, 202: 0]
+        for tick in 0..<150 {
+            // The second VM starts a reading later, so each process is matched to its VM.
+            if tick == 1 { try await service.start(id: other) }
+            let wave = sin(Double(tick) / 9)
+            cpu[101, default: 0] += 2 * (0.55 + 0.35 * wave)
+            cpu[202, default: 0] += 2 * (0.25 + 0.2 * cos(Double(tick) / 5))
+            read[101, default: 0] += UInt64(2_000_000 * (1.2 + wave))
+            written[101, default: 0] += UInt64(900_000 * (1.1 - wave))
+            read[202, default: 0] += 300_000
+            written[202, default: 0] += UInt64(tick % 20 < 4 ? 6_000_000 : 150_000)
+            func usage(_ pid: Int32, _ memory: UInt64) -> VMProcessUsage {
+                VMProcessUsage(cpuNanoseconds: UInt64((cpu[pid] ?? 0) * 1e9), physFootprint: memory,
+                               diskReadBytes: read[pid] ?? 0, diskWrittenBytes: written[pid] ?? 0)
+            }
+            let processes = tick < 1 ? [VMHostProcess(pid: 101, responsiblePID: 1, startTime: t0)]
+                : [VMHostProcess(pid: 101, responsiblePID: 1, startTime: t0), VMHostProcess(pid: 202, responsiblePID: 1, startTime: t0.addingTimeInterval(1))]
+            reader.set(processes, usages: [101: usage(101, 2_900_000_000 + UInt64(tick) * 4_000_000), 202: usage(202, 1_300_000_000)])
+            await telemetry.tick(now: t0.addingTimeInterval(Double(tick) * 2))
+        }
+        state.selectedSection = .vmOverview
+        try snapshot(MainWindowView(appState: state), name: "r9-vm-overview", size: CGSize(width: 1400, height: 1100))
+
+        state.selectedSection = .virtualMachines
+        state.selectedVirtualMachineID = id
+        if case .success(let endpoint) = telemetry.endpoint(for: id) {
+            let files = state.vmWorkspaces.workspace(for: id).files
+            files.currentPath = "/home/zeta"
+            files.entries = (try? await ContainerFileOperations(transport: VMSSHFileTransport(shell: state.vmGuestShell, endpoint: endpoint))
+                .listDirectory("/home/zeta")) ?? []
+        }
+        for tab in VMWorkspace.Tab.allCases {
+            state.vmWorkspaces.select(tab, for: id)
+            try snapshot(MainWindowView(appState: state), name: "r9-vm-tab-\(tab.rawValue.lowercased())", size: CGSize(width: 1400, height: 1000),
+                         settle: tab == .files ? 2.5 : 0.4)
+        }
+
+        // SSH states as the Overview tab and the Terminal tab show them.
+        let vm = try XCTUnwrap(service.machine(id))
+        let states: [VMGuestState] = [
+            .noUser, .waitingForAddress,
+            .failed(VMSSHFailure.classify(exitStatus: 255, stderr: "zeta@192.168.64.23: Permission denied (publickey).")),
+            .failed(VMSSHFailure.classify(exitStatus: 255, stderr: "ssh: connect to host 192.168.64.23 port 22: Connection refused")),
+            .failed(VMSSHFailure.classify(exitStatus: 255, stderr: "Host key verification failed.")),
+            .noProcStats
+        ]
+        let panels = VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(states.enumerated()), id: \.offset) { _, guestState in
+                VMGuestStatePanel(appState: state, telemetry: telemetry, vm: vm, state: guestState, onConfigure: {})
+            }
+        }
+        .padding(20)
+        .frame(width: 760, alignment: .topLeading)
+        .nordicPageBackground()
+        try snapshot(panels, name: "r9-ssh-states", size: CGSize(width: 760, height: 900))
+        try await service.updateGuestAccess(id: other, access: nil)
+        state.selectedVirtualMachineID = other
+        state.vmWorkspaces.select(.terminal, for: other)
+        try snapshot(MainWindowView(appState: state), name: "r9-vm-terminal-no-user", size: CGSize(width: 1400, height: 800))
+        state.vmWorkspaces.select(.overview, for: other)
+        try snapshot(MainWindowView(appState: state), name: "r9-vm-overview-tab-no-user", size: CGSize(width: 1400, height: 1000))
+
+        let config = try XCTUnwrap(service.machine(id)?.config)
+        try snapshot(VMConfigureSheet(appState: state, vm: try XCTUnwrap(service.machine(id)), config: config, onClose: {}),
+                     name: "r9-configure-guest-access", size: CGSize(width: 680, height: 1500))
+    }
+
     func testVMDisplayToolbarSnapshots() async throws {
         let dir = try outputDirectory()
         let state = await makeAppState()

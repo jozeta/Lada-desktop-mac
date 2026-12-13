@@ -15,12 +15,27 @@ struct VMConfigureSheet: View {
     @State private var showNewNetwork = false
     @State private var saving = false
     @State private var failure: String?
+    /// Guest Access (SSH user and port): saved on its own, also while the VM runs.
+    @State private var guestUser: String
+    @State private var guestPort: UInt16
+    @State private var keyCopied = false
 
     init(appState: AppState, vm: VMSummary, config: VMConfig, onClose: @escaping () -> Void) {
         self.appState = appState
         self.vm = vm
         self.onClose = onClose
         _form = State(initialValue: VMSettingsFormModel(config: config))
+        _guestUser = State(initialValue: config.guestAccess?.user ?? "")
+        _guestPort = State(initialValue: UInt16(clamping: config.guestAccess?.port ?? 22))
+    }
+
+    /// The guest access to save, when it changed.
+    private var changedGuestAccess: VMGuestAccess?? {
+        let original = form.original.guestAccess
+        let user = guestUser.trimmingCharacters(in: .whitespaces)
+        if user == (original?.user ?? ""), Int(guestPort) == (original?.port ?? 22) { return nil }
+        if user.isEmpty && original == nil && guestPort == 22 { return nil }
+        return .some(VMGuestAccess(user: user, port: Int(guestPort), authorizedKey: original?.authorizedKey))
     }
 
     private var service: any VirtualMachineService { appState.virtualMachines }
@@ -37,11 +52,12 @@ struct VMConfigureSheet: View {
 
     private var problem: String? {
         if let failure { return failure }
+        if let guest = changedGuestAccess, let problem = guest?.problem { return problem }
         guard access != .readOnly, form.hasChanges else { return nil }
         return form.problem(access: access, caps: caps, existingNames: existingNames, env: env)
     }
 
-    private var canSave: Bool { access != .readOnly && form.hasChanges }
+    private var canSave: Bool { (access != .readOnly && form.hasChanges) || changedGuestAccess != nil }
 
     var body: some View {
         NordicSheet(
@@ -77,6 +93,8 @@ struct VMConfigureSheet: View {
                         .accessibilityIdentifier(AccessibilityID.vmSettingsName)
                 }
             }
+            // Right after General: it can change in any state, also while the VM runs.
+            NordicFormSection(title: "Guest Access") { guestAccessFields }
             NordicFormSection(title: "Resources") { resources }
             NordicFormSection(title: "Network") {
                 VMNetworkFields(options: $form.options, kind: form.kind, env: env, isEditable: access.allows(.hardware),
@@ -110,6 +128,44 @@ struct VMConfigureSheet: View {
         .accessibilityIdentifier(AccessibilityID.vmConfigureSheet)
     }
 
+    private var guestAccessFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: NordicTheme.Spacing.xl) {
+                NordicFormField(title: "User", hint: "The guest account Låda logs in as over SSH. Quick Install sets it.") {
+                    TextField("e.g. ubuntu", text: $guestUser)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 220)
+                        .accessibilityIdentifier(AccessibilityID.vmSettingsGuestUser)
+                }
+                NordicFormField(title: "SSH port", hint: "22 unless the guest's SSH server uses another.") {
+                    NordicPortTextField("22", port: $guestPort)
+                        .frame(width: 80)
+                        .accessibilityIdentifier(AccessibilityID.vmSettingsGuestPort)
+                }
+            }
+            HStack(alignment: .top, spacing: 10) {
+                Button(keyCopied ? "Copied" : "Copy Låda's Public Key") {
+                    do {
+                        let line = try appState.quickInstallPublicKey()
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(line, forType: .string)
+                        keyCopied = true
+                    } catch {
+                        failure = error.localizedDescription
+                    }
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier(AccessibilityID.vmSettingsCopyKey)
+                Text(form.original.guestAccess?.authorizedKey != nil
+                     ? "Quick Install added Låda's key to this user. Changes here apply at once, also while the VM runs."
+                     : "Manual install: in the guest, install the SSH server, then add the copied line to the user's ~/.ssh/authorized_keys (mkdir -p ~/.ssh, append the line, chmod 600 ~/.ssh/authorized_keys). Låda never uses a password.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(NordicTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     @ViewBuilder
     private var resources: some View {
         let maxCPUs = VMWizardModel.maxCPUs(caps)
@@ -137,11 +193,17 @@ struct VMConfigureSheet: View {
         guard canSave else { return onClose() }
         let config = form.config()
         let name = form.original.name
+        let saveSettings = access != .readOnly && form.hasChanges
+        let guestAccess = changedGuestAccess
         saving = true
         Task {
             defer { saving = false }
             do {
-                try await service.updateConfig(config)
+                if let guestAccess {
+                    try await service.updateGuestAccess(id: vm.id, access: guestAccess)
+                    appState.vmTelemetry.retryNow(vm.id)
+                }
+                if saveSettings { try await service.updateConfig(config) }
                 appState.recordActivity(category: "Virtual Machines", title: "Configure VM \(config.name)",
                                         detail: "Saved the settings of “\(config.name)”.")
                 onClose()

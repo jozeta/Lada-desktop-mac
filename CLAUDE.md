@@ -60,6 +60,13 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   generated autoinstall/kickstart file are validated against strict patterns and refused, never
   escaped; the password exists only until `QuickInstallPlanner` hashes it (`SHA512Crypt`), and the
   seed volume (`VMBundle.quickInstallSeedURL`, 0600) is deleted on finish, delete and duplicate.
+  VM stats and SSH (`Runtime/VirtualMachines/Stats/`, `Guest/`, `App/VMTelemetry`): Mac-side
+  numbers come from libproc on each VM's `com.apple.Virtualization.VirtualMachine` process
+  (`VMProcessMap` pairs processes with VMs; ambiguous ones stay unmatched); guest access goes
+  through `/usr/bin/ssh`/`scp` argument arrays from `VMSSHCommand` (Låda's key only, BatchMode,
+  per-VM `HostKeyAlias` in Låda's own known_hosts); the remote command is quoted with
+  `ShellWords.join` because the guest's shell reads it. Tests use `MockVMProcessReader` and
+  `MockVMGuestShell`; never connect to a real guest in tests.
 - **Exception: Terminal scripts.** For commands that need an administrator
   (`container system dns create|delete`), `PrivilegedCommandScript` writes a `sudo` `.command`
   script (mode 0700, in a private 0700 temp folder) and `AppState.privilegedScriptLauncher` hands

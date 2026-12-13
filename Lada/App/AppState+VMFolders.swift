@@ -6,6 +6,10 @@ extension AppState {
         try await virtualMachines.delete(id: id)
         // Only here: a VM missing from a scan (an unreadable folder) keeps its place.
         vmFolders.forget([id])
+        // Its SSH host key goes too (only when Låda's key folder is in use already).
+        if let key = try? existingSSHKey() {
+            try? VMKnownHosts.forget(vmID: id, at: key.privateKeyURL.deletingLastPathComponent().appendingPathComponent("known_hosts"))
+        }
     }
 
     /// Clones a snapshot into a new VM, which goes into the source VM's folder.

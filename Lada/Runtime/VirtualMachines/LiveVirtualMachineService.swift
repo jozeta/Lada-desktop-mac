@@ -590,6 +590,14 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         refresh()
     }
 
+    public func updateGuestAccess(id: UUID, access: VMGuestAccess?) async throws {
+        var (_, config) = try usable(id)
+        if let problem = access?.problem { throw VMErrors.failure(problem) }
+        config.guestAccess = access
+        try bundle(id).writeConfig(config)
+        update(id) { $0.config = config }
+    }
+
     public func macAddresses() -> [UUID: String] {
         ensureScanned()
         var result: [UUID: String] = [:]

@@ -28,11 +28,14 @@ public struct FileBrowserTarget: Equatable, Sendable {
     /// Shown to the user.
     public let name: String
     public let isRunning: Bool
+    /// A virtual machine: commands over `ssh`, copies over `scp` (instead of `container exec/copy`).
+    public let ssh: VMSSHEndpoint?
 
-    public init(execID: String, name: String, isRunning: Bool) {
+    public init(execID: String, name: String, isRunning: Bool, ssh: VMSSHEndpoint? = nil) {
         self.execID = execID
         self.name = name
         self.isRunning = isRunning
+        self.ssh = ssh
     }
 }
 
@@ -62,6 +65,12 @@ public struct ContainerFileBrowserView: View {
         self.appState = appState
         self.target = target
         self.state = state
+    }
+
+    /// A VM's user's home folder first; container favourites otherwise.
+    private var quickJumps: [String] {
+        if let ssh = target.ssh { return ["/", "/home/\(ssh.user)", "/etc", "/var/log", "/tmp"] }
+        return ["/", "/etc", "/var/log", "/usr/share/nginx/html", "/app", "/tmp"]
     }
 
     private var breadcrumbSegments: [(label: String, path: String)] {
@@ -200,7 +209,7 @@ public struct ContainerFileBrowserView: View {
                 // Scrolls instead of pushing the toolbar wider than the pane.
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(["/", "/etc", "/var/log", "/usr/share/nginx/html", "/app", "/tmp"], id: \.self) { preset in
+                        ForEach(quickJumps, id: \.self) { preset in
                             Button(preset) {
                                 Task { await loadDirectory(path: preset) }
                             }
@@ -466,7 +475,10 @@ public struct ContainerFileBrowserView: View {
     }
 
     private var fileOps: ContainerFileOperations {
-        ContainerFileOperations(runtime: appState.runtimeService, containerID: target.execID)
+        if let ssh = target.ssh {
+            return ContainerFileOperations(transport: VMSSHFileTransport(shell: appState.vmGuestShell, endpoint: ssh))
+        }
+        return ContainerFileOperations(runtime: appState.runtimeService, containerID: target.execID)
     }
 
     private func loadDirectory(path: String) async {

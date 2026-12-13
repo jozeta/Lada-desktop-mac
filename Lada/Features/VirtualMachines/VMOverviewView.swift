@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// VM Overview: the virtual machines at a glance, in the container Overview's layout. Shows only
-/// what the VM service, the image library, this Mac and Activity report (the Virtualization
-/// framework doesn't report guest CPU or memory use).
+/// VM Overview: the virtual machines at a glance, in the container Overview's layout: tiles, live
+/// charts (`VMTelemetry`: the VM processes on this Mac, and guest network over SSH), the VMs with
+/// their live numbers, and activity. Shows only measured or reported values.
 struct VMOverviewView: View {
     @ObservedObject var appState: AppState
+    @ObservedObject var telemetry: VMTelemetry
     @Environment(\.openWindow) private var openWindow
     @State private var locateProblem: String?
     @State private var configureID: UUID?
@@ -37,7 +38,7 @@ struct VMOverviewView: View {
                         "Virtual Machines",
                         subtitle: "Linux and macOS on Apple's Virtualization framework. They run while Låda is open.",
                         trailingText: appState.hostCapabilities.map { "\($0.chip) · \($0.cpuText) · \($0.memoryText)" },
-                        info: "What the virtual machines are doing and what they hold of this Mac. macOS doesn't report a guest's CPU or memory use, so only the settings of running VMs are counted."
+                        info: "What the virtual machines are doing and what they hold of this Mac: the tiles count settings and disk use, the charts measure the VMs' processes on this Mac and, over SSH, the guests' network."
                     )
                     newVMButton
                 }
@@ -48,6 +49,8 @@ struct VMOverviewView: View {
                                          icon: tile.icon, tone: tile.tone)
                     }
                 }
+
+                if model.activeCount > 0 { performanceSection(model) }
 
                 if !model.attention.isEmpty || locateProblem != nil {
                     attentionPanel(model.attention)
@@ -74,6 +77,7 @@ struct VMOverviewView: View {
         .vmConfigureSheet(appState: appState, id: $configureID)
         .vmDuplicatePrompt(appState: appState, id: $duplicateID)
         .task {
+            telemetry.start()
             service.refresh()
             appState.refreshHostCapabilities()
             await appState.refreshVMDiskUsage()
@@ -92,6 +96,45 @@ struct VMOverviewView: View {
         .controlSize(.small)
         .help("Open the New Virtual Machine wizard")
         .accessibilityIdentifier(AccessibilityID.vmOverviewNewVM)
+    }
+
+    // MARK: Live charts
+
+    private func performanceSection(_ model: VMOverviewModel) -> some View {
+        let running = service.machines.filter { $0.state.isActive }
+        let samples = telemetry.total
+        let vCPUs = running.reduce(0) { $0 + ($1.config?.cpus ?? 0) }
+        let guests = VMCharts.summed(running.compactMap { telemetry.guest[$0.id] })
+        let reachable = running.filter { telemetry.guest[$0.id] != nil }.count
+        let scope = "\(telemetry.processCount) VM process\(telemetry.processCount == 1 ? "" : "es")"
+        var notes: [String] = []
+        if !telemetry.ownershipKnown { notes.append("macOS doesn't say which VM processes are Låda's, so there are no numbers from this Mac.") }
+        if !telemetry.unmatched.isEmpty {
+            notes.append("\(telemetry.unmatched.count) VM\(telemetry.unmatched.count == 1 ? "" : "s") started together with another: counted in these totals, but not shown on their own.")
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            NordicSectionHeader(
+                "Live VM Performance",
+                subtitle: "All running VMs together, every 2 seconds for 5 minutes. CPU, memory and disk are their processes on this Mac; network is measured in the guests over SSH.",
+                trailingText: "\(running.count) running · \(vCPUs) vCPU",
+                info: "macOS runs each VM in a com.apple.Virtualization.VirtualMachine process; Låda reads its CPU time, memory footprint and disk I/O (libproc). Network needs SSH into a Linux guest (Quick Install sets it up), because the Mac only sees the VM's traffic mixed with its own."
+            )
+            if !notes.isEmpty {
+                Text(notes.joined(separator: " "))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(NordicTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
+                VMCharts.cpu(samples, vCPUs: vCPUs, accent: accent, scope: scope)
+                VMCharts.memory(samples, scope: scope)
+                VMCharts.network(guests, scope: "\(reachable) of \(running.count) guests over SSH",
+                                 placeholder: reachable == 0 ? "Needs SSH into a Linux guest (see the VM's Overview)" : "Collecting…")
+                VMCharts.disk(read: samples.map(\.readBps), write: samples.map(\.writeBps), timestamps: samples.map(\.timestamp),
+                              totals: samples.last.map { ($0.totalReadBytes, $0.totalWrittenBytes) }, scope: scope)
+            }
+        }
+        .accessibilityIdentifier(AccessibilityID.vmOverviewCharts)
     }
 
     // MARK: Needs attention
@@ -194,8 +237,13 @@ struct VMOverviewView: View {
             .frame(minWidth: 140, alignment: .leading)
             Spacer(minLength: 8)
             NordicStatusBadge(label: row.stateText, tone: row.tone)
-            column(row.cpus.map { "\($0) vCPU" } ?? "–", width: 62)
-            column(row.memory ?? "–", width: 56)
+            let live = telemetry.host[row.id]?.last
+            column(live.map { NordicPerformanceChartCard.formatPercent($0.cpuPercent) + " of " } .map { $0 + (row.cpus.map { "\($0) vCPU" } ?? "") }
+                   ?? row.cpus.map { "\($0) vCPU" } ?? "–", width: 96)
+                .help(live == nil ? "vCPUs set" : "CPU use of its process on this Mac, of the vCPUs set")
+            column(live.map { NordicFormat.bytes(fromByteCount: Int64($0.memoryBytes), countStyle: .memory) + " / " }
+                .map { $0 + (row.memory ?? "") } ?? row.memory ?? "–", width: 112)
+                .help(live == nil ? "Memory set" : "Memory its process holds on this Mac / memory set")
             column(row.address ?? "–", width: 110)
             HStack(spacing: 6) {
                 ForEach(row.actions, id: \.self) { action in actionButton(action, row) }

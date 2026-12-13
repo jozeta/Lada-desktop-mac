@@ -342,7 +342,7 @@ final class VMSettingsFormModelTests: XCTestCase {
         XCTAssertEqual(VMSettingsFormModel.access(for: summary(base, state: .running)), .readOnly)
         XCTAssertEqual(VMSettingsFormModel.access(for: summary(base, state: .paused)), .readOnly)
         XCTAssertEqual(VMSettingsFormModel.access(for: summary(base, saved: true)), .savedState)
-        XCTAssertEqual(VMSettingsFormModel.Access.readOnly.note, "Stop the VM to change these settings.")
+        XCTAssertEqual(VMSettingsFormModel.Access.readOnly.note, "Stop the VM to change these settings. Guest Access changes at any time.")
         XCTAssertNil(VMSettingsFormModel.Access.editable.note)
         XCTAssertNotNil(VMSettingsFormModel.Access.savedState.note)
     }
@@ -384,7 +384,7 @@ final class VMSettingsFormModelTests: XCTestCase {
     func testReadOnlyAndSavedStateRules() {
         var form = VMSettingsFormModel(config: config())
         form.cpus = 4
-        XCTAssertEqual(form.problem(access: .readOnly, caps: nil, existingNames: [], env: env), "Stop the VM to change these settings.")
+        XCTAssertEqual(form.problem(access: .readOnly, caps: nil, existingNames: [], env: env), "Stop the VM to change these settings. Guest Access changes at any time.")
         XCTAssertEqual(form.problem(access: .savedState, caps: nil, existingNames: [], env: env),
                        "It has a saved state, which only restores with the same hardware. Start it and shut it down first.")
         var launch = VMSettingsFormModel(config: config())

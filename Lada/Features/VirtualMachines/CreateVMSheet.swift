@@ -122,14 +122,17 @@ struct CreateVMSheet: View {
             return
         }
         guard let image = model.image else { return }
-        let config = model.config(id: draftID, installerPath: installerPath(for: image))
+        var config = model.config(id: draftID, installerPath: installerPath(for: image))
         var seed: QuickInstallSeed?
         if model.usesQuickInstall(env), let type = quickInstallSupport.type {
             do {
+                let publicKey = try appState.quickInstallPublicKey()
                 seed = try QuickInstallPlanner.seed(vmID: config.id, vmName: config.name, username: model.quickInstall.username,
                                                     password: model.quickInstall.password, profile: quickInstallProfile(type),
-                                                    publicKey: try appState.quickInstallPublicKey(),
+                                                    publicKey: publicKey,
                                                     defaults: appState.quickInstallHostDefaults())
+                // Låda logs in as this user with its key (stats, Terminal, Files).
+                config.guestAccess = VMGuestAccess(user: model.quickInstall.username, port: 22, authorizedKey: publicKey)
             } catch {
                 quickInstallFailure = "Quick Install: \(error.localizedDescription)"
                 return

@@ -107,6 +107,59 @@ final class LadaSSHKeyTests: XCTestCase {
         XCTAssertThrowsError(try LadaSSHKey.ensure(in: folder, comment: "lada@test"))
     }
 
+    /// A missing or stale public key file is rebuilt from the private key (never a Cocoa error).
+    func testThePublicKeyFileIsRebuiltFromThePrivateKey() throws {
+        let fm = FileManager.default
+        let key = try LadaSSHKey.ensure(in: folder, comment: "lada@test")
+        try fm.removeItem(at: key.publicKeyURL)
+        XCTAssertEqual(try LadaSSHKey.ensure(in: folder, comment: "lada@test"), key)
+        XCTAssertEqual(try String(contentsOf: key.publicKeyURL, encoding: .utf8), key.publicKeyLine + "\n")
+        try "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTHER other\n".write(to: key.publicKeyURL, atomically: true, encoding: .utf8) // secret-scan:allow
+        XCTAssertEqual(try LadaSSHKey.ensure(in: folder, comment: "lada@test").publicKeyLine, key.publicKeyLine)
+        XCTAssertEqual(try String(contentsOf: key.publicKeyURL, encoding: .utf8), key.publicKeyLine + "\n")
+    }
+
+    /// A crash while the private key was written leaves it empty or cut short: a new pair is made
+    /// when no VM was given the old public key, and the damage is reported when one was.
+    func testADamagedPrivateKeyIsReplacedOnlyWhenNoVMUsesIt() throws {
+        let key = try LadaSSHKey.ensure(in: folder, comment: "lada@test")
+        let blob = try XCTUnwrap(LadaSSHKey.blob(ofLine: key.publicKeyLine))
+        let pem = try Data(contentsOf: key.privateKeyURL)
+        for damaged in [Data(), pem.prefix(pem.count / 2), Data(String(decoding: pem, as: UTF8.self).replacingOccurrences(of: "b3Blbn", with: "AAAAAA").utf8)] {
+            try damaged.write(to: key.privateKeyURL)
+            XCTAssertNil(LadaSSHKey.parsePrivateKey(damaged))
+            XCTAssertThrowsError(try LadaSSHKey.ensure(in: folder, comment: "lada@test", keysGivenToVMs: [blob])) { error in
+                XCTAssertTrue(error.localizedDescription.contains("damaged"), error.localizedDescription)
+            }
+            XCTAssertEqual(try Data(contentsOf: key.privateKeyURL), damaged, "reported, not replaced")
+        }
+        // VMs were given only other keys: replaced.
+        let fresh = try LadaSSHKey.ensure(in: folder, comment: "lada@test", keysGivenToVMs: ["AAAAsomethingElse"])
+        XCTAssertNotEqual(fresh.publicKeyLine, key.publicKeyLine)
+        XCTAssertNotNil(LadaSSHKey.parsePrivateKey(try Data(contentsOf: fresh.privateKeyURL)))
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        XCTAssertEqual(leftovers, ["id_ed25519", "id_ed25519.pub"])
+        // Damaged with no public key left and VMs that have keys: can't tell, so reported.
+        try Data().write(to: fresh.privateKeyURL)
+        try FileManager.default.removeItem(at: fresh.publicKeyURL)
+        XCTAssertThrowsError(try LadaSSHKey.ensure(in: folder, comment: "lada@test", keysGivenToVMs: ["AAAAsomethingElse"]))
+        XCTAssertNoThrow(try LadaSSHKey.ensure(in: folder, comment: "lada@test"))
+    }
+
+    /// Several Låda instances making the first key at once all end up with the same, complete pair.
+    func testInstancesMakingTheFirstKeyAtOnceAgree() throws {
+        for _ in 0..<5 {
+            try? FileManager.default.removeItem(at: folder)
+            let lines = LockedLines()
+            DispatchQueue.concurrentPerform(iterations: 8) { _ in
+                lines.append((try? LadaSSHKey.ensure(in: folder, comment: "lada@test"))?.publicKeyLine)
+            }
+            let onDisk = try LadaSSHKey.ensure(in: folder, comment: "lada@test").publicKeyLine
+            XCTAssertEqual(lines.values, Array(repeating: onDisk, count: 8))
+            XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("id_ed25519.pub"), encoding: .utf8), onDisk + "\n")
+        }
+    }
+
     func testAKeyFileOthersCanReadIsRefused() throws {
         let key = try LadaSSHKey.ensure(in: folder, comment: "lada@test")
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: key.privateKeyURL.path)
@@ -763,4 +816,11 @@ final class QuickInstallProfileStoreFileTests: XCTestCase {
         XCTAssertThrowsError(try store.setType(.kickstart, forCustomImage: UUID()))
         XCTAssertTrue(store.customImageTypes.isEmpty)
     }
+}
+
+private final class LockedLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String?] = []
+    func append(_ line: String?) { lock.withLock { lines.append(line) } }
+    var values: [String?] { lock.withLock { lines } }
 }

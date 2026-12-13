@@ -75,6 +75,23 @@ public final class PTYTerminalSession: ObservableObject {
         )
     }
 
+    /// `ssh -t user@vm` with Låda's key (`VMSSHCommand.terminal`). `executablePath` nil (the
+    /// mock runtime) shows a sample prompt instead of connecting.
+    public func startSSHSession(executablePath: String?, arguments: [String], name: String, user: String) {
+        terminateSession()
+        guard let execPath = executablePath, FileManager.default.isExecutableFile(atPath: execPath) else {
+            isRunning = true
+            statusMessage = "SSH Session (\(user)@\(name))"
+            setBuffer("""
+            Connected to virtual machine '\(name)' over SSH
+            \(user)@\(name):~$
+            """)
+            return
+        }
+        launchPTYProcess(executablePath: execPath, arguments: arguments,
+                         banner: "\u{001B}[1;36m==> ssh \(user)@\(name) (Låda's key)\u{001B}[0m\n")
+    }
+
     private func launchPTYProcess(
         executablePath: String,
         arguments: [String],
@@ -405,11 +422,14 @@ public enum TerminalTarget: Equatable, Sendable {
     case container(ContainerModel)
     /// `container machine run -i -t -n <id>`: the machine's login shell, as your user.
     case machine(MachineModel)
+    /// A virtual machine over SSH: `ssh` with these arguments (`VMSSHCommand.terminal`).
+    case ssh(name: String, user: String, executablePath: String?, arguments: [String])
 
     var name: String {
         switch self {
         case .container(let c): return c.id
         case .machine(let m): return m.id
+        case .ssh(let name, _, _, _): return name
         }
     }
 
@@ -418,6 +438,8 @@ public enum TerminalTarget: Equatable, Sendable {
         case .container(let c): return c.state == .running
         // `machine run` boots a stopped machine, so a machine can always be connected to.
         case .machine: return true
+        // The VM page shows this tab only once SSH can be tried.
+        case .ssh: return true
         }
     }
 
@@ -493,6 +515,8 @@ public struct InteractiveTerminalView: View {
             session.startContainerSession(executablePath: executablePath, container: container)
         case .machine(let machine):
             session.startMachineSession(executablePath: executablePath, machine: machine)
+        case .ssh(let name, let user, let sshPath, let arguments):
+            session.startSSHSession(executablePath: sshPath, arguments: arguments, name: name, user: user)
         }
     }
 

@@ -220,6 +220,14 @@ public final class MockVirtualMachineService: VirtualMachineService {
         update(config.id) { $0.config = changed }
     }
 
+    public func updateGuestAccess(id: UUID, access: VMGuestAccess?) async throws {
+        let vm = try existing(id)
+        guard var config = vm.config else { throw VMErrors.failure("“\(vm.name)” has no settings.") }
+        if let problem = access?.problem { throw VMErrors.failure(problem) }
+        config.guestAccess = access
+        update(id) { $0.config = config }
+    }
+
     public func macAddresses() -> [UUID: String] {
         var result: [UUID: String] = [:]
         for vm in machines {

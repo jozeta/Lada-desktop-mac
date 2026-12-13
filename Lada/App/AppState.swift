@@ -214,8 +214,30 @@ public final class AppState: ObservableObject {
     public let quickInstallProfiles: QuickInstallProfileStore
     /// Writes Quick Install seed volumes (hdiutil; recorded only under the mock runtime).
     let seedVolumeBuilder: any SeedVolumeBuilding
-    /// Låda's SSH public key line, made once (`LadaSSHKey`); a fixed sample under the mock runtime.
-    let quickInstallPublicKey: () throws -> String
+    /// Låda's SSH key (`LadaSSHKey`), given the public key blobs VMs were given (so a damaged key
+    /// they use is reported, not replaced); a fixed sample under the mock runtime.
+    let sshKeyProvider: (Set<String>) throws -> LadaSSHKey
+    /// Reads Låda's VM processes on this Mac (libproc; a fixed set under the mock runtime).
+    let vmProcessReader: any VMProcessReading
+    /// SSH into VM guests (`/usr/bin/ssh`, `scp`; scripted under the mock runtime).
+    let vmGuestShell: any VMGuestShell
+    private var cachedSSHKey: LadaSSHKey?
+    /// Each VM page's tab, SSH shell and Files state.
+    public let vmWorkspaces = VMWorkspaceStore()
+    /// Live VM numbers (VM Overview, the VM page).
+    public lazy var vmTelemetry: VMTelemetry = VMTelemetry(
+        reader: vmProcessReader, shell: vmGuestShell,
+        machines: { [unowned self] in self.virtualMachines.machines },
+        addresses: { [unowned self] in self.vmNetworkAddresses },
+        sshKey: { [unowned self] in
+            do {
+                let key = try self.ladaSSHKey()
+                return .success((key.privateKeyURL.path,
+                                 key.privateKeyURL.deletingLastPathComponent().appendingPathComponent("known_hosts").path))
+            } catch {
+                return .failure(VMSSHError(message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
+            }
+        })
     /// This Mac's time zone, locale and keyboard for Quick Install profiles that leave them empty
     /// (a fixed sample under the mock runtime).
     let quickInstallHostDefaults: @MainActor () -> QuickInstallHostDefaults
@@ -344,12 +366,16 @@ public final class AppState: ObservableObject {
         if injectedService is MockContainerRuntimeService {
             self.quickInstallProfiles = QuickInstallProfileStore(fileURL: nil)
             self.seedVolumeBuilder = MockSeedVolumeBuilder()
-            self.quickInstallPublicKey = { QuickInstallSample.publicKey }
+            self.sshKeyProvider = { _ in QuickInstallSample.key }
+            self.vmProcessReader = MockVMProcessReader()
+            self.vmGuestShell = MockVMGuestShell()
             self.quickInstallHostDefaults = { QuickInstallSample.hostDefaults }
         } else {
             self.quickInstallProfiles = QuickInstallProfileStore()
             self.seedVolumeBuilder = LiveSeedVolumeBuilder()
-            self.quickInstallPublicKey = { try LadaSSHKey.ensure().publicKeyLine }
+            self.sshKeyProvider = { try LadaSSHKey.ensure(keysGivenToVMs: $0) }
+            self.vmProcessReader = LiveVMProcessReader()
+            self.vmGuestShell = LiveVMGuestShell()
             self.quickInstallHostDefaults = { QuickInstallHostDefaults.current() }
         }
 
@@ -803,6 +829,23 @@ public final class AppState: ObservableObject {
             }
         }
         assignIfChanged(\.portHealthMap, updated)
+    }
+
+    /// Låda's SSH key, made the first time (kept once loaded).
+    func ladaSSHKey() throws -> LadaSSHKey {
+        if let cachedSSHKey { return cachedSSHKey }
+        let given = Set(virtualMachines.machines.compactMap { $0.config?.guestAccess?.authorizedKey.flatMap(LadaSSHKey.blob(ofLine:)) })
+        let key = try sshKeyProvider(given)
+        cachedSSHKey = key
+        return key
+    }
+
+    /// The key only if Låda has made or loaded it already.
+    func existingSSHKey() throws -> LadaSSHKey? { cachedSSHKey }
+
+    /// Låda's SSH public key line (Quick Install, Configure → Guest Access).
+    func quickInstallPublicKey() throws -> String {
+        try ladaSSHKey().publicKeyLine
     }
 
     /// Re-reads the running VMs' NAT addresses (a small file read; never fails).

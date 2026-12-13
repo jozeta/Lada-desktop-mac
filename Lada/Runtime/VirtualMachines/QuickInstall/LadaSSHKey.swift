@@ -30,50 +30,131 @@ struct LadaSSHKey: Equatable {
         return "lada@\(host)"
     }
 
-    /// Loads the key, or makes one when there is none. A private key file others can read is refused.
-    static func ensure(in folder: URL = defaultFolder, comment: String = defaultComment) throws -> LadaSSHKey {
+    /// Loads the key, or makes one when there is none. A private key file others can read, or a
+    /// link, is refused. `id_ed25519.pub` is always rebuilt from the private key, so a missing or
+    /// stale one is repaired. A damaged private key (empty or unreadable, e.g. after a crash while
+    /// it was written) is replaced, unless `keysGivenToVMs` (the public key blobs VMs were given)
+    /// may include its public key: then it is reported, never silently replaced.
+    ///
+    /// Two Låda instances making the first key at once: each writes a complete private key to a
+    /// temporary file and moves it into place only if no key is there yet (`RENAME_EXCL`); the
+    /// one that loses uses the winner's key.
+    static func ensure(in folder: URL = defaultFolder, comment: String = defaultComment,
+                       keysGivenToVMs: Set<String> = []) throws -> LadaSSHKey {
         let fm = FileManager.default
         let privateURL = folder.appendingPathComponent("id_ed25519")
         let publicURL = folder.appendingPathComponent("id_ed25519.pub")
         if fm.fileExists(atPath: folder.path) || (try? fm.destinationOfSymbolicLink(atPath: folder.path)) != nil {
             try checkOwnedByMe(folder, type: .typeDirectory, privateMode: true)
         }
-        if (try? fm.attributesOfItem(atPath: privateURL.path)) != nil {
-            return try load(privateURL: privateURL, publicURL: publicURL)
+        for _ in 0..<4 {
+            if (try? fm.attributesOfItem(atPath: privateURL.path)) != nil {
+                try checkOwnedByMe(privateURL, type: .typeRegular, privateMode: true)
+                if let parsed = parsePrivateKey(try Data(contentsOf: privateURL)) {
+                    let line = "ssh-ed25519 \(parsed.blob.base64EncodedString()) \(parsed.comment)"
+                    try writePublicKey(line, to: publicURL)
+                    return LadaSSHKey(privateKeyURL: privateURL, publicKeyURL: publicURL, publicKeyLine: line)
+                }
+                let publicBlob = (try? String(contentsOf: publicURL, encoding: .utf8)).flatMap(blob(ofLine:))
+                if !keysGivenToVMs.isEmpty, publicBlob.map(keysGivenToVMs.contains) ?? true {
+                    throw KeyProblem(errorDescription: "Låda's SSH private key \(privateURL.path) is damaged (empty or unreadable), and virtual machines were given its public key, so Låda won't replace it on its own. Restore the file from a backup, or delete id_ed25519 and id_ed25519.pub to make a new key and add the new public key to those VMs (Configure → Guest Access).")
+                }
+                // Moved aside first: only one Låda can move it, the other one starts over.
+                let aside = folder.appendingPathComponent("id_ed25519.damaged-\(UUID().uuidString)")
+                if rename(privateURL.path, aside.path) == 0 {
+                    try? fm.removeItem(at: aside)
+                } else if errno != ENOENT {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                continue
+            }
+            // mkdir with 0700 (never a moment with wider access another Låda could see and refuse).
+            try fm.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if mkdir(folder.path, 0o700) != 0, errno != EEXIST { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            try checkOwnedByMe(folder, type: .typeDirectory, privateMode: true)
+            let key = Curve25519.Signing.PrivateKey()
+            let cleanComment = comment.replacingOccurrences(of: "[^A-Za-z0-9@._-]", with: "-", options: .regularExpression)
+            let publicBlob = Self.publicBlob(key.publicKey.rawRepresentation)
+            let pem = try Self.openSSHPrivateKey(key, publicBlob: publicBlob, comment: cleanComment)
+            let staged = folder.appendingPathComponent(".id_ed25519.\(UUID().uuidString).tmp")
+            try writeExclusively(Data(pem.utf8), to: staged, mode: 0o600)
+            guard renamex_np(staged.path, privateURL.path, UInt32(RENAME_EXCL)) == 0 else {
+                let code = errno
+                try? fm.removeItem(at: staged)
+                if code == EEXIST { continue } // another Låda was first: use its key
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+            }
+            let line = "ssh-ed25519 \(publicBlob.base64EncodedString()) \(cleanComment)"
+            try writePublicKey(line, to: publicURL)
+            return LadaSSHKey(privateKeyURL: privateURL, publicKeyURL: publicURL, publicKeyLine: line)
         }
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-        try checkOwnedByMe(folder, type: .typeDirectory, privateMode: true)
-        let key = Curve25519.Signing.PrivateKey()
-        let cleanComment = comment.replacingOccurrences(of: "[^A-Za-z0-9@._-]", with: "-", options: .regularExpression)
-        let publicBlob = Self.publicBlob(key.publicKey.rawRepresentation)
-        let line = "ssh-ed25519 \(publicBlob.base64EncodedString()) \(cleanComment)"
-        let pem = try Self.openSSHPrivateKey(key, publicBlob: publicBlob, comment: cleanComment)
-        // A public key without its private key is left from an interrupted first run.
-        if (try? fm.attributesOfItem(atPath: publicURL.path)) != nil { try fm.removeItem(at: publicURL) }
-        // The public key first, so a key pair found by another Låda is always complete. Both are
-        // created exclusively (never through a link, never over a file another Låda just made).
-        do {
-            try writeExclusively(Data((line + "\n").utf8), to: publicURL, mode: 0o644)
-        } catch let error as POSIXError where error.code == .EEXIST {
-            throw KeyProblem(errorDescription: "Another Låda is making its SSH key right now. Try again.")
-        }
-        do {
-            try writeExclusively(Data(pem.utf8), to: privateURL, mode: 0o600)
-        } catch let error as POSIXError where error.code == .EEXIST {
-            return try load(privateURL: privateURL, publicURL: publicURL)
-        }
-        return LadaSSHKey(privateKeyURL: privateURL, publicKeyURL: publicURL, publicKeyLine: line)
+        throw KeyProblem(errorDescription: "Another Låda keeps changing its SSH key. Try again.")
     }
 
-    private static func load(privateURL: URL, publicURL: URL) throws -> LadaSSHKey {
-        try checkOwnedByMe(privateURL, type: .typeRegular, privateMode: true)
-        try checkOwnedByMe(publicURL, type: .typeRegular, privateMode: false)
-        let line = try String(contentsOf: publicURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard line.hasPrefix("ssh-ed25519 ") else {
-            throw KeyProblem(errorDescription: "Låda's SSH public key \(publicURL.path) is damaged. Delete both key files to make a new pair.")
+    /// The base64 key blob of an `ssh-ed25519 AAAA… comment` line.
+    static func blob(ofLine line: String) -> String? {
+        let parts = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ")
+        guard parts.count >= 2, parts[0] == "ssh-ed25519" else { return nil }
+        return String(parts[1])
+    }
+
+    /// Writes the public key file unless it already says exactly this, through a temporary file
+    /// and a rename (never through a link, never half-written).
+    private static func writePublicKey(_ line: String, to url: URL) throws {
+        let data = Data((line + "\n").utf8)
+        if (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeRegular,
+           (try? Data(contentsOf: url)) == data { return }
+        let staged = url.deletingLastPathComponent().appendingPathComponent(".id_ed25519.pub.\(UUID().uuidString).tmp")
+        try writeExclusively(data, to: staged, mode: 0o644)
+        guard rename(staged.path, url.path) == 0 else {
+            let code = errno
+            try? FileManager.default.removeItem(at: staged)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
-        return LadaSSHKey(privateKeyURL: privateURL, publicKeyURL: publicURL, publicKeyLine: line)
+    }
+
+    /// The public key blob and comment of an unencrypted OpenSSH Ed25519 private key, or nil when
+    /// the file is empty, cut short or inconsistent (the private half must give the public half).
+    static func parsePrivateKey(_ data: Data) -> (blob: Data, comment: String)? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let begin = lines.firstIndex(of: "-----BEGIN OPENSSH PRIVATE KEY-----"), // secret-scan:allow (PEM header text, no key)
+              let end = lines.firstIndex(of: "-----END OPENSSH PRIVATE KEY-----"), begin < end,
+              let body = Data(base64Encoded: lines[(begin + 1)..<end].joined()) else { return nil }
+        var reader = SSHReader(bytes: Array(body))
+        guard reader.take(15) == Array("openssh-key-v1".utf8) + [0],
+              reader.string() == Array("none".utf8), reader.string() == Array("none".utf8),
+              reader.string() != nil, reader.uint32() == 1,
+              let publicBlob = reader.string(), let section = reader.string() else { return nil }
+        var inner = SSHReader(bytes: section)
+        guard let check1 = inner.uint32(), let check2 = inner.uint32(), check1 == check2,
+              inner.string() == Array("ssh-ed25519".utf8),
+              let publicRaw = inner.string(), publicRaw.count == 32,
+              let privateRaw = inner.string(), privateRaw.count == 64, Array(privateRaw[32...]) == publicRaw,
+              let commentBytes = inner.string(),
+              let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: Data(privateRaw[0..<32])),
+              Array(key.publicKey.rawRepresentation) == publicRaw,
+              Data(publicBlob) == Self.publicBlob(Data(publicRaw)) else { return nil }
+        return (Data(publicBlob), String(decoding: commentBytes, as: UTF8.self))
+    }
+
+    private struct SSHReader {
+        let bytes: [UInt8]
+        var offset = 0
+
+        mutating func take(_ count: Int) -> [UInt8]? {
+            guard count >= 0, offset + count <= bytes.count else { return nil }
+            defer { offset += count }
+            return Array(bytes[offset..<offset + count])
+        }
+
+        mutating func uint32() -> UInt32? {
+            take(4).map { $0.reduce(0) { $0 << 8 | UInt32($1) } }
+        }
+
+        mutating func string() -> [UInt8]? {
+            uint32().flatMap { take(Int($0)) }
+        }
     }
 
     /// A real file or folder (not a link) owned by this user; `privateMode`: no group or other access.

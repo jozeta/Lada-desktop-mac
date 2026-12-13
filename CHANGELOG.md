@@ -6,6 +6,36 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.0] - 2026-12-13
+
+### Added
+
+- VM Overview in the container Overview's layout: live CPU, memory, network and disk charts for
+  all running VMs (every 2 seconds, 5 minutes, peak and average), and each running VM's CPU and
+  memory in the list. CPU, memory and disk are measured on the VM's own process on this Mac
+  (`com.apple.Virtualization.VirtualMachine`, read with libproc); network is measured in the
+  guests over SSH
+- The VM page has tabs: Overview (charts for the VM's process on this Mac and, over SSH, the
+  guest's own CPU, memory, network and disk from Linux's /proc), Terminal (an SSH login shell),
+  Files (the file browser over SSH and scp), Logs (the serial console log), Settings and Snapshots
+- When SSH isn't available, each tab says why in plain words (no user set, no address yet, the
+  guest refused Låda's key, no SSH server, the host key changed, no /proc) with what to do:
+  Configure Guest Access, Copy Låda's Public Key, Forget Host Key, Try Again
+- Configure → Guest Access: the SSH user and port, editable at any time (also while the VM runs),
+  with Copy Låda's Public Key and instructions for manual installs. Quick Install fills it in
+- Låda's SSH connections use only its own key (no agent, no ~/.ssh/config), never ask for a
+  password, and keep host keys per VM in `Application Support/Lada/SSH/known_hosts`
+  (first key accepted, a changed key refused); deleting a VM forgets its host key
+
+### Fixed
+
+- Two Låda instances making the SSH key at once can no longer delete each other's public key: the
+  private key is written to a temporary file and moved into place only if none is there yet, and
+  the public key file is always rebuilt from the private key (a missing `id_ed25519.pub` no
+  longer gives a generic error)
+- An empty or damaged private key (a crash while it was written) is replaced when no VM was given
+  its public key, and reported, never silently replaced, when one was
+
 ## [1.33.3] - 2026-12-13
 
 ### Fixed

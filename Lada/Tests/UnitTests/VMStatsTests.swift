@@ -1,0 +1,571 @@
+import XCTest
+@testable import Lada
+
+private func makeVM(_ n: Int, state: VMState = .running, cpus: Int = 2, memoryMB: Int = 2048, kind: VMKind = .linux,
+                    network: VMNetworkChoice = .nat, access: VMGuestAccess? = VMGuestAccess(user: "lada")) -> VMSummary {
+    let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", n))!
+    let config = VMConfig(id: id, name: "vm\(n)", kind: kind, cpus: cpus, memoryMB: memoryMB, diskGB: 16, shares: [],
+                          rosetta: false, clipboard: false, installerPath: nil, displayWidth: 1280, displayHeight: 800,
+                          network: network, guestAccess: access)
+    return VMSummary(id: id, config: config, bundleURL: URL(fileURLWithPath: "/tmp/\(id).ladavm"), state: state)
+}
+
+private func process(_ pid: Int32, at seconds: TimeInterval, responsible: Int32 = 1) -> VMHostProcess {
+    VMHostProcess(pid: pid, responsiblePID: responsible, startTime: Date(timeIntervalSince1970: seconds))
+}
+
+// MARK: - Mac side
+
+final class VMProcessMapTests: XCTestCase {
+    private let a = UUID(), b = UUID(), c = UUID()
+    private func vm(_ id: UUID, _ seconds: TimeInterval) -> VMProcessMap.RunningVM {
+        VMProcessMap.RunningVM(id: id, since: Date(timeIntervalSince1970: seconds))
+    }
+
+    func testOneNewProcessGoesToTheOneVMThatStarted() {
+        var map = VMProcessMap()
+        map.update(processes: [], running: [vm(a, 10)])
+        XCTAssertEqual(map.unmatched, [a], "no process yet")
+        map.update(processes: [process(100, at: 11)], running: [vm(a, 10)])
+        XCTAssertEqual(map.pids, [a: 100])
+        // A second VM later gets the second process; the first keeps its own.
+        map.update(processes: [process(100, at: 11), process(200, at: 30)], running: [vm(a, 10), vm(b, 29)])
+        XCTAssertEqual(map.pids, [a: 100, b: 200])
+        XCTAssertTrue(map.unmatched.isEmpty)
+    }
+
+    func testVMsThatStartTogetherArePairedOnlyWhenTheOrderIsClear() {
+        var clear = VMProcessMap()
+        clear.update(processes: [process(300, at: 21), process(200, at: 20)], running: [vm(b, 19), vm(a, 18)])
+        XCTAssertEqual(clear.pids, [a: 200, b: 300])
+
+        var tied = VMProcessMap()
+        tied.update(processes: [process(200, at: 20), process(300, at: 21)], running: [vm(a, 18), vm(b, 18)])
+        XCTAssertTrue(tied.pids.isEmpty, "same start time: can't tell them apart")
+        XCTAssertEqual(tied.unmatched, [a, b])
+
+        var counts = VMProcessMap()
+        counts.update(processes: [process(200, at: 20)], running: [vm(a, 18), vm(b, 19)])
+        XCTAssertTrue(counts.pids.isEmpty, "one process for two VMs: wait")
+    }
+
+    func testAStoppedVMsLingeringProcessIsNeverGivenToAnother() {
+        var map = VMProcessMap()
+        map.update(processes: [process(100, at: 11)], running: [vm(a, 10)])
+        // a stops, its process hasn't exited yet, and c starts.
+        map.update(processes: [process(100, at: 11)], running: [vm(c, 40)])
+        XCTAssertNil(map.pids[c])
+        XCTAssertEqual(map.retired, [100])
+        map.update(processes: [process(100, at: 11), process(400, at: 41)], running: [vm(c, 40)])
+        XCTAssertEqual(map.pids, [c: 400])
+        map.update(processes: [process(400, at: 41)], running: [vm(c, 40)])
+        XCTAssertTrue(map.retired.isEmpty)
+    }
+
+    func testAProcessThatExitsUnmatchesItsVM() {
+        var map = VMProcessMap()
+        map.update(processes: [process(100, at: 11)], running: [vm(a, 10)])
+        map.update(processes: [], running: [vm(a, 10)])
+        XCTAssertTrue(map.pids.isEmpty)
+        XCTAssertEqual(map.unmatched, [a])
+    }
+
+    func testOnlyLadasOwnProcessesCount() {
+        let reader = MockVMProcessReader()
+        reader.set([process(100, at: 1, responsible: 1), process(200, at: 2, responsible: 999)], usages: [:])
+        XCTAssertEqual(reader.ownedProcesses().map(\.pid), [100])
+    }
+}
+
+final class VMHostRatesTests: XCTestCase {
+    private func usage(_ cpuSeconds: Double, footprint: UInt64, read: UInt64, written: UInt64) -> VMProcessUsage {
+        VMProcessUsage(cpuNanoseconds: UInt64(cpuSeconds * 1e9), physFootprint: footprint, diskReadBytes: read, diskWrittenBytes: written)
+    }
+
+    func testRatesBetweenTwoReadings() throws {
+        let start = Date(timeIntervalSince1970: 0), end = Date(timeIntervalSince1970: 2)
+        let sample = try XCTUnwrap(VMHostRates.sample(previous: [usage(10, footprint: 1, read: 1000, written: 0)], at: start,
+                                                      current: [usage(13, footprint: 512 << 20, read: 5000, written: 2048)], at: end,
+                                                      vCPUs: 4, memoryLimitBytes: 1 << 30))
+        XCTAssertEqual(sample.cpuCores, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(sample.cpuPercent, 37.5, accuracy: 0.0001)
+        XCTAssertEqual(sample.memoryBytes, 512 << 20)
+        XCTAssertEqual(sample.memoryPercent, 50, accuracy: 0.0001)
+        XCTAssertEqual(sample.readBps, 2000)
+        XCTAssertEqual(sample.writeBps, 1024)
+    }
+
+    func testNoRateWithoutAnEarlierReadingAndNoNegativeRates() {
+        let now = Date()
+        XCTAssertNil(VMHostRates.sample(previous: [], at: now, current: [usage(1, footprint: 1, read: 1, written: 1)], at: now,
+                                        vCPUs: 1, memoryLimitBytes: 1))
+        let sample = VMHostRates.sample(previous: [usage(9, footprint: 1, read: 9, written: 9)], at: now,
+                                        current: [usage(1, footprint: 1, read: 1, written: 1)], at: now.addingTimeInterval(1),
+                                        vCPUs: 1, memoryLimitBytes: 1)
+        XCTAssertEqual(sample?.cpuCores, 0)
+        XCTAssertEqual(sample?.readBps, 0)
+    }
+
+    /// Apple silicon reports rusage CPU times in 24 MHz ticks (measured: 1 s busy = ~24 million).
+    func testMachTicksBecomeNanoseconds() {
+        var timebase = mach_timebase_info()
+        mach_timebase_info(&timebase)
+        XCTAssertEqual(LiveVMProcessReader.nanoseconds(machTicks: 24_000_000),
+                       24_000_000 * UInt64(timebase.numer) / UInt64(timebase.denom))
+    }
+
+    /// The live reader runs against this Mac without failing (it may find no VM processes).
+    func testLiveReaderReadsItself() {
+        let reader = LiveVMProcessReader()
+        XCTAssertNotNil(reader.usage(pid: getpid()))
+        XCTAssertNotNil(reader.ownResponsiblePID())
+        XCTAssertTrue(reader.virtualizationProcesses().allSatisfy { $0.pid > 1 })
+    }
+}
+
+// MARK: - Guest /proc
+
+final class VMGuestProcTests: XCTestCase {
+    /// Real output of `head -n 10000 /proc/stat /proc/meminfo /proc/net/dev /proc/diskstats` in a
+    /// Linux guest (Apple container VM, 5 vCPUs, kernel 6.x).
+    static let realSample = """
+    ==> /proc/stat <==
+    cpu  1 0 9 122 4 0 4 0 0 0
+    cpu0 0 0 2 24 0 0 3 0 0 0
+    cpu1 0 0 1 25 0 0 0 0 0 0
+    cpu2 0 0 1 22 2 0 1 0 0 0
+    cpu3 0 0 2 23 0 0 0 0 0 0
+    cpu4 0 0 1 26 0 0 0 0 0 0
+    intr 3047 0 120 1322 0 0 0 0 0 0 0 0 316 0 3 113 56 1050 0 65 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ctxt 3586
+    btime 1797166306
+    processes 134
+    procs_running 2
+    procs_blocked 0
+    softirq 1399 0 58 1 5 1012 0 1 140 0 182
+
+    ==> /proc/meminfo <==
+    MemTotal:        1127716 kB
+    MemFree:          892092 kB
+    MemAvailable:    1021184 kB
+    Buffers:           16748 kB
+    Cached:           123124 kB
+    SwapCached:            0 kB
+    Active:            26908 kB
+    Inactive:         116092 kB
+    Active(anon):          0 kB
+    Inactive(anon):     3224 kB
+    Active(file):      26908 kB
+    Inactive(file):   112868 kB
+    Unevictable:           0 kB
+    Mlocked:               0 kB
+    SwapTotal:             0 kB
+    SwapFree:              0 kB
+    Dirty:                 0 kB
+    Writeback:             0 kB
+    AnonPages:          3224 kB
+    Mapped:            24552 kB
+    Shmem:                 0 kB
+    KReclaimable:       2552 kB
+    Slab:              16540 kB
+    SReclaimable:       2552 kB
+    SUnreclaim:        13988 kB
+    KernelStack:        1632 kB
+    PageTables:          516 kB
+    SecPageTables:         0 kB
+    NFS_Unstable:          0 kB
+    Bounce:                0 kB
+    WritebackTmp:          0 kB
+    CommitLimit:      563856 kB
+    Committed_AS:      43172 kB
+    VmallocTotal:   135288315904 kB
+    VmallocUsed:        4088 kB
+    VmallocChunk:          0 kB
+    Percpu:              740 kB
+    Balloon:               0 kB
+    HugePages_Total:       0
+    HugePages_Free:        0
+    HugePages_Rsvd:        0
+    HugePages_Surp:        0
+    Hugepagesize:       2048 kB
+    Hugetlb:               0 kB
+
+    ==> /proc/net/dev <==
+    Inter-|   Receive                                                |  Transmit
+     face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+        lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+      eth0:     262       3    0    0    0     0          0         0      176       2    0    0    0     0       0          0
+
+    ==> /proc/diskstats <==
+       1       0 ram0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1       1 ram1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1       2 ram2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1       3 ram3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1       4 ram4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1       5 ram5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1       6 ram6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1       7 ram7 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1       8 ram8 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1       9 ram9 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1      10 ram10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1      11 ram11 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1      12 ram12 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1      13 ram13 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1      14 ram14 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       1      15 ram15 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       7       0 loop0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       7       1 loop1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       7       2 loop2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       7       3 loop3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       7       4 loop4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       7       5 loop5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       7       6 loop6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       7       7 loop7 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+     254       0 vda 76 31 248338 48 0 0 0 0 0 24 48 0 0 0 0 0 0
+     254      16 vdb 4091 57 36362 5456 11 23 272 1 0 32 5458 0 0 0 0 7 0
+    """
+
+    func testParsesRealProcOutput() throws {
+        let counters = try XCTUnwrap(VMGuestProc.parse(Self.realSample))
+        XCTAssertEqual(counters.cpuTotal, 1 + 0 + 9 + 122 + 4 + 0 + 4 + 0)
+        XCTAssertEqual(counters.cpuIdle, 122 + 4)
+        XCTAssertEqual(counters.cpuCount, 5)
+        XCTAssertEqual(counters.memoryTotalBytes, 1_127_716 * 1024)
+        XCTAssertEqual(counters.memoryAvailableBytes, 1_021_184 * 1024)
+        XCTAssertEqual(counters.networkRxBytes, 262, "lo isn't counted")
+        XCTAssertEqual(counters.networkTxBytes, 176)
+        XCTAssertEqual(counters.diskReadBytes, (248_338 + 36_362) * 512, "vda + vdb; ram and loop devices aren't disks")
+        XCTAssertEqual(counters.diskWrittenBytes, 272 * 512)
+    }
+
+    func testPartitionsAreNotCountedTwice() throws {
+        let text = Self.realSample + "\n 254       1 vda1 70 31 200000 40 0 0 0 0 0 20 40 0 0 0 0 0 0"
+            + "\n 259       0 nvme0n1 10 0 100 1 5 0 40 1 0 1 1 0 0 0 0 0 0"
+            + "\n 259       1 nvme0n1p1 10 0 100 1 5 0 40 1 0 1 1 0 0 0 0 0 0"
+        let counters = try XCTUnwrap(VMGuestProc.parse(text))
+        XCTAssertEqual(counters.diskReadBytes, (248_338 + 36_362 + 100) * 512)
+        XCTAssertEqual(counters.diskWrittenBytes, (272 + 40) * 512)
+    }
+
+    func testNotLinuxGivesNothing() {
+        XCTAssertNil(VMGuestProc.parse("head: /proc/stat: No such file or directory\n"))
+        XCTAssertNil(VMGuestProc.parse(""))
+    }
+
+    func testRatesBetweenTwoGuestReadings() throws {
+        let first = try XCTUnwrap(VMGuestProc.parse(MockVMGuestShell.procText(1)))
+        let second = try XCTUnwrap(VMGuestProc.parse(MockVMGuestShell.procText(2)))
+        let sample = try XCTUnwrap(VMGuestProc.sample(previous: first, at: Date(timeIntervalSince1970: 0),
+                                                      current: second, at: Date(timeIntervalSince1970: 2)))
+        // busy 40 + 10 jiffies, idle 160: 50 of 210.
+        XCTAssertEqual(sample.cpuPercent, 50.0 / 210.0 * 100, accuracy: 0.001)
+        XCTAssertEqual(sample.cpuCount, 2)
+        XCTAssertEqual(sample.memoryUsedBytes, (4_027_716 - 3_021_184) * 1024)
+        XCTAssertEqual(sample.rxBps, 131_000)
+        XCTAssertEqual(sample.txBps, 38_000)
+        XCTAssertEqual(sample.readBps, 2_000 * 512 / 2)
+        XCTAssertEqual(sample.writeBps, 800 * 512 / 2)
+        // A restarted guest (counters back to small numbers) gives 0, not a negative rate.
+        let restarted = try XCTUnwrap(VMGuestProc.sample(previous: second, at: Date(timeIntervalSince1970: 0),
+                                                         current: first, at: Date(timeIntervalSince1970: 2)))
+        XCTAssertEqual(restarted.rxBps, 0)
+        XCTAssertEqual(restarted.cpuPercent, 0)
+    }
+}
+
+// MARK: - SSH
+
+final class VMSSHCommandTests: XCTestCase {
+    private let id = UUID(uuidString: "6C1B7E2A-0000-4000-8000-00000000BEEF")!
+    private var endpoint: VMSSHEndpoint {
+        VMSSHEndpoint(vmID: id, host: "192.168.64.7", port: 22, user: "lada",
+                      privateKeyPath: "/Users/me/Library/Application Support/Lada/SSH/id_ed25519",
+                      knownHostsPath: "/Users/me/Library/Application Support/Lada/SSH/known_hosts")
+    }
+
+    func testRunQuotesTheRemoteCommandAsOneArgument() throws {
+        let args = try VMSSHCommand.run(endpoint, ["ls", "-la", "/home/lada/my files/it's;rm -rf ~"])
+        XCTAssertEqual(args.suffix(4), ["-T", "lada@192.168.64.7", "--", "ls -la '/home/lada/my files/it'\\''s;rm -rf ~'"])
+        XCTAssertEqual(ShellWords.split(args.last!), ["ls", "-la", "/home/lada/my files/it's;rm -rf ~"])
+        // Låda's key only, no agent or user config, never a password prompt, Låda's known_hosts by VM id.
+        for option in ["IdentitiesOnly=yes", "IdentityAgent=none", "BatchMode=yes", "StrictHostKeyChecking=accept-new",
+                       "UserKnownHostsFile=\"/Users/me/Library/Application Support/Lada/SSH/known_hosts\"",
+                       "GlobalKnownHostsFile=/dev/null", "HostKeyAlias=lada-vm-6c1b7e2a-0000-4000-8000-00000000beef",
+                       "ConnectTimeout=5"] {
+            XCTAssertTrue(zip(args, args.dropFirst()).contains { $0 == "-o" && $1 == option }, option)
+        }
+        XCTAssertEqual(Array(args.prefix(4)), ["-F", "/dev/null", "-i", endpoint.privateKeyPath])
+    }
+
+    func testTerminalAndCopies() throws {
+        let terminal = try VMSSHCommand.terminal(endpoint)
+        XCTAssertEqual(terminal.suffix(4), ["-p", "22", "-t", "lada@192.168.64.7"])
+        let down = try VMSSHCommand.download(endpoint, remotePath: "/home/lada/a b.txt", to: "/tmp/x/payload")
+        XCTAssertEqual(Array(down.suffix(7)), ["-P", "22", "-q", "-r", "--", "lada@192.168.64.7:/home/lada/a b.txt", "/tmp/x/payload"])
+        let up = try VMSSHCommand.upload(endpoint, localPath: "/tmp/x/payload", to: "/home/lada/a b.txt")
+        XCTAssertEqual(up.suffix(3), ["--", "/tmp/x/payload", "lada@192.168.64.7:/home/lada/a b.txt"])
+    }
+
+    func testUnsafeValuesAreRefused() {
+        func with(host: String = "192.168.64.7", user: String = "lada", port: Int = 22, key: String = "/k") -> VMSSHEndpoint {
+            VMSSHEndpoint(vmID: id, host: host, port: port, user: user, privateKeyPath: key, knownHostsPath: "/kh")
+        }
+        XCTAssertNil(VMSSHCommand.problem(with()))
+        XCTAssertNotNil(VMSSHCommand.problem(with(user: "-oProxyCommand=x")))
+        XCTAssertNotNil(VMSSHCommand.problem(with(user: "")))
+        XCTAssertNotNil(VMSSHCommand.problem(with(host: "-oProxyCommand=x")))
+        XCTAssertNotNil(VMSSHCommand.problem(with(host: "evil.example.com")))
+        XCTAssertNotNil(VMSSHCommand.problem(with(port: 0)))
+        XCTAssertNotNil(VMSSHCommand.problem(with(key: "/a\"b")))
+        XCTAssertNotNil(VMSSHCommand.problem(with(key: "/a%d")))
+        XCTAssertThrowsError(try VMSSHCommand.run(with(user: "Root User"), ["true"]))
+        XCTAssertThrowsError(try VMSSHCommand.download(endpoint, remotePath: "/home/*", to: "/tmp/x"))
+        XCTAssertThrowsError(try VMSSHCommand.download(endpoint, remotePath: "relative", to: "/tmp/x"))
+    }
+
+    /// OpenSSH itself reads the options as meant (`ssh -G` prints the resulting configuration).
+    func testOpenSSHAcceptsTheOptions() throws {
+        guard FileManager.default.isExecutableFile(atPath: VMSSHCommand.sshPath) else { throw XCTSkip("no ssh") }
+        var args = try VMSSHCommand.terminal(endpoint)
+        args.insert("-G", at: 0)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: VMSSHCommand.sshPath)
+        process.arguments = args
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        let config = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertTrue(config.contains("userknownhostsfile /Users/me/Library/Application Support/Lada/SSH/known_hosts\n"), config)
+        XCTAssertTrue(config.contains("hostkeyalias lada-vm-6c1b7e2a-0000-4000-8000-00000000beef\n"))
+        XCTAssertTrue(config.contains("batchmode yes\n"))
+        XCTAssertTrue(config.contains("user lada\n"))
+    }
+
+    func testFailuresInPlainWords() {
+        XCTAssertEqual(VMSSHFailure.classify(exitStatus: 255, stderr: "lada@192.168.64.7: Permission denied (publickey).").kind, .keyRefused)
+        XCTAssertEqual(VMSSHFailure.classify(exitStatus: 255, stderr: "ssh: connect to host 192.168.64.7 port 22: Connection refused").kind, .refused)
+        XCTAssertEqual(VMSSHFailure.classify(exitStatus: 255, stderr: "ssh: connect to host 192.168.64.7 port 22: Operation timed out").kind, .unreachable)
+        XCTAssertEqual(VMSSHFailure.classify(exitStatus: 255, stderr: """
+        @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+        @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+        Host key verification failed.
+        """).kind, .hostKeyChanged)
+        let other = VMSSHFailure.classify(exitStatus: 255, stderr: "kex_exchange_identification: read: Connection reset by peer")
+        XCTAssertEqual(other.kind, .other)
+        XCTAssertTrue(other.message.contains("Connection reset by peer"))
+    }
+}
+
+final class VMKnownHostsTests: XCTestCase {
+    private let a = UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!
+    private let b = UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!
+
+    func testForgetsOnlyThatVMsKeys() throws {
+        let aliasA = VMSSHCommand.hostKeyAlias(a), aliasB = VMSSHCommand.hostKeyAlias(b)
+        let text = """
+        # Låda
+        \(aliasA) ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAA
+        [\(aliasA)]:2222 ecdsa-sha2-nistp256 AAAAE2VjZHNh
+        \(aliasB) ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBB
+        \(aliasA)x ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICCC
+
+        """
+        XCTAssertEqual(VMKnownHosts.removing(vmID: a, from: text), """
+        # Låda
+        \(aliasB) ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBB
+        \(aliasA)x ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICCC
+
+        """)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-kh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("known_hosts")
+        try VMKnownHosts.forget(vmID: a, at: file) // no file yet: nothing to do
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        try VMKnownHosts.forget(vmID: a, at: file)
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("AAAAIAAA"))
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o600)
+    }
+}
+
+// MARK: - Guest access and states
+
+final class VMGuestAccessTests: XCTestCase {
+    func testAccessIsCheckedAndStoredWithTheVM() throws {
+        XCTAssertNil(VMGuestAccess(user: "lada").problem)
+        XCTAssertNil(VMGuestAccess(user: "").problem, "empty = not set up, not wrong")
+        XCTAssertNotNil(VMGuestAccess(user: "Lada").problem)
+        XCTAssertNotNil(VMGuestAccess(user: "-x").problem)
+        XCTAssertNotNil(VMGuestAccess(user: "lada", port: 70_000).problem)
+        let vm = makeVM(1, access: VMGuestAccess(user: "lada", port: 2222, authorizedKey: QuickInstallSample.publicKey))
+        let config = try XCTUnwrap(vm.config)
+        let decoded = try JSONDecoder().decode(VMConfig.self, from: JSONEncoder().encode(config))
+        XCTAssertEqual(decoded.guestAccess, config.guestAccess)
+        // Configure's copy never overwrites guest access (it has its own save).
+        var stale = config
+        stale.guestAccess = nil
+        XCTAssertEqual(stale.keepingManagedFields(of: config).guestAccess, config.guestAccess)
+    }
+
+    @MainActor
+    func testGuestAccessChangesWhileTheVMRuns() async throws {
+        let service = MockVirtualMachineService()
+        let vm = makeVM(1, state: .stopped, access: nil)
+        var config = try XCTUnwrap(vm.config)
+        config.installerPath = "/tmp/installer.iso"
+        try await service.create(config)
+        try await service.start(id: vm.id)
+        try await service.updateGuestAccess(id: vm.id, access: VMGuestAccess(user: "ubuntu", port: 22))
+        XCTAssertEqual(service.machine(vm.id)?.config?.guestAccess?.user, "ubuntu")
+        do {
+            try await service.updateGuestAccess(id: vm.id, access: VMGuestAccess(user: "Not Valid"))
+            XCTFail("an invalid user is refused")
+        } catch {}
+    }
+
+    func testWhatBlocksSSHInPlainWords() {
+        XCTAssertEqual(VMGuestState.blocker(vm: makeVM(1, state: .stopped), address: "192.168.64.2", keyProblem: nil), .notRunning)
+        XCTAssertEqual(VMGuestState.blocker(vm: makeVM(1, state: .paused), address: "192.168.64.2", keyProblem: nil), .notRunning)
+        XCTAssertEqual(VMGuestState.blocker(vm: makeVM(1, network: .none), address: nil, keyProblem: nil), .noNetwork)
+        XCTAssertEqual(VMGuestState.blocker(vm: makeVM(1, access: nil), address: "192.168.64.2", keyProblem: nil), .noUser)
+        if case .setupProblem = VMGuestState.blocker(vm: makeVM(1, access: VMGuestAccess(user: "Bad User")), address: "192.168.64.2", keyProblem: nil) {
+        } else { XCTFail("a bad user is a setup problem") }
+        XCTAssertEqual(VMGuestState.blocker(vm: makeVM(1), address: nil, keyProblem: nil), .waitingForAddress)
+        XCTAssertEqual(VMGuestState.blocker(vm: makeVM(1), address: "192.168.64.2", keyProblem: "damaged"), .keyProblem("damaged"))
+        XCTAssertNil(VMGuestState.blocker(vm: makeVM(1), address: "192.168.64.2", keyProblem: nil))
+        for state: VMGuestState in [.notRunning, .noNetwork, .noUser, .waitingForAddress, .connecting, .connected, .noProcStats,
+                                    .failed(VMSSHFailure.classify(exitStatus: 255, stderr: "Connection refused"))] {
+            XCTAssertFalse(state.title.isEmpty)
+            XCTAssertFalse(state.detail.isEmpty)
+        }
+    }
+}
+
+@MainActor
+final class VMTelemetryTests: XCTestCase {
+    private var vms: [VMSummary] = []
+    private var addresses: [UUID: String] = [:]
+    private let reader = MockVMProcessReader()
+    private let shell = MockVMGuestShell()
+
+    private func makeTelemetry(key: Result<(privateKey: String, knownHosts: String), VMSSHError> = .success(("/k/id_ed25519", "/k/known_hosts"))) -> VMTelemetry {
+        VMTelemetry(reader: reader, shell: shell, machines: { [unowned self] in self.vms },
+                    addresses: { [unowned self] in self.addresses }, sshKey: { key })
+    }
+
+    private func usage(_ cpuSeconds: Double, footprint: UInt64) -> VMProcessUsage {
+        VMProcessUsage(cpuNanoseconds: UInt64(cpuSeconds * 1e9), physFootprint: footprint, diskReadBytes: 0, diskWrittenBytes: 0)
+    }
+
+    func testMacSideNumbersPerVMAndInTotal() async {
+        let one = makeVM(1, cpus: 2), two = makeVM(2, cpus: 2)
+        vms = [one]
+        let telemetry = makeTelemetry()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        reader.set([process(100, at: 999)], usages: [100: usage(10, footprint: 1 << 30)])
+        await telemetry.tick(now: t0)
+        reader.set([process(100, at: 999)], usages: [100: usage(12, footprint: 1 << 30)])
+        await telemetry.tick(now: t0.addingTimeInterval(2))
+        XCTAssertEqual(telemetry.host[one.id]?.last?.cpuPercent ?? -1, 50, accuracy: 0.001)
+        XCTAssertEqual(telemetry.total.last?.cpuCores ?? -1, 1, accuracy: 0.001)
+
+        // A second VM starts: its process is matched on the next reading.
+        vms = [one, two]
+        reader.set([process(100, at: 999), process(200, at: 1003)], usages: [100: usage(14, footprint: 1 << 30), 200: usage(1, footprint: 1 << 29)])
+        await telemetry.tick(now: t0.addingTimeInterval(4))
+        reader.set([process(100, at: 999), process(200, at: 1003)], usages: [100: usage(16, footprint: 1 << 30), 200: usage(2, footprint: 1 << 29)])
+        await telemetry.tick(now: t0.addingTimeInterval(6))
+        XCTAssertEqual(telemetry.host[two.id]?.last?.cpuPercent ?? -1, 25, accuracy: 0.001)
+        XCTAssertEqual(telemetry.total.last?.cpuPercent ?? -1, 37.5, accuracy: 0.001, "1.5 cores of 4 vCPUs")
+        XCTAssertEqual(telemetry.total.last?.memoryBytes, (1 << 30) + (1 << 29))
+        XCTAssertTrue(telemetry.unmatched.isEmpty)
+
+        // Both stop: their histories go.
+        vms = []
+        reader.set([], usages: [:])
+        await telemetry.tick(now: t0.addingTimeInterval(8))
+        XCTAssertTrue(telemetry.host.isEmpty)
+        XCTAssertTrue(telemetry.total.isEmpty)
+    }
+
+    func testGuestStatesFromWaitingToConnected() async {
+        let vm = makeVM(1)
+        vms = [vm]
+        let telemetry = makeTelemetry()
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .waitingForAddress)
+        addresses = [vm.id: "192.168.64.9"]
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .connecting)
+        await telemetry.tick(now: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .connected)
+        XCTAssertNil(telemetry.guest[vm.id], "one reading: no rate yet")
+        await telemetry.tick(now: Date(timeIntervalSince1970: 2))
+        XCTAssertEqual(telemetry.guest[vm.id]?.count, 1)
+        XCTAssertEqual(shell.commands.last, VMGuestProc.command)
+        if case .success(let endpoint) = telemetry.endpoint(for: vm.id) {
+            XCTAssertEqual(endpoint.user, "lada")
+            XCTAssertEqual(endpoint.host, "192.168.64.9")
+        } else { XCTFail("endpoint") }
+    }
+
+    func testAFailedConnectionSaysWhyAndWaitsBeforeTryingAgain() async throws {
+        let vm = makeVM(1)
+        vms = [vm]
+        addresses = [vm.id: "192.168.64.9"]
+        shell.failure = "lada@192.168.64.9: Permission denied (publickey)."
+        let telemetry = makeTelemetry()
+        await telemetry.tick(now: Date(timeIntervalSince1970: 0))
+        guard case .failed(let failure) = telemetry.guestState(for: vm.id) else { return XCTFail("failed state") }
+        XCTAssertEqual(failure.kind, .keyRefused)
+        let tries = shell.commands.count
+        shell.failure = nil
+        await telemetry.tick(now: Date(timeIntervalSince1970: 2))
+        XCTAssertEqual(shell.commands.count, tries, "waits before the next try")
+        telemetry.retryNow(vm.id)
+        await telemetry.tick(now: Date(timeIntervalSince1970: 4))
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .connected)
+    }
+
+    func testAMacOSGuestHasNoProcNumbers() async {
+        let vm = makeVM(1, kind: .macOS)
+        vms = [vm]
+        addresses = [vm.id: "192.168.64.9"]
+        shell.procOverride = "head: /proc/stat: No such file or directory\n"
+        let telemetry = makeTelemetry()
+        await telemetry.tick(now: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .noProcStats)
+        XCTAssertTrue(telemetry.guestState(for: vm.id).isConnected)
+    }
+
+    func testAnUnusableKeyIsShown() {
+        let vm = makeVM(1)
+        vms = [vm]
+        addresses = [vm.id: "192.168.64.9"]
+        let telemetry = makeTelemetry(key: .failure(VMSSHError(message: "Låda's SSH private key is damaged")))
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .keyProblem("Låda's SSH private key is damaged"))
+    }
+}
+
+/// The Files tab over SSH runs argv commands through `ssh` and copies through `scp`.
+final class VMSSHFileTransportTests: XCTestCase {
+    func testListingAndFailures() async throws {
+        let shell = MockVMGuestShell()
+        let endpoint = VMSSHEndpoint(vmID: UUID(), host: "192.168.64.9", port: 22, user: "lada", privateKeyPath: "/k", knownHostsPath: "/kh")
+        let ops = ContainerFileOperations(transport: VMSSHFileTransport(shell: shell, endpoint: endpoint))
+        let entries = try await ops.listDirectory("/home/lada")
+        XCTAssertEqual(shell.commands.last, ["ls", "-la", "/home/lada"])
+        XCTAssertTrue(entries.contains { $0.name == "projects" && $0.isDirectory })
+        let data = try await ops.readData("/home/lada/.bashrc")
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "Sandbox file /home/lada/.bashrc\n")
+        shell.failure = "ssh: connect to host 192.168.64.9 port 22: Connection refused"
+        do {
+            _ = try await ops.listDirectory("/")
+            XCTFail("ssh failure is an error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("SSH server"), error.localizedDescription)
+        }
+    }
+}

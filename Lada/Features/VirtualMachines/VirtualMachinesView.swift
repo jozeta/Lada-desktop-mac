@@ -64,7 +64,8 @@ public struct VirtualMachinesView: View {
             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
 
             if let id = appState.selectedVirtualMachineID, let vm = machines.first(where: { $0.id == id }) {
-                VMDetailView(appState: appState, vm: vm, onConfigure: { configureID = vm.id })
+                VMDetailView(appState: appState, vm: vm, workspace: appState.vmWorkspaces.workspace(for: vm.id),
+                             onConfigure: { configureID = vm.id })
                     .id(vm.id)
                     .frame(minWidth: 460, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
             } else {

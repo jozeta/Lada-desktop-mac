@@ -229,7 +229,7 @@ struct VMSettingsFormModel: Equatable {
             case .editable: return nil
             case .savedState:
                 return "It has a saved state, so only the name and Start at launch can change. Start it and shut it down to change the rest."
-            case .readOnly: return "Stop the VM to change these settings."
+            case .readOnly: return "Stop the VM to change these settings. Guest Access changes at any time."
             }
         }
     }

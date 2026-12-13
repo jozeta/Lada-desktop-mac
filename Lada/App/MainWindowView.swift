@@ -414,7 +414,7 @@ public struct MainWindowView: View {
         case .machines:
             MachinesView(appState: appState)
         case .vmOverview:
-            VMOverviewView(appState: appState)
+            VMOverviewView(appState: appState, telemetry: appState.vmTelemetry)
         case .virtualMachines:
             VirtualMachinesView(appState: appState)
         case .nodeGraph:

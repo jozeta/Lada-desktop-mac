@@ -17,12 +17,15 @@ public struct ContainerFileOperations: Sendable {
         case binary
     }
 
-    public let runtime: ContainerRuntimeService
-    public let containerID: String
+    /// Runs commands in, and copies files out of and into, the container or VM.
+    public let transport: any FileTransport
 
     public init(runtime: ContainerRuntimeService, containerID: String) {
-        self.runtime = runtime
-        self.containerID = containerID
+        self.transport = ContainerFileTransport(runtime: runtime, containerID: containerID)
+    }
+
+    public init(transport: any FileTransport) {
+        self.transport = transport
     }
 
     // MARK: - Listing
@@ -56,7 +59,7 @@ public struct ContainerFileOperations: Sendable {
         try await withTemporaryDirectory { dir in
             let staged = dir.appendingPathComponent("payload")
             try Data(text.utf8).write(to: staged)
-            try await runtime.copyToContainer(id: containerID, fromHostPath: staged.path, containerPath: target)
+            try await transport.copyIn(staged.path, to: target)
         }
         if let original {
             let chmod = try await exec(["chmod", original.mode, target])
@@ -72,7 +75,7 @@ public struct ContainerFileOperations: Sendable {
         let source = try checkedPath(path)
         return try await withTemporaryDirectory { dir in
             let staged = dir.appendingPathComponent("payload")
-            try await runtime.copyFromContainer(id: containerID, containerPath: source, toHostPath: staged.path)
+            try await transport.copyOut(source, to: staged.path)
             return try Data(contentsOf: staged)
         }
     }
@@ -82,7 +85,7 @@ public struct ContainerFileOperations: Sendable {
         let source = try checkedPath(path)
         try await withTemporaryDirectory { dir in
             let staged = dir.appendingPathComponent("payload")
-            try await runtime.copyFromContainer(id: containerID, containerPath: source, toHostPath: staged.path)
+            try await transport.copyOut(source, to: staged.path)
             let fm = FileManager.default
             if fm.fileExists(atPath: destination.path) {
                 _ = try fm.replaceItemAt(destination, withItemAt: staged)
@@ -105,7 +108,7 @@ public struct ContainerFileOperations: Sendable {
             // Stage a copy (an APFS clone, so cheap) under a name without ':'.
             let staged = tmp.appendingPathComponent("payload")
             try FileManager.default.copyItem(at: hostFile, to: staged)
-            try await runtime.copyToContainer(id: containerID, fromHostPath: staged.path, containerPath: target)
+            try await transport.copyIn(staged.path, to: target)
         }
         return target
     }
@@ -209,7 +212,7 @@ public struct ContainerFileOperations: Sendable {
     }
 
     private func exec(_ command: [String]) async throws -> CommandExecutionResult {
-        try await runtime.execCommand(containerID: containerID, command: command, user: nil, workdir: nil, env: [])
+        try await transport.exec(command)
     }
 
     private func checkedPath(_ path: String) throws -> String {
@@ -269,5 +272,33 @@ private struct FieldScanner {
 
     private mutating func skipSpaces() {
         while index < line.endIndex, line[index] == " " || line[index] == "\t" { index = line.index(after: index) }
+    }
+}
+
+/// How the Files tab reaches a filesystem: argv commands (never `sh -c` on Låda's side) and copies
+/// through a host path.
+public protocol FileTransport: Sendable {
+    func exec(_ command: [String]) async throws -> CommandExecutionResult
+    /// Copies a file or folder out to `hostPath` (which doesn't exist yet).
+    func copyOut(_ path: String, to hostPath: String) async throws
+    /// Copies a host file to `path`, replacing it.
+    func copyIn(_ hostPath: String, to path: String) async throws
+}
+
+/// A container (or a machine's container): `container exec` and `container copy`.
+public struct ContainerFileTransport: FileTransport {
+    public let runtime: ContainerRuntimeService
+    public let containerID: String
+
+    public func exec(_ command: [String]) async throws -> CommandExecutionResult {
+        try await runtime.execCommand(containerID: containerID, command: command, user: nil, workdir: nil, env: [])
+    }
+
+    public func copyOut(_ path: String, to hostPath: String) async throws {
+        try await runtime.copyFromContainer(id: containerID, containerPath: path, toHostPath: hostPath)
+    }
+
+    public func copyIn(_ hostPath: String, to path: String) async throws {
+        try await runtime.copyToContainer(id: containerID, fromHostPath: hostPath, containerPath: path)
     }
 }

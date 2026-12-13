@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct VMDetailView: View {
     @ObservedObject var appState: AppState
     let vm: VMSummary
+    /// This VM's tab, SSH shell and Files state (kept in `AppState.vmWorkspaces`).
+    @ObservedObject var workspace: VMWorkspace
     /// Opens the Configure sheet (owned by the page, so the list's menu can open it too).
     var onConfigure: () -> Void = {}
     @Environment(\.openWindow) private var openWindow
@@ -25,8 +27,8 @@ struct VMDetailView: View {
     private var accent: Color { NordicTheme.accent(for: appState.preferences.accentThemeChoice) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
                 header
                 if let reason = vm.damageReason {
                     damagedPanel(reason)
@@ -34,16 +36,19 @@ struct VMDetailView: View {
                     controls(config)
                     if let note = vm.note { noteBanner(note) }
                     progressPanel
-                    if !vm.needsInstall && vm.pendingImageID == nil {
-                        VMSnapshotsSection(appState: appState, vm: vm, onTake: { takeSnapshotID = vm.id },
-                                           onOpenManager: { managerSelection = ManagerRequest(selection: $0) })
-                    }
-                    settingsPanel(config)
-                    guestPanel(config)
+                    tabPicker
                 }
             }
-            .padding(16)
+            .padding([.horizontal, .top], 16)
+            .padding(.bottom, 10)
+            if vm.damageReason == nil, let config = vm.config {
+                tabContent(config)
+            } else {
+                Spacer(minLength: 0)
+            }
         }
+        .task { appState.vmTelemetry.start() }
+        .onChange(of: vm.state) { _, _ in appState.vmWorkspaces.reconcile(with: service.machines) }
         .accessibilityIdentifier(AccessibilityID.vmDetail)
         .confirmationDialog("Move “\(vm.name)” to the Trash?", isPresented: $showDeleteConfirm) {
             Button("Move to Trash", role: .destructive) {
@@ -64,6 +69,80 @@ struct VMDetailView: View {
             VMSnapshotManagerSheet(appState: appState, id: vm.id, initialSelection: request.selection,
                                    onClose: { managerSelection = nil })
         }
+    }
+
+    // MARK: Tabs
+
+    private var tabPicker: some View {
+        Picker("Section", selection: Binding(get: { workspace.tab }, set: { appState.vmWorkspaces.select($0, for: vm.id) })) {
+            ForEach(VMWorkspace.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityIdentifier(AccessibilityID.vmTabPicker)
+    }
+
+    @ViewBuilder
+    private func tabContent(_ config: VMConfig) -> some View {
+        switch workspace.tab {
+        case .overview:
+            scrolling { VMOverviewTab(appState: appState, telemetry: appState.vmTelemetry, vm: vm, config: config, onConfigure: onConfigure) }
+        case .terminal:
+            VMTerminalTab(appState: appState, telemetry: appState.vmTelemetry, workspace: workspace, vm: vm, onConfigure: onConfigure)
+        case .files:
+            VMFilesTab(appState: appState, telemetry: appState.vmTelemetry, workspace: workspace, vm: vm, onConfigure: onConfigure)
+        case .logs:
+            VMLogsTab(workspace: workspace, vm: vm, config: config, onConfigure: onConfigure)
+        case .settings:
+            scrolling {
+                settingsPanel(config)
+                guestAccessPanel(config)
+                guestPanel(config)
+            }
+        case .snapshots:
+            scrolling {
+                if !vm.needsInstall && vm.pendingImageID == nil {
+                    VMSnapshotsSection(appState: appState, vm: vm, onTake: { takeSnapshotID = vm.id },
+                                       onOpenManager: { managerSelection = ManagerRequest(selection: $0) })
+                } else {
+                    Text("Snapshots are available once the VM is installed.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(NordicTheme.secondaryText)
+                }
+            }
+        }
+    }
+
+    private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) { content() }
+                .padding([.horizontal, .bottom], 16)
+                .padding(.top, 4)
+        }
+    }
+
+    /// How Låda reaches the guest over SSH (Configure → Guest Access changes it).
+    private func guestAccessPanel(_ config: VMConfig) -> some View {
+        let access = config.guestAccess
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                NordicSectionHeader("Guest Access", info: "Låda reaches the guest over SSH with its own key for the guest numbers, Terminal and Files. Quick Install sets this up; for a manual install, set the user and add Låda's public key to that user's ~/.ssh/authorized_keys.")
+                Spacer()
+                Button("Configure…", action: onConfigure)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11.5))
+                    .disabled(configureBlocked != nil)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                gridRow("User", access.map { $0.user.isEmpty ? "Not set" : $0.user } ?? "Not set")
+                gridRow("Port", "\(access?.port ?? 22)")
+                gridRow("Key", access?.authorizedKey != nil ? "Låda's key, added by Quick Install" : "Add Låda's public key in the guest")
+                gridRow("Status", appState.vmTelemetry.guestState(for: vm.id).title)
+            }
+            .font(.system(size: 12))
+        }
+        .padding(14)
+        .nordicSurface()
     }
 
     // MARK: Header and controls
