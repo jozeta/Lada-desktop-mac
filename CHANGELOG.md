@@ -6,6 +6,27 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-12-13
+
+### Added
+
+- Activity is a persistent audit log: every finished operation is saved to
+  `~/Library/Application Support/Lada/Activity/activity-YYYY-MM.jsonl` (folder 0700, files 0600,
+  append-only, written off the main thread) with its time, category, result, redacted command,
+  duration, correlation ID, macOS user name and Låda version; secrets are removed and the home
+  folder is written as `~`
+- Each entry holds the SHA-256 of the one before; **Verify Log** names the first entry that was
+  changed or removed, or entries missing at the end
+- Activity page: saved history newest first, 200 at a time with Load More, search, period
+  (including a custom date range), category and result filters, and Export as JSON Lines or CSV
+- Settings → General → Activity Log: Keep Activity For 30, 90 (default) or 365 days or Forever
+  (older months are deleted when Låda opens), Show in Finder, and Delete Log… with a confirmation
+
+### Changed
+
+- Activity no longer starts empty after every launch and no longer drops entries past 250; the
+  Dashboard and VM Overview keep showing this session's latest entries
+
 ## [1.25.3] - 2026-12-13
 
 ### Fixed

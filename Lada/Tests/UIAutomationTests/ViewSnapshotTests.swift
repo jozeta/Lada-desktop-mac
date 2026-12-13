@@ -104,6 +104,28 @@ final class ViewSnapshotTests: XCTestCase {
         }
     }
 
+    /// Activity with saved history, a failure and a verified log; Settings → General with the
+    /// Activity Log retention (tall, so the section shows).
+    func testActivitySnapshots() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        state.recordActivity(category: "Images", title: "Delete 1 image", detail: "Deleted 'alpine:3.20'.",
+                             redactedCommand: "container image delete alpine:3.20", durationMs: 412)
+        state.recordActivity(category: "Registries", title: "Login Registry ghcr.io", detail: "Authenticated as 'demo'.",
+                             redactedCommand: "container registry login --username demo --password-stdin ghcr.io", durationMs: 1_204)
+        state.recordActivity(category: "Volumes", title: "Delete Volume data", detail: "Volume 'data' is in use by 'web'.",
+                             redactedCommand: "container volume delete data", outcome: .failure, durationMs: 88)
+        state.selectedSection = .activity
+        // Loaded before the snapshot: the snapshot's run loop can't finish the page's own load.
+        let model = ActivityLogModel(log: state.activityLog)
+        await model.reload()
+        await model.verify()
+        try snapshot(ActivityView(appState: state, model: model).nordicPageBackground(), name: "activity",
+                     size: CGSize(width: 1170, height: 760))
+        try snapshot(SettingsView(appState: state, initialTab: "general"), name: "settings-general-activity",
+                     size: CGSize(width: 1100, height: 1300))
+    }
+
     func testSettingsSnapshots() async throws {
         _ = try outputDirectory()
         let state = await makeAppState()

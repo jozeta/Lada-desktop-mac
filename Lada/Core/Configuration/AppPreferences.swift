@@ -152,6 +152,8 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("lada.scannerOffline") public var scannerOffline: Bool = false
     /// The sidebar's Library group (Image Library, Compose Stacks, VM Library) is folded away.
     @AppStorage("lada.sidebar.libraryCollapsed") public var sidebarLibraryCollapsed: Bool = false
+    /// How long Activity keeps its history (an `ActivityRetention` raw value; 90 days by default).
+    @AppStorage("lada.activity.retention") public var activityRetentionRaw: String = ActivityRetention.defaultValue.rawValue
     @AppStorage("lada.networks.mapMode") var networksShowMapStored: Bool = false
     /// Where the update settings live (tests pass their own suite).
     private let updateStore: UserDefaults
@@ -211,6 +213,11 @@ public final class AppPreferences: ObservableObject {
     public var defaultLandingSection: NavigationSection {
         get { NavigationSection(storedValue: defaultLandingSectionRaw) ?? .overview }
         set { defaultLandingSectionRaw = newValue.rawValue; objectWillChange.send() }
+    }
+
+    public var activityRetention: ActivityRetention {
+        get { ActivityRetention(rawValue: activityRetentionRaw) ?? .defaultValue }
+        set { activityRetentionRaw = newValue.rawValue }
     }
 
     public var ladaDataDirectoryURL: URL {

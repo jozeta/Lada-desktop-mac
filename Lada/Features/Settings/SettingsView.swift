@@ -1,118 +1,6 @@
 import AppKit
 import SwiftUI
 
-public struct ActivityView: View {
-    @ObservedObject var appState: AppState
-    @State private var selectedCategory = ActivityView.allFilter
-
-    public init(appState: AppState) {
-        self.appState = appState
-    }
-
-    static let allFilter = "All"
-
-    /// Categories compare whole (ignoring case), so "Container Machines" doesn't also match
-    /// "Virtual Machines". Events from before the rename were logged as "Machines".
-    static func matches(category: String, filter: String) -> Bool {
-        if filter == allFilter { return true }
-        let category = category.lowercased()
-        if filter == "Container Machines", category == "machines" { return true }
-        return category == filter.lowercased()
-    }
-
-    private var filteredEvents: [ActivityEvent] {
-        appState.activityEvents.filter { Self.matches(category: $0.category, filter: selectedCategory) }
-    }
-
-    public var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("Activity & Command Audit Log (\(filteredEvents.count))")
-                    .font(NordicTheme.subtitleFont)
-                    .foregroundStyle(NordicTheme.primaryText)
-                Spacer()
-                Picker("Category", selection: $selectedCategory) {
-                    Text("All").tag(ActivityView.allFilter)
-                    Text("Runtime").tag("Runtime")
-                    Text("Containers").tag("Containers")
-                    Text("Images").tag("Images")
-                    Text("Builds").tag("Builds")
-                    Text("Networks").tag("Networks")
-                    Text("Volumes").tag("Volumes")
-                    Text("Container Machines").tag("Container Machines")
-                    Text("Virtual Machines").tag("Virtual Machines")
-                    Text("Registries").tag("Registries")
-                    Text("Updates").tag("Updates")
-                }
-                .frame(width: 160)
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .nordicBar()
-            .overlay(alignment: .bottom) {
-                Divider().overlay(NordicTheme.borderSubtle)
-            }
-
-            if filteredEvents.isEmpty {
-                NordicEmptyState(
-                    icon: .activity,
-                    title: "No Activity Recorded",
-                    description: "Operations performed in Låda are logged here with redacted CLI invocations, durations, and timestamps."
-                )
-            } else {
-                List(filteredEvents) { ev in
-                    HStack(alignment: .top, spacing: 12) {
-                        NordicStatusBadge(
-                            label: ev.outcome.rawValue,
-                            tone: ev.outcome == .success ? .positive : (ev.outcome == .failure ? .critical : .warning)
-                        )
-                        .frame(width: 95, alignment: .leading)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(ev.category)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(NordicTheme.secondaryText)
-                                Text("•")
-                                    .foregroundStyle(NordicTheme.secondaryText)
-                                Text(ev.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(NordicTheme.primaryText)
-                            }
-                            if !ev.detail.isEmpty {
-                                Text(ev.detail)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(NordicTheme.secondaryText)
-                            }
-                            if let cmd = ev.redactedCommand {
-                                Text(cmd)
-                                    .font(NordicTheme.monoFontSmall)
-                                    .foregroundStyle(NordicTheme.accent(for: appState.preferences.accentThemeChoice))
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text(ev.timestamp.formatted(date: .abbreviated, time: .standard))
-                                .font(NordicTheme.monoFontSmall)
-                                .foregroundStyle(NordicTheme.secondaryText)
-                            if let ms = ev.durationMs {
-                                Text(verbatim: "\(ms) ms")
-                                    .font(NordicTheme.monoFontSmall)
-                                    .foregroundStyle(NordicTheme.secondaryText)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
-            }
-        }
-    }
-}
-
 private struct SettingsNavRow: View {
     let title: String
     let systemImage: String
@@ -155,6 +43,7 @@ public struct SettingsView: View {
     @State private var diagnosticSummaryCopied = false
     @State private var loginItemState: LoginItemState = LoginItem.state
     @State private var loginItemError: String?
+    @State private var showDeleteActivityLog = false
 
     private static let tabs: [(id: String, title: String, icon: String)] = [
         ("general", "General", "gearshape"),
@@ -241,6 +130,44 @@ public struct SettingsView: View {
         if Self.tabs.contains(where: { $0.id == tab }) { selectedTab = tab }
     }
 
+    private var activityLogSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NordicSectionHeader("Activity Log", info: "Everything Activity shows is saved on this Mac as an audit log: one file per month, each entry linked to the one before so Verify Log can tell when an entry was changed or removed. Secrets are removed before anything is saved.")
+            Form {
+                Picker("Keep Activity For", selection: $prefs.activityRetentionRaw) {
+                    ForEach(ActivityRetention.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                .accessibilityIdentifier(AccessibilityID.settingsActivityRetention)
+                .nordicInfo("Months older than this are deleted when Låda opens. Nothing else deletes entries.")
+                HStack(spacing: 8) {
+                    Text(verbatim: "~/Library/Application Support/Lada/Activity")
+                        .font(NordicTheme.monoFontSmall)
+                        .foregroundStyle(NordicTheme.secondaryText)
+                        .textSelection(.enabled)
+                    Spacer()
+                    if let folder = appState.activityLog.location {
+                        Button("Show in Finder") {
+                            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                                     attributes: [.posixPermissions: 0o700])
+                            NSWorkspace.shared.activateFileViewerSelecting([folder])
+                        }
+                        .accessibilityIdentifier(AccessibilityID.settingsActivityShowInFinder)
+                    }
+                    Button("Delete Log…", role: .destructive) { showDeleteActivityLog = true }
+                        .accessibilityIdentifier(AccessibilityID.settingsActivityDelete)
+                }
+                .controlSize(.small)
+            }
+            .nordicFormPanel()
+            .confirmationDialog("Delete the whole activity log?", isPresented: $showDeleteActivityLog) {
+                Button("Delete Log", role: .destructive) { Task { await appState.deleteActivityLog() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Every saved entry is deleted and can't be restored. Activity then starts a new log, beginning with an entry that says it was deleted.")
+            }
+        }
+    }
+
     private var generalSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             NordicSectionHeader("General Preferences", subtitle: "Startup landing section, refresh interval, and confirmation prompts", info: "How Låda starts and behaves: the page it opens on, how often the full inventory refreshes, and which actions ask for confirmation.")
@@ -261,6 +188,8 @@ public struct SettingsView: View {
                     .nordicInfo("Ask before stopping a running container.")
             }
             .nordicFormPanel()
+
+            activityLogSettings
 
             NordicSectionHeader("Startup", info: "Restart policies (set per container, in its Overview or the create wizard) only work while Låda runs. These keep Låda running and bring containers back after a restart of the Mac.")
             Form {

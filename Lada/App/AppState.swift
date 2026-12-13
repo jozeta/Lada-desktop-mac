@@ -145,7 +145,11 @@ public final class AppState: ObservableObject {
     @Published public var selectedMachineID: String?
 
     @Published public var registries: [RegistryModel] = []
+    /// This session's events, newest first: the Activity page's live tail, the Dashboard and VM
+    /// Overview. The full history is `activityLog`.
     @Published public var activityEvents: [ActivityEvent] = []
+    /// The persistent, hash-chained audit log (in memory under an injected runtime).
+    public let activityLog: ActivityAuditLog
 
     // MARK: - Restart supervisor (see AppState+RestartSupervisor)
 
@@ -264,6 +268,12 @@ public final class AppState: ObservableObject {
                 ? resolvedPreferences.ladaDataDirectoryURL.appendingPathComponent("restart-policies.json")
                 : FileManager.default.temporaryDirectory.appendingPathComponent("lada-restart-\(UUID().uuidString).json"))
         self.restartPolicyStore = policyStore
+        // An injected runtime (tests, snapshots) logs in memory under the mock's user, so nothing
+        // of this Mac shows.
+        let activityLog = injectedService == nil
+            ? ActivityAuditLog(storage: FileActivityLogStorage(folder: FileActivityLogStorage.defaultFolder()))
+            : ActivityAuditLog(storage: MemoryActivityLogStorage(), user: "demo")
+        self.activityLog = activityLog
         self.userStopRequests = Dictionary(uniqueKeysWithValues: policyStore.userStopped.map { ($0, Date.distantPast) })
         self.preferences = resolvedPreferences
         self.currentInjectedService = injectedService
@@ -412,7 +422,34 @@ public final class AppState: ObservableObject {
     /// VMs the user stopped since must stay stopped.
     private var vmLaunchWorkDone = false
 
+    /// Deletes monthly Activity files older than the retention setting (once per launch).
+    private var activityPruned = false
+    func pruneActivityLog(now: Date = Date()) async {
+        guard !activityPruned else { return }
+        activityPruned = true
+        let retention = preferences.activityRetention
+        let deleted = await activityLog.prune(retention: retention, now: now)
+        guard !deleted.isEmpty else { return }
+        recordActivity(category: "Activity", title: "Old Activity Deleted",
+                       detail: "Deleted the activity of \(deleted.joined(separator: ", ")): older than \(retention.title) (Settings → General).")
+    }
+
+    /// Settings → Delete Log…: deletes every saved entry, then logs that it did.
+    public func deleteActivityLog() async {
+        do {
+            try await activityLog.deleteAll()
+            recordActivity(category: "Activity", title: "Activity Log Deleted",
+                           detail: "Every saved activity entry was deleted from Settings → General.", outcome: .warning)
+        } catch let error as LadaError {
+            activeError = error
+        } catch {
+            activeError = LadaError(category: .internalError, explanation: error.localizedDescription,
+                                    suggestedRemediation: "Try again.")
+        }
+    }
+
     public func performInitialBootstrap() async {
+        await pruneActivityLog()
         if let problem = restartPolicyStore.loadProblem {
             recordActivity(category: "Containers", title: "Restart Policies Reset", detail: problem, outcome: .warning)
         }
@@ -1190,6 +1227,8 @@ public final class AppState: ObservableObject {
             outcome: outcome,
             durationMs: durationMs
         )
+        // A "running" note is only the live tail; the finished operation is its own entry.
+        if outcome != .running { activityLog.append(event) }
         activityEvents.insert(event, at: 0)
         if activityEvents.count > 250 {
             activityEvents.removeLast(activityEvents.count - 250)

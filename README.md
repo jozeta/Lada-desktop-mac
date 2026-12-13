@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.25.3** · [Changelog](CHANGELOG.md)
+**Version: 1.26.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.25.3
+## What's new in 1.26.0
 
-This section covers 1.17.0 to 1.25.3; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.26.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Activity is an audit log (1.26.0):** Activity is now saved on this Mac and kept across launches (30, 90 or 365 days or forever; 90 by default) instead of being cleared. Each entry is linked to the one before, so **Verify Log** shows whether anything was changed or removed. The page has search, period, category and result filters, and **Export** saves the shown entries as JSON Lines or CSV with secrets removed. See [Activity](#12-activity-audit-log).
 - **Fixes (1.25.3):** a deleted image leaves the Images list at once (before, it could stay until the next full refresh, and deleting it again failed); every change Låda makes refreshes the lists when it's done, and an older background refresh can no longer put back what was removed. The sidebar's Infrastructure group now comes before Library, and **Duplicate…** is also in the Virtual Machines list's and VM Overview's right-click menus.
 
 - **Fixes (1.25.2):** Configure… no longer undoes an image attached while it was open, VMs set to start when Låda opens start once per launch (not again when the window reopens), the Network Map shows no stale VM addresses, and "Start after creating" off survives a relaunch.
@@ -190,7 +191,16 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 - **Error fixes**: common failures are explained in plain words with a fix button: create a missing DNS domain, start the container system, start the builder, pull a missing image, or find a free host port.
 - **About**: version, runtime and Mac details with Copy Version Info.
 
-### 12. Menu Bar Popover
+### 12. Activity (Audit Log)
+Activity is a persistent audit log of what you do in Låda; it is no longer cleared when Låda quits.
+- **What is logged:** every operation Låda records (create, start, stop, delete, pull, push, build, login, VM actions, settings that change the runtime, update checks) with its time, category, title, result (Succeeded, Failed or Warning), the command it ran, how long it took, a correlation ID, your macOS user name and Låda's version. Secrets (passwords, tokens, keys) are removed before anything is saved, and your home folder is written as `~`. A "Running" note (for example while Låda waits for Terminal) shows only while it lasts; the finished operation is saved as its own entry.
+- **Where:** `~/Library/Application Support/Lada/Activity/`, one JSON Lines file per month (`activity-YYYY-MM.jsonl`, by UTC month) plus `activity-head`. The folder is private to your user (0700, files 0600), and lines are only ever added, never rewritten. **Settings → General → Activity Log** has Show in Finder.
+- **Retention:** **Keep Activity For** in Settings → General: 30, 90 (default) or 365 days, or Forever. When Låda opens, monthly files that ended before that are deleted, and Activity says which months went. Nothing else deletes entries: **Delete Log…** (in the same place, after a confirmation) deletes the whole log, and the new log starts with an entry saying so.
+- **Browsing:** the page shows the saved history newest first, 200 entries at a time (**Load More** for older ones), with a search field (title, detail, command, correlation ID) and filters for the period (last 24 hours, 7, 30, 90 or 365 days, all time, or a custom date range), the category and the result.
+- **Verify Log:** each saved entry holds the SHA-256 of the entry before it, and `activity-head` holds the hash of the last one. Verify Log checks the whole chain and either says the log is intact or names the file and line where it breaks: an entry that was edited, entries that were removed, or entries missing at the end. The oldest entry kept can point at a month that retention deleted. The chain shows changes; it doesn't stop someone with access to your user account from rewriting the whole log.
+- **Export:** **Export → JSON Lines… / CSV…** saves the entries the filters show, oldest first, with secrets removed again. In CSV, a cell that a spreadsheet would run as a formula starts with `'`.
+
+### 13. Menu Bar Popover
 - A `MenuBarExtra` with runtime status, running containers with live CPU and memory, and one-click Open in Browser, Terminal, Start and Stop, plus New Container and Stacks.
 
 ## Updates
@@ -315,7 +325,8 @@ Lada/
 │   ├── VirtualMachines/                   # VM list, New VM wizard, VM Library page
 │   ├── Registry/RegistriesView.swift      # OCI registry authentication manager
 │   ├── MenuBar/MenuBarPopoverView.swift   # macOS menu bar quick-control popover
-│   └── Settings/SettingsView.swift        # Activity log + Settings (incl. About)
+│   ├── Activity/                          # Activity page: saved audit log, filters, Verify, Export
+│   └── Settings/SettingsView.swift        # Settings (incl. About)
 ├── Shared/
 │   ├── DesignSystem/NordicTheme.swift     # Tokens, frosted glass, backdrop, syntax palette
 │   ├── Icons/LadaIcons.swift              # Custom 1.5pt geometric SwiftUI Shape vector icons
