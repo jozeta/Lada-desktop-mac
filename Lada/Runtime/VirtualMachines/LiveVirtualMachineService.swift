@@ -45,11 +45,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let previous = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return entries.map { entry in
             var summary = VMSummary(entry: entry)
-            let leftovers = liveIDs.contains(entry.id) ? nil : entry.config.flatMap {
-                removeQuickInstallLeftovers($0, bundle: VMBundle(url: entry.url))
-            }
             if let old = previous[entry.id] {
-                summary.note = old.note
+                // A leftover note is only true for the start that wrote it (the files may be gone).
+                summary.note = old.note?.hasPrefix(VMQuickInstallNote.leftoverPrefix) == true ? nil : old.note
                 if liveIDs.contains(entry.id) || [.installing, .starting, .downloading].contains(old.state) {
                     summary.state = old.state
                     summary.progress = old.progress
@@ -61,7 +59,6 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             if summary.note == nil, !liveIDs.contains(entry.id), let ran = quickInstallRan(summary) {
                 summary.note = ran ? VMQuickInstallNote.finishedPending : VMQuickInstallNote.stoppedEarly
             }
-            if let leftovers { summary.note = leftovers }
             return summary
         }
     }
@@ -80,11 +77,13 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     enum QuickInstallStart: Equatable { case none, finishFirst, resetStatusDisk }
 
-    /// A finished Quick Install (no installer, no seed in the settings) whose volume or status disk
-    /// is still there, because deleting it failed: deleted now. Returns what couldn't be deleted,
-    /// in plain words, or nil.
-    nonisolated static func removeQuickInstallLeftovers(_ config: VMConfig, bundle: VMBundle) -> String? {
-        guard !config.quickInstallSeed, config.installerPath == nil else { return nil }
+    /// A finished Quick Install whose volume or status disk is still there, because deleting it
+    /// failed: deleted now. Only at a start (and right after a finish), never from a scan, and
+    /// judged from the settings on disk: a VM still waiting for its image or with a seed attached
+    /// is left alone. Returns what couldn't be deleted, in plain words, or nil.
+    nonisolated static func removeQuickInstallLeftovers(bundle: VMBundle) -> String? {
+        guard let config = try? bundle.readConfig(), config.pendingImageID == nil,
+              !config.quickInstallSeed, config.installerPath == nil else { return nil }
         let fm = FileManager.default
         var stuck: [String] = []
         for (url, label) in [(bundle.quickInstallSeedURL, "Quick Install volume"), (bundle.quickInstallStatusURL, "Quick Install status disk")]
@@ -92,7 +91,13 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             if (try? fm.removeItem(at: url)) == nil { stuck.append(label) }
         }
         guard !stuck.isEmpty else { return nil }
-        return "Låda couldn't delete the \(stuck.joined(separator: " and ")) (\(bundle.url.lastPathComponent)); delete it by hand, it holds the password hash."
+        return "\(VMQuickInstallNote.leftoverPrefix) \(stuck.joined(separator: " and ")) (\(bundle.url.lastPathComponent)); delete it by hand, it holds the password hash."
+    }
+
+    /// The parts of a start's note that apply, in order, as one line; nil when none.
+    nonisolated static func joinedNote(_ parts: [String?]) -> String? {
+        let present = parts.compactMap { $0 }
+        return present.isEmpty ? nil : present.joined(separator: " ")
     }
 
     /// Before any cold boot of a Quick Install VM: a finished install is finished (the installer
@@ -309,14 +314,14 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         if config.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.needsInstall { throw VMErrors.failure("macOS isn't installed in “\(vm.name)” yet.", remedy: "Install macOS first.") }
         let bundle = bundle(id)
-        var finishedNote: String? = Self.removeQuickInstallLeftovers(config, bundle: bundle)
+        var finishedNote: String? = Self.removeQuickInstallLeftovers(bundle: bundle)
         if !FileManager.default.fileExists(atPath: bundle.saveFileURL.path) {
             let (cold, coldNote) = try Self.prepareColdBoot(config, bundle: bundle)
             config = cold
             if let coldNote {
                 refresh()
                 // After a finish, its files may still be there: try once more and say so.
-                finishedNote = Self.removeQuickInstallLeftovers(cold, bundle: bundle) ?? coldNote
+                finishedNote = Self.removeQuickInstallLeftovers(bundle: bundle) ?? coldNote
             }
         }
         update(id) { $0.state = .starting; $0.note = nil; $0.startedAt = Date() }
@@ -328,13 +333,14 @@ public final class LiveVirtualMachineService: VirtualMachineService {
                     let (machine, withUSB) = try await restore(id, config: config, bundle: bundle)
                     try await machine.resume()
                     withoutUSB = !withUSB
-                    note = withUSB ? "Restored from the saved state." : "Restored from the saved state. " + VMUSBRules.restartNeeded(vm.name)
+                    note = Self.joinedNote([withUSB ? "Restored from the saved state." : "Restored from the saved state. " + VMUSBRules.restartNeeded(vm.name),
+                                            finishedNote])
                 } catch {
                     // A cold boot after all: the status disk decides first, as for any cold boot.
                     let (cold, coldNote) = try Self.prepareColdBoot(config, bundle: bundle)
                     if coldNote != nil { refresh() }
-                    note = ["The saved state couldn't be restored (\(error.localizedDescription)), so “\(vm.name)” started fresh.", coldNote]
-                        .compactMap { $0 }.joined(separator: " ")
+                    note = Self.joinedNote(["The saved state couldn't be restored (\(error.localizedDescription)), so “\(vm.name)” started fresh.",
+                                            coldNote, finishedNote])
                     try await makeMachine(id, config: cold, bundle: bundle).start()
                 }
                 try? FileManager.default.removeItem(at: bundle.saveFileURL)

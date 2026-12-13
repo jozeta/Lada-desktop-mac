@@ -6,6 +6,21 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.7] - 2026-12-13
+
+### Fixed
+
+- Quick Install leftovers are cleaned up only when the VM starts, judged from its saved settings,
+  never by a scan: a Quick Install volume written after a scan (a new install, or a VM waiting for
+  its image) is never deleted
+- The note about Quick Install files Låda couldn't delete no longer stays after a refresh, and a
+  restored VM shows it next to the restore note instead of losing it
+- Chart totals never show stale numbers: a VM's last reading stands in for at most 3 sampling
+  intervals (6 s), however rarely that VM was read
+- A guest read cancelled because sampling stopped isn't shown as a failed connection and doesn't
+  delay the next read
+- SIGKILL after a stop also checks that the command is still running
+
 ## [1.34.6] - 2026-12-13
 
 ### Fixed
@@ -15,7 +30,7 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
   the VM says so if it still can't be
 - Streamed lines (logs, builds) arrive in order and all of them before the command counts as
   finished
-- A cancelled command never starts, also when it is cancelled while being launched
+- A command cancelled before launch never starts; one cancelled while launching is stopped at once
 - SIGKILL after a stop goes only to a command that hasn't exited (tracked by Låda, not by pid)
 - A VM workspace opened after the last check is checked too, so a deleted VM's shell still ends
 - The total guest charts let a VM's latest reading stand in for up to 1.5 times that VM's own

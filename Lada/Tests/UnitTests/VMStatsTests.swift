@@ -548,21 +548,39 @@ final class GuestOutputCapTests: XCTestCase {
     /// A command whose task was cancelled before it launched never runs.
     func testACancelledCommandNeverStarts() async throws {
         let marker = pidFile("never")
+        // Each task waits at a gate that opens only after it was cancelled, so it reaches the
+        // runner already cancelled.
+        let (gate, open) = AsyncStream<Void>.makeStream()
         let task = Task {
-            try await CommandRunner().execute(executablePath: "/bin/sh", arguments: ["-c", "echo started > \"$0\"; sleep 20", marker.path],
-                                              environment: nil, stdinData: nil, timeoutSeconds: 30)
+            for await _ in gate { break }
+            return try await CommandRunner().execute(executablePath: "/bin/sh", arguments: ["-c", "echo started > \"$0\"; sleep 20", marker.path],
+                                                     environment: nil, stdinData: nil, timeoutSeconds: 30)
         }
         task.cancel()
+        open.finish()
         let start = Date()
-        _ = try? await task.value
+        do {
+            _ = try await task.value
+            XCTFail("a cancelled command throws")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "never launched")
+        let (streamGate, openStream) = AsyncStream<Void>.makeStream()
         let streamed = Task {
+            for await _ in streamGate { break }
             try await CommandRunner().stream(executablePath: "/bin/sh", arguments: ["-c", "echo started > \"$0\"; sleep 20", marker.path],
                                              environment: nil, onStdoutLine: { _ in }, onStderrLine: { _ in })
         }
         streamed.cancel()
-        _ = try? await streamed.value
+        openStream.finish()
+        do {
+            try await streamed.value
+            XCTFail("a cancelled stream throws")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "never launched")
     }
 
@@ -845,6 +863,23 @@ final class VMTelemetryTests: XCTestCase {
         } else { XCTFail("endpoint") }
     }
 
+    /// A read cancelled because sampling stopped isn't a failed connection: no error shown and
+    /// no wait before the next try.
+    func testACancelledReadIsNotAFailure() async throws {
+        let vm = makeVM(1)
+        vms = [vm]
+        addresses = [vm.id: "192.168.64.9"]
+        shell.thrown = CancellationError()
+        let telemetry = makeTelemetry()
+        await telemetry.tick(now: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .connecting)
+        let tries = shell.commands.count
+        shell.thrown = nil
+        await telemetry.tick(now: Date(timeIntervalSince1970: 2))
+        XCTAssertGreaterThan(shell.commands.count, tries, "no retry delay")
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .connected)
+    }
+
     func testAFailedConnectionSaysWhyAndWaitsBeforeTryingAgain() async throws {
         let vm = makeVM(1)
         vms = [vm]
@@ -1074,7 +1109,7 @@ final class VMChartsSumTests: XCTestCase {
         let b = [sample(0, 5), sample(5, 5), sample(10, 5), sample(20, 5)] // every 5 s, then a gap
         let summed = VMCharts.summed([a, b])
         let at = Dictionary(uniqueKeysWithValues: summed.map { ($0.timestamp.timeIntervalSince1970, $0.memoryUsedBytes) })
-        XCTAssertEqual(at[2], 15, "2 s after b's reading, within its 7.5 s")
+        XCTAssertEqual(at[2], 15, "2 s after b's reading, within its 6 s (7.5 s, capped)")
         XCTAssertEqual(at[16], 15, "6 s after")
         XCTAssertEqual(at[18], 10, "8 s after: more than one of b's readings missed")
     }
@@ -1085,6 +1120,19 @@ final class VMChartsSumTests: XCTestCase {
         let b = [sample(0, 5), sample(2, 5), sample(4, 5), sample(10, 5)] // every 2 s, then missed 6 and 8
         let summed = VMCharts.summed([a, b])
         XCTAssertEqual(summed.map(\.memoryUsedBytes), [15, 15, 15, 15, 10, 15], "6 bridged (one missed), 8 not")
+    }
+
+    /// A VM read only every 30 s (its readings kept failing) isn't stretched over 45 s: the
+    /// stand-in is capped at 3 sampling intervals (6 s).
+    func testASlowVMIsNotBridgedForLong() {
+        let a = stride(from: 0.0, through: 60, by: 2).map { sample($0, 10) }
+        let b = [sample(0, 5), sample(30, 5), sample(60, 5)]
+        let summed = VMCharts.summed([a, b])
+        let at = Dictionary(uniqueKeysWithValues: summed.map { ($0.timestamp.timeIntervalSince1970, $0.memoryUsedBytes) })
+        XCTAssertEqual(at[6], 15, "within 6 s")
+        XCTAssertEqual(at[8], 10, "8 s after: not current any more")
+        XCTAssertEqual(at[28], 10)
+        XCTAssertEqual(at[30], 15)
     }
 }
 

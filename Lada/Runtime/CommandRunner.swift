@@ -62,15 +62,16 @@ public actor CommandRunner: CommandExecuting {
     static let killGrace: Duration = .seconds(1)
 
     /// SIGTERM, then SIGKILL if it hasn't exited a moment later (it may ignore SIGTERM). Whether
-    /// it exited comes from its termination handler (`control.markExited()`), so a pid that was
-    /// reaped (and could be reused) is never signalled.
+    /// it exited comes from its termination handler (`control.markExited()`) and `isRunning`, so a
+    /// pid that was already reaped is very unlikely to be signalled (a narrow race remains between
+    /// the check and `kill`).
     static func stop(_ process: Process, _ control: ProcessControl) {
         guard control.launched, !control.exited else { return }
         let pid = process.processIdentifier
         process.terminate()
         Task.detached {
             try? await Task.sleep(for: killGrace)
-            if !control.exited { kill(pid, SIGKILL) }
+            if !control.exited, process.isRunning { kill(pid, SIGKILL) }
         }
     }
     /// When set, a command whose stdout and stderr together pass this many bytes is killed and

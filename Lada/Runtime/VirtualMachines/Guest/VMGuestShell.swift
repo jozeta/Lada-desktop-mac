@@ -96,6 +96,8 @@ public final class MockVMGuestShell: VMGuestShell, @unchecked Sendable {
     public var failure: String?
     /// When set, the /proc read answers this instead (e.g. a macOS guest's error).
     public var procOverride: String?
+    /// When set, every call throws this (e.g. a `CancellationError`).
+    public var thrown: Error?
     public private(set) var commands: [[String]] = []
 
     public init() {}
@@ -111,12 +113,13 @@ public final class MockVMGuestShell: VMGuestShell, @unchecked Sendable {
 
     public func run(_ endpoint: VMSSHEndpoint, _ command: [String], timeoutSeconds: TimeInterval,
                     maxOutputBytes: Int) async throws -> CommandExecutionResult {
-        let (failure, reads) = lock.withLock { () -> (String?, Int) in
+        let (failure, thrown, reads) = lock.withLock { () -> (String?, Error?, Int) in
             commands.append(command)
             caps.append(maxOutputBytes)
             if command == VMGuestProc.command { reads += 1 }
-            return (self.failure, reads)
+            return (self.failure, self.thrown, reads)
         }
+        if let thrown { throw thrown }
         if let failure { return Self.result(status: 255, stdout: "", stderr: failure) }
         if command == VMGuestProc.command {
             if let procOverride { return Self.result(status: 1, stdout: "", stderr: procOverride) }

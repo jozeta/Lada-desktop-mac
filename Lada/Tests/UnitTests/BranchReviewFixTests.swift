@@ -1066,42 +1066,82 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
     }
 
     /// A seed or status disk left after a finish (deleting failed) goes at the next scan or start.
-    func testLeftoverQuickInstallFilesAreDeletedLater() throws {
-        let (bundle, config) = try quickInstallBundle(marker: true)
+    private func markFinishedOnDisk(_ bundle: VMBundle, _ config: VMConfig) throws {
         var finished = config
         finished.installerPath = nil
         finished.quickInstallSeed = false
         try bundle.writeConfig(finished) // the settings were written, the deletes failed
-        XCTAssertNil(LiveVirtualMachineService.removeQuickInstallLeftovers(finished, bundle: bundle))
+    }
+
+    /// Leftovers of a finish are deleted at the next start, judged from the settings on disk.
+    func testLeftoverQuickInstallFilesAreDeletedAtTheNextStart() throws {
+        let (bundle, config) = try quickInstallBundle(marker: true)
+        try markFinishedOnDisk(bundle, config)
+        XCTAssertNil(LiveVirtualMachineService.removeQuickInstallLeftovers(bundle: bundle))
         XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.quickInstallStatusURL.path))
 
-        // Still in use: left alone.
-        let (active, activeConfig) = try quickInstallBundle(marker: false, name: "active")
-        XCTAssertNil(LiveVirtualMachineService.removeQuickInstallLeftovers(activeConfig, bundle: active))
+        // Still in use on disk: left alone.
+        let (active, _) = try quickInstallBundle(marker: false, name: "active")
+        XCTAssertNil(LiveVirtualMachineService.removeQuickInstallLeftovers(bundle: active))
         XCTAssertTrue(FileManager.default.fileExists(atPath: active.quickInstallSeedURL.path))
+
+        // Waiting for its image: left alone.
+        let (pending, pendingConfig) = try quickInstallBundle(marker: false, name: "pending")
+        var waiting = pendingConfig
+        waiting.installerPath = nil
+        waiting.quickInstallSeed = false
+        waiting.pendingImageID = "ubuntu-24.04"
+        try pending.writeConfig(waiting)
+        XCTAssertNil(LiveVirtualMachineService.removeQuickInstallLeftovers(bundle: pending))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pending.quickInstallSeedURL.path))
 
         // Can't be deleted: said in plain words.
         let (stuck, stuckConfig) = try quickInstallBundle(marker: true, name: "stuck")
-        var stuckFinished = stuckConfig
-        stuckFinished.installerPath = nil
-        stuckFinished.quickInstallSeed = false
+        try markFinishedOnDisk(stuck, stuckConfig)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: stuck.url.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stuck.url.path) }
-        let problem = LiveVirtualMachineService.removeQuickInstallLeftovers(stuckFinished, bundle: stuck)
-        XCTAssertNotNil(problem)
+        let problem = LiveVirtualMachineService.removeQuickInstallLeftovers(bundle: stuck)
+        XCTAssertTrue(problem?.hasPrefix(VMQuickInstallNote.leftoverPrefix) == true)
         XCTAssertTrue(problem?.contains("Quick Install volume") == true)
+    }
 
-        // The scan does it too.
-        let (scanned, scannedConfig) = try quickInstallBundle(marker: true, name: "scanned")
-        var scannedFinished = scannedConfig
-        scannedFinished.installerPath = nil
-        scannedFinished.quickInstallSeed = false
-        try scanned.writeConfig(scannedFinished)
-        let entry = VMBundleEntry(id: scannedConfig.id, url: scanned.url, config: scannedFinished, damageReason: nil,
-                                  hasSavedState: false, needsInstall: false, folderName: "scanned")
+    /// The scan never deletes anything: a seed written after it (a new Quick Install) survives.
+    func testAScanNeverDeletesQuickInstallFiles() throws {
+        let (bundle, config) = try quickInstallBundle(marker: false, name: "fresh")
+        var scannedBefore = config
+        scannedBefore.installerPath = nil
+        scannedBefore.quickInstallSeed = false // what an earlier scan saw
+        let entry = VMBundleEntry(id: config.id, url: bundle.url, config: scannedBefore, damageReason: nil,
+                                  hasSavedState: false, needsInstall: false, folderName: "fresh")
         _ = LiveVirtualMachineService.merge(entries: [entry], previous: [], liveIDs: [])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: scanned.quickInstallSeedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.quickInstallStatusURL.path))
+    }
+
+    /// A leftover note isn't carried into the next scan (the files may be gone by then).
+    func testALeftoverNoteIsNotCarriedForward() throws {
+        let (bundle, config) = try quickInstallBundle(marker: false, name: "noted")
+        try markFinishedOnDisk(bundle, config)
+        var finished = config
+        finished.installerPath = nil
+        finished.quickInstallSeed = false
+        let entry = VMBundleEntry(id: config.id, url: bundle.url, config: finished, damageReason: nil,
+                                  hasSavedState: false, needsInstall: false, folderName: "noted")
+        var old = VMSummary(entry: entry)
+        old.note = VMQuickInstallNote.leftoverPrefix + " the Quick Install volume (noted.ladavm); delete it by hand."
+        XCTAssertNil(try XCTUnwrap(LiveVirtualMachineService.merge(entries: [entry], previous: [old], liveIDs: []).first).note)
+        old.note = "Stopped with an error: x"
+        XCTAssertEqual(try XCTUnwrap(LiveVirtualMachineService.merge(entries: [entry], previous: [old], liveIDs: []).first).note,
+                       "Stopped with an error: x", "other notes stay")
+    }
+
+    /// A start's note keeps every part: what happened to the saved state and the leftover problem.
+    func testStartNotesAreJoinedNotReplaced() {
+        XCTAssertEqual(LiveVirtualMachineService.joinedNote(["Restored from the saved state.", "Låda couldn't delete x."]),
+                       "Restored from the saved state. Låda couldn't delete x.")
+        XCTAssertNil(LiveVirtualMachineService.joinedNote([nil, nil]))
+        XCTAssertEqual(LiveVirtualMachineService.joinedNote([nil, "Only this."]), "Only this.")
     }
 
     /// If the new settings can't be written, the marker and the seed stay, so nothing reruns.

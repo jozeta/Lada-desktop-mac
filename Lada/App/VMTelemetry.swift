@@ -340,6 +340,8 @@ public final class VMTelemetry: ObservableObject {
 
     private func record(_ id: UUID, _ result: Result<CommandExecutionResult, Error>, now: Date) {
         switch result {
+        case .failure(let error) where error is CancellationError:
+            return // sampling stopped: not a failed connection, and no wait before the next read
         case .failure(let error):
             guestStates[id] = .failed(VMSSHFailure(kind: .other, message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
             retryAt[id] = now.addingTimeInterval(Self.retryAfterFailure)

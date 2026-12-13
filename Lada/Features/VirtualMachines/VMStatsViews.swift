@@ -54,8 +54,9 @@ enum VMCharts {
 
     /// Guest samples of several VMs added up per reading time. A VM counts from its first reading
     /// to its last; between its readings its latest one stands in for up to 1.5 × that VM's usual
-    /// spacing (the median of its own intervals), so the total doesn't dip, but numbers older than
-    /// that aren't shown as current. `interval` is the spacing for a VM with a single reading.
+    /// spacing (the median of its own intervals), at most 3 sampling intervals, so the total
+    /// doesn't dip, but numbers older than that aren't shown as current. `interval` is the
+    /// sampling interval (`VMTelemetry.interval`).
     static func summed(_ histories: [[VMGuestSample]],
                        interval: TimeInterval = 2) -> [VMGuestSample] {
         let histories = histories.filter { !$0.isEmpty }
@@ -64,7 +65,7 @@ enum VMCharts {
             guard !gaps.isEmpty else { return interval * 1.5 }
             let middle = gaps.count / 2
             let median = gaps.count % 2 == 1 ? gaps[middle] : (gaps[middle - 1] + gaps[middle]) / 2
-            return median * 1.5
+            return min(median * 1.5, interval * 3)
         }
         let times = Set(histories.flatMap { $0.map(\.timestamp) }).sorted()
         return times.compactMap { time in
