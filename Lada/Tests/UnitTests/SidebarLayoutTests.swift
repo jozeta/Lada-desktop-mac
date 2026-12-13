@@ -11,11 +11,11 @@ final class SidebarLayoutTests: XCTestCase {
     }
 
     func testGroupsAndOrder() {
-        XCTAssertEqual(SidebarLayout.groups.map(\.title), ["Containers", "Virtual Machines", "Library", "Infrastructure", "System"])
+        XCTAssertEqual(SidebarLayout.groups.map(\.title), ["Containers", "Virtual Machines", "Infrastructure", "Library", "System"])
         XCTAssertEqual(SidebarLayout.groups[0].sections, [.overview, .containers, .images, .dockerfileEditor])
         XCTAssertEqual(SidebarLayout.groups[1].sections, [.vmOverview, .virtualMachines])
-        XCTAssertEqual(SidebarLayout.groups[2].sections, [.imageLibrary, .stacks, .vmLibrary])
-        XCTAssertEqual(SidebarLayout.groups[3].sections, [.networks, .volumes, .machines, .nodeGraph, .registries])
+        XCTAssertEqual(SidebarLayout.groups[2].sections, [.networks, .volumes, .machines, .nodeGraph, .registries])
+        XCTAssertEqual(SidebarLayout.groups[3].sections, [.imageLibrary, .stacks, .vmLibrary])
         XCTAssertEqual(SidebarLayout.groups[4].sections, [.activity, .settings])
         XCTAssertEqual(SidebarLayout.groups.filter(\.collapsible).map(\.title), ["Library"])
     }

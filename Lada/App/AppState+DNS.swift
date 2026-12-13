@@ -76,6 +76,8 @@ extension AppState {
             if let domains = try? await runtimeService.listDNSDomains() {
                 if dnsDomains != domains { dnsDomains = domains }
                 if domains.contains(name) == create {
+                    // A poll that read the list before the change must not put the old one back.
+                    noteRuntimeChanged()
                     recordActivity(category: "Runtime", title: title,
                                    detail: "DNS domain '\(name)' \(create ? "created" : "deleted").",
                                    redactedCommand: preview, outcome: .success)

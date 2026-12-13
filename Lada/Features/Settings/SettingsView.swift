@@ -359,7 +359,7 @@ public struct SettingsView: View {
                     }
 
                     Button("Re-run Prerequisite Checks") {
-                        Task { await appState.refreshAll() }
+                        Task { await appState.userRefresh() }
                     }
 
                     Button("Open Setup & Repair Wizard…") {
@@ -607,7 +607,7 @@ public struct SettingsView: View {
                     .nordicInfo("Logs every command Låda runs, with secrets removed, for troubleshooting.")
                 Toggle("Enable Simulation Mode When `container` CLI Is Not Installed", isOn: $prefs.useSimulationWhenCLIMissing)
                     .onChange(of: prefs.useSimulationWhenCLIMissing) { _, _ in
-                        Task { await appState.refreshAll() }
+                        Task { await appState.refreshAfterChange() }
                     }
                     .nordicInfo("Without the CLI, Låda shows a simulated runtime so you can explore the app. Nothing is created on your Mac.")
             }

@@ -107,8 +107,10 @@ extension AppState {
 
     /// The background poll: only `container list`, which is all the supervisor needs.
     func refreshContainerListForSupervisor() async {
+        let changesAtStart = runtimeChangeCount
         guard !isRefreshing, installation.isInstalled, systemStatus.state == .running,
-              let fresh = try? await runtimeService.listContainers(includeStopped: true) else { return }
+              let fresh = try? await runtimeService.listContainers(includeStopped: true),
+              changesAtStart == runtimeChangeCount else { return }
         assignIfChanged(\.containers, fresh)
     }
 
@@ -217,6 +219,7 @@ extension AppState {
                            redactedCommand: "container start \(id)", outcome: .failure)
         }
         supervisedStartsInFlight.remove(id)
+        noteRuntimeChanged()
         if let fresh = try? await runtimeService.listContainers(includeStopped: true) {
             assignIfChanged(\.containers, fresh)
         }

@@ -8,6 +8,8 @@ public struct VirtualMachinesView: View {
     @State private var createModel = VMWizardModel()
     /// The VM whose Configure sheet is open.
     @State private var configureID: UUID?
+    /// The VM whose Duplicate prompt is open (from the list's context menu).
+    @State private var duplicateID: UUID?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -74,6 +76,7 @@ public struct VirtualMachinesView: View {
             }
         }
         .vmConfigureSheet(appState: appState, id: $configureID)
+        .vmDuplicatePrompt(appState: appState, id: $duplicateID)
     }
 
     /// Opens the wizard with the image "Use for New VM…" chose on the VM Library page.
@@ -143,6 +146,10 @@ public struct VirtualMachinesView: View {
                 .disabled(VMSettingsFormModel.configureBlockedReason(for: vm) != nil)
                 .help(VMSettingsFormModel.configureBlockedReason(for: vm) ?? "Change this VM's settings")
                 .accessibilityIdentifier(AccessibilityID.vmListConfigure)
+            Button("Duplicate…") { duplicateID = vm.id }
+                .disabled(VMDuplicate.blockedReason(for: vm) != nil)
+                .help(VMDuplicate.blockedReason(for: vm) ?? "Copy this VM under a new name")
+                .accessibilityIdentifier(AccessibilityID.vmListDuplicate)
         }
     }
 
@@ -187,7 +194,7 @@ public struct VirtualMachinesView: View {
     private func create(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool) {
         appState.selectedVirtualMachineID = config.id
         Task {
-            await appState.performOperation(category: "Virtual Machines", title: "Create VM \(config.name)", refreshAfter: false) {
+            await VMActions.run(appState, "Create VM \(config.name)") {
                 try await appState.vmCreation.create(config, image: image, startAfterCreate: startAfterCreate)
                 // A cancelled download isn't an error: the VM waits for its image, with Retry.
                 return appState.vmCreation.activitySummary(for: config)
@@ -202,6 +209,8 @@ public struct VirtualMachinesView: View {
 enum VMActions {
     static func run(_ appState: AppState, _ title: String, _ body: () async throws -> String) async {
         await appState.performOperation(category: "Virtual Machines", title: title, refreshAfter: false, operation: body)
+        // The VM service updates its own list; what Låda measures about the VMs follows here.
+        await appState.refreshVMDiskUsage()
     }
 
     /// Installs macOS from a restore image file, or (`ipsw` nil) from the newest one Apple offers this Mac.

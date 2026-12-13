@@ -749,7 +749,7 @@ public struct StacksView: View {
                             Button("Stop") {
                                 Task {
                                     try? await appState.stopContainer(id: liveContainer.id)
-                                    await appState.refreshAll(isUserInitiated: false)
+                                    await appState.refreshAfterChange()
                                 }
                             }
                             .controlSize(.small)

@@ -8,6 +8,8 @@ struct VMOverviewView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var locateProblem: String?
     @State private var configureID: UUID?
+    /// The VM whose Duplicate prompt is open (from a row's menu).
+    @State private var duplicateID: UUID?
 
     private var service: any VirtualMachineService { appState.virtualMachines }
     private var accent: Color { NordicTheme.accent(for: appState.preferences.accentThemeChoice) }
@@ -70,6 +72,7 @@ struct VMOverviewView: View {
         .background(Color.clear)
         .accessibilityIdentifier(AccessibilityID.vmOverviewPage)
         .vmConfigureSheet(appState: appState, id: $configureID)
+        .vmDuplicatePrompt(appState: appState, id: $duplicateID)
         .task {
             service.refresh()
             appState.refreshHostCapabilities()
@@ -191,6 +194,17 @@ struct VMOverviewView: View {
         }
         .padding(.vertical, 6)
         .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("Configure…") { configureID = row.id }
+                .disabled(VMSettingsFormModel.configureBlockedReason(for: service.machine(row.id)) != nil)
+            Button("Duplicate…") { duplicateID = row.id }
+                .disabled(VMDuplicate.blockedReason(for: service.machine(row.id)) != nil)
+                .help(VMDuplicate.blockedReason(for: service.machine(row.id)) ?? "Copy \(row.name) under a new name")
+                .accessibilityIdentifier(AccessibilityID.vmOverviewDuplicate)
+            Divider()
+            Button("Open") { appState.open(.virtualMachine(row.id)) }
+        }
     }
 
     private func column(_ text: String, width: CGFloat) -> some View {

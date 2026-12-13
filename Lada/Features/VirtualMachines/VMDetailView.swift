@@ -10,8 +10,7 @@ struct VMDetailView: View {
     var onConfigure: () -> Void = {}
     @Environment(\.openWindow) private var openWindow
     @State private var showDeleteConfirm = false
-    @State private var showDuplicatePrompt = false
-    @State private var duplicateName = ""
+    @State private var duplicateID: UUID?
 
     private var service: any VirtualMachineService { appState.virtualMachines }
     private var configureBlocked: String? { VMSettingsFormModel.configureBlockedReason(for: vm) }
@@ -47,14 +46,7 @@ struct VMDetailView: View {
                  ? "Its disk and saved state go with it. You can still restore the bundle from the Trash in Finder."
                  : "Its disk goes with it. The image download keeps going and the image stays in the library.")
         }
-        .alert("Duplicate “\(vm.name)”", isPresented: $showDuplicatePrompt) {
-            TextField("Name", text: $duplicateName)
-                .accessibilityIdentifier(AccessibilityID.vmDuplicateName)
-            Button("Duplicate") { duplicate() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The copy shares unchanged disk blocks with the original (an APFS clone), so it takes almost no space at first.")
-        }
+        .vmDuplicatePrompt(appState: appState, id: $duplicateID)
     }
 
     // MARK: Header and controls
@@ -125,11 +117,9 @@ struct VMDetailView: View {
                                                             : "See the settings; stop the VM to change them"))
             .accessibilityIdentifier(AccessibilityID.vmConfigureButton)
             Menu {
-                Button("Duplicate…") {
-                    duplicateName = "\(vm.name) copy"
-                    showDuplicatePrompt = true
-                }
-                .disabled(vm.state != .stopped)
+                Button("Duplicate…") { duplicateID = vm.id }
+                .disabled(VMDuplicate.blockedReason(for: vm) != nil)
+                .help(VMDuplicate.blockedReason(for: vm) ?? "Copy this VM under a new name")
                 .accessibilityIdentifier(AccessibilityID.vmDuplicate)
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([vm.bundleURL]) }
                     .accessibilityIdentifier(AccessibilityID.vmShowInFinder)
@@ -199,17 +189,6 @@ struct VMDetailView: View {
 
     private func install(_ ipsw: URL?) {
         Task { await VMActions.installMacOS(appState: appState, vm: vm.id, name: vm.name, ipsw: ipsw) }
-    }
-
-    private func duplicate() {
-        let name = duplicateName
-        Task {
-            await VMActions.run(appState, "Duplicate VM \(vm.name)") {
-                let id = try await service.duplicate(id: vm.id, newName: name)
-                appState.selectedVirtualMachineID = id
-                return "Duplicated “\(vm.name)” as “\(name)”."
-            }
-        }
     }
 
     // MARK: Panels

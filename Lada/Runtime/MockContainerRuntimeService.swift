@@ -25,6 +25,9 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
     public var failingOperations: Set<String> = []
     /// Whether the simulated `container run --help` lists `--restart` (1.6.1 doesn't).
     public var simulatedRunHelpAdvertisesRestart = false
+    /// Runs after a list call has read its snapshot and before it returns it (by recorded name,
+    /// e.g. `listImages`), so tests can hold a refresh in flight while something else changes.
+    public var afterListSnapshot: (@Sendable (String) async -> Void)?
 
     public init(
         isInstalled: Bool = true,
@@ -432,12 +435,11 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
 
     public func listContainers(includeStopped: Bool) async throws -> [ContainerModel] {
         try record("listContainers")
-        return lock.withLock {
-            if includeStopped {
-                return simulatedContainers
-            }
-            return simulatedContainers.filter { $0.state == .running }
+        let snapshot = lock.withLock {
+            includeStopped ? simulatedContainers : simulatedContainers.filter { $0.state == .running }
         }
+        await afterListSnapshot?("listContainers")
+        return snapshot
     }
 
     public func inspectContainer(id: String) async throws -> ContainerModel {
@@ -818,7 +820,9 @@ public final class MockContainerRuntimeService: ContainerRuntimeService, @unchec
 
     public func listImages() async throws -> [ImageModel] {
         try record("listImages")
-        return lock.withLock { simulatedImages }
+        let snapshot = lock.withLock { simulatedImages }
+        await afterListSnapshot?("listImages")
+        return snapshot
     }
 
     public func inspectImage(reference: String) async throws -> ImageModel {

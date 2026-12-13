@@ -224,7 +224,7 @@ public struct MenuBarPopoverView: View {
                 Button {
                     Task {
                         try? await appState.stopContainer(id: container.id)
-                        await appState.refreshAll(isUserInitiated: false)
+                        await appState.refreshAfterChange()
                     }
                 } label: {
                     Image(systemName: "stop.fill")

@@ -472,3 +472,52 @@ final class LiveVirtualMachineFileTests: XCTestCase {
         XCTAssertNotNil(service.machine(config.id)?.config?.installerPath)
     }
 }
+
+/// Duplicate from the VM page's menu, the VM list's context menu and the VM Overview row menu.
+@MainActor
+final class VMDuplicateTests: XCTestCase {
+    private func makeState() -> (AppState, MockVirtualMachineService) {
+        let vms = MockVirtualMachineService.withSampleMachines()
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService(),
+                             virtualMachineService: vms)
+        return (state, vms)
+    }
+
+    func testOnlyAStoppedReadableVMCanBeDuplicated() throws {
+        let (_, vms) = makeState()
+        let stopped = try XCTUnwrap(vms.machines.first { $0.state == .stopped })
+        let running = try XCTUnwrap(vms.machines.first { $0.state == .running })
+        XCTAssertNil(VMDuplicate.blockedReason(for: stopped))
+        XCTAssertEqual(VMDuplicate.blockedReason(for: running), "Shut down \(running.name) to duplicate it.")
+        var damaged = stopped
+        damaged.config = nil
+        XCTAssertNotNil(VMDuplicate.blockedReason(for: damaged))
+        XCTAssertNotNil(VMDuplicate.blockedReason(for: nil))
+    }
+
+    func testSuggestedNameIsFree() {
+        XCTAssertEqual(VMDuplicate.suggestedName(for: "web", existingNames: ["web"]), "web copy")
+        XCTAssertEqual(VMDuplicate.suggestedName(for: "web", existingNames: ["web", "web copy"]), "web copy 2")
+        XCTAssertEqual(VMDuplicate.suggestedName(for: "web", existingNames: ["web", "web copy", "web copy 2"]), "web copy 3")
+    }
+
+    func testDuplicateSelectsTheCopyAndRemeasuresDiskUsage() async throws {
+        let (state, vms) = makeState()
+        let source = try XCTUnwrap(vms.machines.first { $0.state == .stopped })
+        let measured = ProbeLog()
+        state.vmBundleDiskProbe = { bundles in await measured.add(bundles.count); return Int64(bundles.count) }
+
+        await VMDuplicate.run(appState: state, id: source.id, name: "copy-of-mac")
+
+        let copy = try XCTUnwrap(vms.machines.first { $0.name == "copy-of-mac" })
+        XCTAssertEqual(state.selectedVirtualMachineID, copy.id)
+        let counts = await measured.counts
+        XCTAssertEqual(counts.last, vms.machines.count, "disk usage was not re-measured after the change")
+        XCTAssertEqual(state.vmBundleDiskBytes, Int64(vms.machines.count))
+    }
+}
+
+private actor ProbeLog {
+    private(set) var counts: [Int] = []
+    func add(_ count: Int) { counts.append(count) }
+}

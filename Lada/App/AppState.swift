@@ -65,6 +65,9 @@ public final class AppState: ObservableObject {
     /// Not published: it flips twice per poll and no view shows it, so publishing it only
     /// re-rendered the whole window.
     public private(set) var isRefreshing: Bool = false
+    /// Counts changes Låda made to the runtime. A refresh that started before a change drops its
+    /// lists (they may still hold what the change removed); see `refreshAfterChange`.
+    private(set) var runtimeChangeCount = 0
 
     // MARK: - Runtime & Prerequisite State
 
@@ -622,7 +625,7 @@ public final class AppState: ObservableObject {
             outcome.skipped = confirmed
         }
         outcome.after = try? await service.getSystemDiskUsage()
-        await refreshAll(isUserInitiated: false)
+        await refreshAfterChange()
         return outcome
     }
 
@@ -681,12 +684,13 @@ public final class AppState: ObservableObject {
         guard !isRefreshing, installation.isInstalled, systemStatus.state == .running else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        let changesAtStart = runtimeChangeCount
 
         let active = runtimeService
         async let containersTask = try? active.listContainers(includeStopped: true)
         async let statsTask = try? active.getContainerStats(ids: [])
 
-        if let c = await containersTask {
+        if let c = await containersTask, changesAtStart == runtimeChangeCount {
             assignIfChanged(\.containers, c)
         }
         if let stats = await statsTask, !stats.isEmpty {
@@ -792,10 +796,54 @@ public final class AppState: ObservableObject {
         assignIfChanged(\.vmBundleDiskBytes, await vmBundleDiskProbe(bundles))
     }
 
+    /// Marks that Låda just changed the runtime, so refreshes already in flight drop their lists.
+    func noteRuntimeChanged() {
+        runtimeChangeCount += 1
+    }
+
+    /// Refreshes after a change Låda made, so it shows at once: refreshes already in flight drop
+    /// their (older) lists, and the lists are read again now. It doesn't wait for a refresh in
+    /// flight, which may be the one that made the change (outage recovery, auto-start).
+    public func refreshAfterChange() async {
+        noteRuntimeChanged()
+        if isRefreshing {
+            await refreshInventoryLists()
+        } else {
+            await refreshAll(isUserInitiated: false)
+        }
+    }
+
+    /// The lists a change can touch, outside the refresh guard (see `refreshAfterChange`).
+    private func refreshInventoryLists() async {
+        let changesAtStart = runtimeChangeCount
+        let active = runtimeService
+        async let containersTask = try? active.listContainers(includeStopped: true)
+        async let imagesTask = try? active.listImages()
+        async let networksTask = try? active.listNetworks()
+        async let volumesTask = try? active.listVolumes()
+        async let machinesTask = try? active.listMachines()
+        async let registriesTask = try? active.listRegistries()
+        async let dfTask = try? active.getSystemDiskUsage()
+        async let builderTask = try? active.getBuilderStatus()
+        let lists = (await containersTask, await imagesTask, await networksTask,
+                     await volumesTask, await machinesTask, await registriesTask)
+        let (df, builder) = (await dfTask, await builderTask)
+        guard changesAtStart == runtimeChangeCount else { return }
+        if let c = lists.0 { assignIfChanged(\.containers, c) }
+        if let i = lists.1 { assignIfChanged(\.images, i) }
+        if let n = lists.2 { assignIfChanged(\.networks, n) }
+        if let v = lists.3 { assignIfChanged(\.volumes, v) }
+        if let m = lists.4 { assignIfChanged(\.machines, m) }
+        if let r = lists.5 { assignIfChanged(\.registries, r) }
+        if let df { assignIfChanged(\.diskUsage, df) }
+        if let builder { assignIfChanged(\.builderStatus, builder) }
+    }
+
     public func refreshAll(isUserInitiated: Bool = true) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        let changesAtStart = runtimeChangeCount
 
         let customPath = preferences.customCLIExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines)
         liveService.setCustomExecutablePath(customPath.isEmpty ? nil : customPath)
@@ -863,8 +911,20 @@ public final class AppState: ObservableObject {
             async let dnsTask = try? active.listDNSDomains()
 
             let listedContainers = await containersTask
+            let listedImages = await imagesTask
             let listedNetworks = await networksTask
+            let listedVolumes = await volumesTask
             let listedMachines = await machinesTask
+            let listedRegistries = await registriesTask
+            let listedDiskUsage = await dfTask
+            let listedDNS = await dnsTask
+            // Lists read before a change Låda made may still hold what it removed; the refresh
+            // that change triggers assigns fresh ones. A runtime that just came back up is still
+            // handled here, or its outage recovery would be missed.
+            guard changesAtStart == runtimeChangeCount || runtimeCameUp else {
+                _ = (await propsTask, await builderTask, await statsTask)
+                return
+            }
             lastInventoryComplete = listedContainers != nil && listedNetworks != nil && listedMachines != nil
             if let c = listedContainers {
                 if runtimeCameUp || supervisionSuspended {
@@ -879,18 +939,18 @@ public final class AppState: ObservableObject {
                     assignIfChanged(\.containers, c)
                 }
             }
-            if let i = await imagesTask { assignIfChanged(\.images, i) }
+            if let i = listedImages { assignIfChanged(\.images, i) }
             if let n = listedNetworks { assignIfChanged(\.networks, n) }
-            if let v = await volumesTask { assignIfChanged(\.volumes, v) }
+            if let v = listedVolumes { assignIfChanged(\.volumes, v) }
             if let m = listedMachines { assignIfChanged(\.machines, m) }
-            if let r = await registriesTask { assignIfChanged(\.registries, r) }
-            if let df = await dfTask { assignIfChanged(\.diskUsage, df) }
+            if let r = listedRegistries { assignIfChanged(\.registries, r) }
+            if let df = listedDiskUsage { assignIfChanged(\.diskUsage, df) }
             let dataRoot = installation.appRootPath ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/com.apple.container")
             assignIfChanged(\.hostDiskSpace, DiskSpaceSnapshot.read(path: dataRoot))
             assignIfChanged(\.containerDisks, Self.readContainerDisks(ids: containers.map(\.id), dataRoot: dataRoot, hostAvailable: hostDiskSpace?.availableBytes ?? 0))
             if let p = await propsTask { assignIfChanged(\.systemProperties, p) }
             if let b = await builderTask { assignIfChanged(\.builderStatus, b) }
-            if let dns = await dnsTask { assignIfChanged(\.dnsDomains, dns) }
+            if let dns = listedDNS { assignIfChanged(\.dnsDomains, dns) }
             if let stats = await statsTask {
                 ingestStatsSnapshot(stats)
             }
@@ -1228,13 +1288,7 @@ public final class AppState: ObservableObject {
         // After a failure too: a batch that failed part-way, or a command that failed after it
         // changed something, has still changed what the lists should show.
         if refreshAfter {
-            if isRefreshing {
-                if let freshContainers = try? await runtimeService.listContainers(includeStopped: true) {
-                    self.containers = freshContainers
-                }
-            } else {
-                await refreshAll(isUserInitiated: false)
-            }
+            await refreshAfterChange()
         }
     }
 

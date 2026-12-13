@@ -63,6 +63,8 @@ public enum AccessibilityID {
     public static let vmDisplay = "lada.vms.display"
     public static let vmShowInFinder = "lada.vms.showInFinder"
     public static let vmDuplicateName = "lada.vms.duplicateName"
+    public static let vmListDuplicate = "lada.vms.list.duplicate"
+    public static let vmOverviewDuplicate = "lada.vms.overview.duplicate"
     public static let vmCopyGuestCommands = "lada.vms.copyGuestCommands"
     public static let vmCreateCPUs = "lada.vms.create.cpus"
     public static let vmCreateMemory = "lada.vms.create.memory"

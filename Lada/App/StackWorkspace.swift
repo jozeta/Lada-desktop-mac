@@ -177,7 +177,7 @@ public final class StackWorkspace: ObservableObject {
         func stopIfCancelled() async -> Bool {
             guard Task.isCancelled else { return false }
             consoleLines.append("==> Cancelled. Services already started keep running.")
-            await appState.refreshAll(isUserInitiated: false)
+            await appState.refreshAfterChange()
             return true
         }
 
@@ -241,7 +241,7 @@ public final class StackWorkspace: ObservableObject {
             } catch {
                 consoleLines.append("    ✗ Could not create volume '\(vol)': \(SecretRedactor.redact(error.localizedDescription))")
                 consoleLines.append("==> Stopped before starting services. Fix the volume, then start the stack again.")
-                await appState.refreshAll(isUserInitiated: false)
+                await appState.refreshAfterChange()
                 return
             }
         }
@@ -356,7 +356,7 @@ public final class StackWorkspace: ObservableObject {
             }
         }
 
-        await appState.refreshAll(isUserInitiated: false)
+        await appState.refreshAfterChange()
         consoleLines.append("==> Stack '\(stack.projectName)' orchestration finished.")
         await refreshLogs(appState: appState)
 
@@ -425,7 +425,7 @@ public final class StackWorkspace: ObservableObject {
             consoleLines.append("==> Stopping '\(svc.containerName)'…")
             try? await appState.stopContainer(id: svc.containerName)
         }
-        await appState.refreshAll(isUserInitiated: false)
+        await appState.refreshAfterChange()
         consoleLines.append("==> Stack stopped.")
     }
 
@@ -440,7 +440,7 @@ public final class StackWorkspace: ObservableObject {
             consoleLines.append("==> Deleting '\(svc.containerName)'…")
             try? await appState.deleteContainer(id: svc.containerName, force: true)
         }
-        await appState.refreshAll(isUserInitiated: false)
+        await appState.refreshAfterChange()
         consoleLines.append("==> Stack containers deleted.")
 
         // The stack's own network goes too, like `compose down`, when Låda created it for this
@@ -455,7 +455,7 @@ public final class StackWorkspace: ObservableObject {
             } catch {
                 consoleLines.append("    ! Could not delete network '\(network.id)': \(SecretRedactor.redact(error.localizedDescription))")
             }
-            await appState.refreshAll(isUserInitiated: false)
+            await appState.refreshAfterChange()
         }
     }
 

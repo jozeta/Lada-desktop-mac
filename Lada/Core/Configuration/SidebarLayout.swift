@@ -16,9 +16,9 @@ public enum SidebarLayout {
     public static let groups: [SidebarGroup] = [
         SidebarGroup(title: "Containers", sections: [.overview, .containers, .images, .dockerfileEditor], collapsible: false),
         SidebarGroup(title: "Virtual Machines", sections: [.vmOverview, .virtualMachines], collapsible: false),
-        library,
         SidebarGroup(title: "Infrastructure",
                      sections: [.networks, .volumes, .machines, .nodeGraph, .registries], collapsible: false),
+        library,
         SidebarGroup(title: "System", sections: [.activity, .settings], collapsible: false)
     ]
 

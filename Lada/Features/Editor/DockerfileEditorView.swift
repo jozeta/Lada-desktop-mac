@@ -1077,7 +1077,7 @@ public struct DockerfileEditorView: View {
                     self.buildConsoleLines.append("==> Removing existing container '\(targetName)' before redeploying…")
                 }
                 try? await appState.deleteContainer(id: targetName, force: true)
-                await appState.refreshAll(isUserInitiated: false)
+                await appState.refreshAfterChange()
             } else if appState.hasContainerNameConflict(createReq.name) || !appState.conflictingHostPorts(for: createReq.publishedPorts).isEmpty {
                 let resolved = appState.resolveCreateRequestConflicts(createReq)
                 await MainActor.run {

@@ -120,7 +120,7 @@ public struct SetupWizardView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(NordicTheme.secondaryText)
                         .onChange(of: appState.preferences.useSimulationWhenCLIMissing) { _, _ in
-                            Task { await appState.refreshAll(isUserInitiated: true) }
+                            Task { await appState.refreshAfterChange() }
                         }
                 }
 

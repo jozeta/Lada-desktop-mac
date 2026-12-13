@@ -6,6 +6,25 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.25.3] - 2026-12-13
+
+### Fixed
+
+- A deleted image leaves the Images list at once: a background refresh that was running during the
+  delete could keep the old list, so the image stayed until the next full refresh and deleting it
+  again failed
+- Every change Låda makes (containers, images, volumes, networks, container machines, registries,
+  stacks, DNS domains, Reclaim Space, Settings' simulation switch) refreshes the lists once it's
+  done, and a refresh that started before the change no longer puts back an older list
+- VM create, duplicate, delete and install re-measure the disk space VMs take on VM Overview
+  instead of waiting for the next full refresh
+
+### Changed
+
+- Sidebar: the Infrastructure group comes before Library
+- Duplicate… is also in the Virtual Machines list's right-click menu and on each VM Overview
+  row's right-click menu, suggests a name no other VM has, and says why it's unavailable
+
 ## [1.25.2] - 2026-12-13
 
 ### Fixed
