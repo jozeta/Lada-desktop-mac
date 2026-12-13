@@ -13,8 +13,6 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private let root: URL
     @ObservationIgnored private var instances: [UUID: VZVirtualMachine] = [:]
     @ObservationIgnored private var delegates: [UUID: VMDelegateProxy] = [:]
-    /// VMs Låda asked to shut down: their guest stopping isn't an installer finishing.
-    @ObservationIgnored private var stopRequested: Set<UUID> = []
     @ObservationIgnored public var onNetworkLost: (@MainActor (UUID, String) -> Void)?
     @ObservationIgnored private var hasScanned = false
     @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
@@ -364,7 +362,6 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             throw VMErrors.failure("“\(vm.name)” can't be asked to shut down right now.", remedy: "Use Force Stop.")
         }
         try machine.requestStop()
-        stopRequested.insert(id)
         update(id) { $0.state = .stopping }
     }
 
@@ -386,26 +383,28 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     private func guestStopped(_ id: UUID, error: Error?) {
-        let requested = stopRequested.remove(id) != nil
         release(id)
-        if let error {
-            update(id) { $0.note = "Stopped with an error: \(error.localizedDescription)" }
-        }
-        if let config = machine(id)?.config, Self.finishesQuickInstall(config, error: error, stopRequested: requested) {
+        let errorNote = error.map { "Stopped with an error: \($0.localizedDescription)" }
+        if let errorNote { update(id) { $0.note = errorNote } }
+        guard let config = machine(id)?.config, config.kind == .linux, config.quickInstallSeed else { return }
+        let finished = QuickInstallStatusDisk.isFinished(at: bundle(id).quickInstallStatusURL, vmID: id)
+        if Self.finishesQuickInstall(config, markerFound: finished) {
             do {
                 try finishInstallation(id, config: config)
                 update(id) { $0.note = "Installation finished: the installer and the Quick Install volume are detached." }
             } catch {
                 update(id) { $0.note = "Couldn't detach the installer: \(error.localizedDescription)" }
             }
+        } else {
+            update(id) { $0.note = [errorNote, VMQuickInstallNote.stoppedEarly].compactMap { $0 }.joined(separator: " ") }
         }
     }
 
-    /// Quick Install's configs power the VM off at the end of the installation, so a guest that
-    /// powers itself off (not a shutdown Låda asked for, not an error) while the seed is attached
-    /// has finished installing.
-    nonisolated static func finishesQuickInstall(_ config: VMConfig, error: Error?, stopRequested: Bool) -> Bool {
-        config.kind == .linux && config.quickInstallSeed && error == nil && !stopRequested
+    /// A Quick Install is finished only when its installer wrote the completion marker
+    /// (`QuickInstallStatusDisk`) as its last step: a guest power-off alone can also be a failed
+    /// or cancelled installer, and detaching the installer then would leave an empty disk.
+    nonisolated static func finishesQuickInstall(_ config: VMConfig, markerFound: Bool) -> Bool {
+        config.kind == .linux && config.quickInstallSeed && markerFound
     }
 
     /// Detaches the installer and deletes the Quick Install volume (it holds the password hash).
@@ -414,6 +413,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         if FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path) {
             try FileManager.default.removeItem(at: bundle.quickInstallSeedURL)
         }
+        try? FileManager.default.removeItem(at: bundle.quickInstallStatusURL)
         var changed = config
         changed.installerPath = nil
         changed.quickInstallSeed = false
@@ -438,7 +438,6 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     /// Drops the instance and marks the VM stopped.
     private func release(_ id: UUID) {
-        stopRequested.remove(id)
         instances[id]?.delegate = nil
         instances[id] = nil
         delegates[id] = nil
@@ -537,6 +536,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             if FileManager.default.fileExists(atPath: target.quickInstallSeedURL.path) {
                 try FileManager.default.removeItem(at: target.quickInstallSeedURL)
             }
+            try? FileManager.default.removeItem(at: target.quickInstallStatusURL)
             if copy.kind == .macOS, !vm.needsInstall {
                 try VZMacMachineIdentifier().dataRepresentation.write(to: target.machineIdentifierURL, options: .atomic)
             }

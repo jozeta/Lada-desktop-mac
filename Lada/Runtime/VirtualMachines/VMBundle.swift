@@ -314,6 +314,12 @@ public enum VMState: Sendable, Hashable {
     }
 }
 
+/// What a stopped Quick Install says.
+public enum VMQuickInstallNote {
+    /// The guest stopped without the installer's completion marker: installer and seed stay attached.
+    public static let stoppedEarly = "The installer stopped before finishing. Start the installer again, or click Finish Installation if Linux is installed."
+}
+
 /// Why a VM is waiting for its image, when the download didn't say more.
 public enum VMPendingReason {
     /// Låda quit (or the VM list was read) while the download wasn't running.
@@ -419,6 +425,19 @@ public struct VMBundle: Sendable {
     /// Quick Install's config volume (mode 0600; holds the new user's password hash). Deleted when
     /// the installation finishes and before the bundle goes to the Trash.
     public var quickInstallSeedURL: URL { url.appendingPathComponent("QuickInstallSeed.iso") }
+    /// The writable disk the installer marks when it finished (`QuickInstallStatusDisk`).
+    public var quickInstallStatusURL: URL { url.appendingPathComponent("QuickInstallStatus.img") }
+
+    /// Removes `.quick-install-*` staging folders an older Låda left in the bundle when it stopped
+    /// while writing a seed (they hold the password hash). Seeds are staged outside the bundle now,
+    /// so any such folder is a leftover.
+    func removeQuickInstallStagingFolders() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(atPath: url.path) else { return }
+        for name in items where name.hasPrefix(".quick-install-") {
+            try? fm.removeItem(at: url.appendingPathComponent(name))
+        }
+    }
     /// The guest's serial console output, when `serialLog` is on (size-capped).
     public var consoleLogURL: URL { url.appendingPathComponent("console.log") }
     /// One folder per snapshot (`<UUID>/`) and the tree, `snapshots.json`.
@@ -551,6 +570,12 @@ public enum VMBundleScanner {
             seen.insert(id)
 
             var config = try? bundle.readConfig()
+            // Set before the seed is written: a VM whose seed never got there boots its installer
+            // without one (the user installs by hand) instead of refusing to start.
+            if config?.quickInstallSeed == true, !fm.fileExists(atPath: bundle.quickInstallSeedURL.path) {
+                config?.quickInstallSeed = false
+            }
+            bundle.removeQuickInstallStagingFolders()
             var reason: String?
             if config == nil {
                 reason = fm.fileExists(atPath: bundle.configURL.path)

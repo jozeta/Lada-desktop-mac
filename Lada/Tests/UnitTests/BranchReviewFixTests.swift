@@ -976,3 +976,237 @@ final class ComposeInternalNetworkTests: XCTestCase {
         XCTAssertFalse(mock.recordedOperations.contains { $0.hasPrefix("createNetwork:") }, "\(work.consoleLines)")
     }
 }
+
+// MARK: - Quick Install review: completion marker, reserved names, profiles, staging
+
+private let qiHash = "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1"
+private let qiKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGZha2VrZXlmYWtla2V5ZmFrZWtleWZha2VrZXk lada@mac" // secret-scan:allow
+private let qiVMID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+private let qiDefaults = QuickInstallHostDefaults(timeZone: "UTC", locale: "en_US.UTF-8", keyboard: "us")
+
+private func qiSeedText(_ profile: QuickInstallProfile) throws -> String {
+    let request = QuickInstallRequest(vmID: qiVMID, vmName: "web", username: "zeta", passwordHash: qiHash,
+                                      ladaPublicKey: qiKey, profile: profile)
+    return try QuickInstallGenerator.seed(for: request, defaults: qiDefaults).files[0].contents
+}
+
+/// I1: only the installer's own completion marker finishes a Quick Install.
+final class QuickInstallCompletionMarkerTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-qi-status-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: folder) }
+
+    func testAGuestStopWithoutTheMarkerKeepsTheInstaller() {
+        var config = VMConfigTests.linux()
+        config.quickInstallSeed = true
+        XCTAssertTrue(LiveVirtualMachineService.finishesQuickInstall(config, markerFound: true))
+        XCTAssertFalse(LiveVirtualMachineService.finishesQuickInstall(config, markerFound: false))
+        config.quickInstallSeed = false
+        XCTAssertFalse(LiveVirtualMachineService.finishesQuickInstall(config, markerFound: true))
+    }
+
+    func testTheStatusDiskStartsWaitingAndReadsTheMarker() throws {
+        let url = folder.appendingPathComponent("QuickInstallStatus.img")
+        try QuickInstallStatusDisk.prepare(at: url)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual((attributes[.size] as? NSNumber)?.intValue, QuickInstallStatusDisk.size)
+        XCTAssertTrue(try Data(contentsOf: url).starts(with: Data("LADA-QI-WAITING\n".utf8)))
+        XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: url, vmID: qiVMID))
+
+        // What the guest's command writes: the marker over the first bytes, the rest untouched.
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: Data("LADA-QI-DONE-\(qiVMID.uuidString.lowercased())\n".utf8))
+        try handle.close()
+        XCTAssertTrue(QuickInstallStatusDisk.isFinished(at: url, vmID: qiVMID))
+        XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: url, vmID: UUID()), "another VM's marker doesn't count")
+        try QuickInstallStatusDisk.prepare(at: url)
+        XCTAssertTrue(QuickInstallStatusDisk.isFinished(at: url, vmID: qiVMID), "an existing disk is left as it is")
+        XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: folder.appendingPathComponent("missing.img"), vmID: qiVMID))
+    }
+
+    func testTheGuestCommandIsPlainAndNamesTheVM() {
+        let command = QuickInstallStatusDisk.guestCommand(vmID: qiVMID)
+        XCTAssertTrue(command.contains("LADA-QI-WAITING"))
+        XCTAssertTrue(command.contains("echo LADA-QI-DONE-11111111-2222-3333-4444-555555555555 |"))
+        XCTAssertFalse(command.contains("'"), "fits a YAML single-quoted string")
+        XCTAssertFalse(command.contains("\n"))
+    }
+
+    func testAutoinstallWritesTheMarkerLast() throws {
+        let text = try qiSeedText(QuickInstallProfile.builtIn(.autoinstall))
+        XCTAssertTrue(text.hasSuffix("  late-commands:\n    - '\(QuickInstallStatusDisk.guestCommand(vmID: qiVMID))'\n"), text)
+    }
+
+    func testAutoinstallAddsTheMarkerAfterTheProfilesLateCommands() throws {
+        var profile = QuickInstallProfile.builtIn(.autoinstall)
+        profile.extraConfig = "late-commands:\n    - echo one\n    - |\n      echo two\n# note\napt:\n  geoip: false\n"
+        let text = try qiSeedText(profile)
+        XCTAssertEqual(text.components(separatedBy: "late-commands:").count, 2, "one late-commands key")
+        XCTAssertTrue(text.contains("""
+          late-commands:
+              - echo one
+              - |
+                echo two
+              - '\(QuickInstallStatusDisk.guestCommand(vmID: qiVMID))'
+          # note
+          apt:
+        """), text)
+    }
+
+    func testLateCommandsMustBeABlockList() {
+        XCTAssertNotNil(QuickInstallValidation.extraConfigProblem("late-commands: [echo one]", type: .autoinstall))
+        XCTAssertNotNil(QuickInstallValidation.extraConfigProblem("late-commands:\n  [echo one]", type: .autoinstall))
+        XCTAssertNil(QuickInstallValidation.extraConfigProblem("late-commands: # mine\n  - echo one", type: .autoinstall))
+    }
+
+    func testKickstartWritesTheMarkerInALastNoChrootPost() throws {
+        var profile = QuickInstallProfile.builtIn(.kickstart)
+        profile.extraConfig = "%post\necho hi\n%end\n"
+        let text = try qiSeedText(profile)
+        XCTAssertTrue(text.hasSuffix("%post\necho hi\n%end\n%post --nochroot\n\(QuickInstallStatusDisk.guestCommand(vmID: qiVMID))\n%end\n"), text)
+    }
+}
+
+/// I3: names the installer or a system service already uses are refused.
+final class QuickInstallReservedUsernameTests: XCTestCase {
+    func testSystemAndReservedNamesAreRefused() {
+        for name in ["admin", "daemon", "bin", "www-data", "nobody", "nogroup", "sshd", "sudo", "wheel", "adm", "lxd",
+                     "systemd-network", "systemd-anything", "messagebus", "polkitd", "halt"] {
+            XCTAssertNotNil(QuickInstallValidation.usernameProblem(name), name)
+        }
+        XCTAssertEqual(QuickInstallValidation.usernameProblem("root"), "Choose a username other than root.")
+        XCTAssertEqual(QuickInstallValidation.usernameProblem("admin"), "“admin” is reserved for the system; choose another username.")
+        for name in ["zeta", "dev", "admin2", "systemd"] {
+            XCTAssertNil(QuickInstallValidation.usernameProblem(name), name)
+        }
+    }
+}
+
+/// N3–N5: package groups only for kickstart; failed writes change nothing; Duplicate copies the edits.
+final class QuickInstallProfileStoreFixTests: XCTestCase {
+    func testPackageGroupsOnlyForKickstart() {
+        var profile = QuickInstallProfile.builtIn(.autoinstall)
+        profile.extraPackages = ["@^minimal-environment"]
+        XCTAssertNotNil(QuickInstallValidation.profileProblem(profile))
+        profile.extraPackages = ["@core"]
+        XCTAssertNotNil(QuickInstallValidation.profileProblem(profile))
+        profile.extraPackages = ["htop"]
+        XCTAssertNil(QuickInstallValidation.profileProblem(profile))
+        var kickstart = QuickInstallProfile.builtIn(.kickstart)
+        kickstart.extraPackages = ["@^minimal-environment", "@core", "htop"]
+        XCTAssertNil(QuickInstallValidation.profileProblem(kickstart))
+    }
+
+    func testAFailedWriteChangesNothing() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-qi-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = QuickInstallProfileStore(fileURL: folder.appendingPathComponent("p.json"))
+        let added = try store.add(name: "Lab", type: .kickstart)
+        try store.setDefault(added.id, for: .kickstart)
+        let before = store.profiles
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        var edited = added
+        edited.name = "Renamed"
+        XCTAssertThrowsError(try store.save(edited))
+        XCTAssertThrowsError(try store.add(name: "Other", type: .autoinstall))
+        XCTAssertThrowsError(try store.duplicate(added.id))
+        XCTAssertThrowsError(try store.reset(QuickInstallProfile.ubuntuID))
+        XCTAssertThrowsError(try store.delete(added.id))
+        XCTAssertEqual(store.profiles, before)
+        XCTAssertEqual(store.defaultProfile(for: .kickstart).id, added.id)
+    }
+
+    func testDuplicateCanCopyTheEditedFields() throws {
+        let store = QuickInstallProfileStore(fileURL: nil)
+        let added = try store.add(name: "Lab", type: .kickstart)
+        var edited = added
+        edited.hostnamePattern = "lab-{name}"
+        edited.extraPackages = ["htop"]
+        let copy = try store.duplicate(added.id, using: edited)
+        XCTAssertEqual(copy.name, "Lab copy")
+        XCTAssertEqual(copy.extraPackages, ["htop"])
+        XCTAssertEqual(store.profile(copy.id)?.hostnamePattern, edited.hostnamePattern)
+        XCTAssertEqual(store.profile(added.id)?.extraPackages, [], "the original keeps its saved settings")
+    }
+
+    func testRowsAndConfirmationsHaveIdentifiers() {
+        let id = UUID()
+        XCTAssertEqual(AccessibilityID.quickInstallProfileRow(id), "lada.settings.quickInstall.profile.\(id.uuidString)")
+        XCTAssertNotEqual(AccessibilityID.quickInstallDiscardChanges, AccessibilityID.quickInstallConfirmDelete)
+        XCTAssertNotEqual(AccessibilityID.quickInstallConfirmDelete, AccessibilityID.quickInstallDelete)
+    }
+}
+
+private final class StagingRecorder: CommandExecuting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sourcePaths: [String] = []
+    var sources: [String] { lock.withLock { sourcePaths } }
+
+    func execute(executablePath: String, arguments: [String], environment: [String: String]?, stdinData: Data?,
+                 timeoutSeconds: TimeInterval?) async throws -> CommandExecutionResult {
+        lock.withLock { sourcePaths.append(arguments[arguments.count - 1]) }
+        FileManager.default.createFile(atPath: arguments[arguments.count - 2], contents: Data("iso".utf8))
+        return CommandExecutionResult(executablePath: executablePath, redactedCommand: "", exitStatus: 0, stdout: "",
+                                      stderr: "", durationMs: 1)
+    }
+
+    func stream(executablePath: String, arguments: [String], environment: [String: String]?,
+                onStdoutLine: @escaping @Sendable (String) -> Void, onStderrLine: @escaping @Sendable (String) -> Void) async throws -> CommandExecutionResult {
+        try await execute(executablePath: executablePath, arguments: arguments, environment: environment, stdinData: nil, timeoutSeconds: nil)
+    }
+}
+
+/// N1, N2: a seed that was never written doesn't make the VM unstartable; the hash is never staged in the bundle.
+final class QuickInstallSeedLifecycleTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("lada-qi-scan-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+
+    private func makeBundle() throws -> VMBundle {
+        var config = VMConfigTests.linux(name: "qi")
+        config.quickInstallSeed = true
+        let bundle = VMBundle(url: VMBundle.url(for: config.id, in: root))
+        try bundle.create(config)
+        try VMBundle.createSparseDisk(at: bundle.diskURL, sizeGB: config.diskGB)
+        return bundle
+    }
+
+    func testAMissingSeedIsntExpected() throws {
+        let bundle = try makeBundle()
+        XCTAssertEqual(VMBundleScanner.scan(root: root).first?.config?.quickInstallSeed, false)
+        FileManager.default.createFile(atPath: bundle.quickInstallSeedURL.path, contents: Data("iso".utf8))
+        XCTAssertEqual(VMBundleScanner.scan(root: root).first?.config?.quickInstallSeed, true)
+    }
+
+    func testOldStagingFoldersAreSwept() throws {
+        let bundle = try makeBundle()
+        let staging = bundle.url.appendingPathComponent(".quick-install-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging.appendingPathComponent("files"), withIntermediateDirectories: true)
+        _ = VMBundleScanner.scan(root: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+    }
+
+    func testTheSeedIsStagedOutsideTheBundle() async throws {
+        let bundle = try makeBundle()
+        let runner = StagingRecorder()
+        let seed = QuickInstallSeed(label: "CIDATA", files: [.init(name: "user-data", contents: "x\n")])
+        try await LiveSeedVolumeBuilder(runner: runner).build(seed, to: bundle.quickInstallSeedURL)
+        let source = try XCTUnwrap(runner.sources.first)
+        XCTAssertFalse(source.hasPrefix(bundle.url.path), source)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: URL(fileURLWithPath: source).deletingLastPathComponent().path),
+                       "the staging folder is removed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path))
+    }
+}

@@ -7,7 +7,8 @@ public protocol SeedVolumeBuilding: Sendable {
 }
 
 /// Builds the volume with `hdiutil makehybrid` through `CommandRunner` (no shell). The files are
-/// written into a 0700 staging folder next to `output`, mode 0600, and the folder is removed
+/// written into a 0700 staging folder in this user's private temporary folder (never in the VM's
+/// bundle, which Delete trashes and Duplicate copies), mode 0600, and the folder is removed
 /// whatever happens; the image is moved into place only once it is 0600.
 public struct LiveSeedVolumeBuilder: SeedVolumeBuilding {
     public static let hdiutil = "/usr/bin/hdiutil"
@@ -28,7 +29,7 @@ public struct LiveSeedVolumeBuilder: SeedVolumeBuilding {
             throw QuickInstallProblem("The Quick Install volume has an unexpected label or file name.")
         }
         let fm = FileManager.default
-        let staging = output.deletingLastPathComponent().appendingPathComponent(".quick-install-\(UUID().uuidString)", isDirectory: true)
+        let staging = fm.temporaryDirectory.appendingPathComponent("lada-quick-install-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
         let source = staging.appendingPathComponent("files", isDirectory: true)

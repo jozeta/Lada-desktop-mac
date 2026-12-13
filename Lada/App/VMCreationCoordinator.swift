@@ -55,6 +55,8 @@ final class VMCreationCoordinator {
         do {
             guard let vm = vms.machine(config.id) else { throw VMErrors.failure("The new virtual machine disappeared.") }
             try await seedBuilder.build(quickInstall, to: VMBundle(url: vm.bundleURL).quickInstallSeedURL)
+            // A scan expects the seed only once it is there (a crash before leaves a plain installer VM).
+            vms.refresh()
         } catch {
             try? await vms.delete(id: config.id)
             throw error

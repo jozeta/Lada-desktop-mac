@@ -256,6 +256,11 @@ public enum VMConfigurationBuilder {
                 }
                 let seed = try VZDiskImageStorageDeviceAttachment(url: bundle.quickInstallSeedURL, readOnly: true)
                 storage.append(VZUSBMassStorageDeviceConfiguration(attachment: seed))
+                // Writable, flushed on every write: the installer's last step marks it (`QuickInstallStatusDisk`).
+                try QuickInstallStatusDisk.prepare(at: bundle.quickInstallStatusURL)
+                let status = try VZDiskImageStorageDeviceAttachment(url: bundle.quickInstallStatusURL, readOnly: false,
+                                                                    cachingMode: .uncached, synchronizationMode: .full)
+                storage.append(VZUSBMassStorageDeviceConfiguration(attachment: status))
             }
 
             let graphics = VZVirtioGraphicsDeviceConfiguration()

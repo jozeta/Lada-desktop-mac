@@ -350,6 +350,7 @@ final class QuickInstallGeneratorTests: XCTestCase {
             - "htop"
           late-commands:
             - echo done > /target/root/lada-done
+            - '\(QuickInstallStatusDisk.guestCommand(vmID: vmID))'
 
         """)
     }
@@ -387,6 +388,9 @@ final class QuickInstallGeneratorTests: XCTestCase {
         %end
         %post
         echo hi > /root/hi
+        %end
+        %post --nochroot
+        \(QuickInstallStatusDisk.guestCommand(vmID: vmID))
         %end
 
         """)
@@ -513,15 +517,12 @@ final class QuickInstallSeedVolumeTests: XCTestCase {
         XCTAssertTrue(edited.keepingManagedFields(of: current).quickInstallSeed, "Låda manages the seed")
     }
 
-    /// The installer powers the VM off when it's done; that (not a shutdown Låda asked for) finishes the install.
+    /// Only the installer's completion marker finishes the install (QuickInstallCompletionMarkerTests).
     func testGuestPowerOffFinishesTheInstallation() {
         var config = VMConfigTests.linux()
         config.quickInstallSeed = true
-        XCTAssertTrue(LiveVirtualMachineService.finishesQuickInstall(config, error: nil, stopRequested: false))
-        XCTAssertFalse(LiveVirtualMachineService.finishesQuickInstall(config, error: nil, stopRequested: true))
-        XCTAssertFalse(LiveVirtualMachineService.finishesQuickInstall(config, error: VMErrors.failure("x"), stopRequested: false))
-        config.quickInstallSeed = false
-        XCTAssertFalse(LiveVirtualMachineService.finishesQuickInstall(config, error: nil, stopRequested: false))
+        XCTAssertTrue(LiveVirtualMachineService.finishesQuickInstall(config, markerFound: true))
+        XCTAssertFalse(LiveVirtualMachineService.finishesQuickInstall(config, markerFound: false))
     }
 }
 

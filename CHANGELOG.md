@@ -6,6 +6,28 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.1] - 2026-12-13
+
+### Fixed
+
+- Quick Install detaches the installer only when the installation really finished: the installer's
+  last step (autoinstall `late-commands`, a kickstart `%post --nochroot`) writes a marker to a small
+  status disk Låda attaches next to the seed. A VM that powers off without it (a failed or
+  cancelled installer) keeps its installer and Quick Install volume, says "The installer stopped
+  before finishing" and offers Start Installer Again and Finish Installation
+- Quick Install refuses reserved usernames: Subiquity's list (admin and Debian's base-passwd
+  users and groups), Fedora's `setup` users and groups (wheel, halt, …), common service users
+  and every `systemd-` name
+- A VM whose Quick Install volume was never written (Låda stopped while creating it) starts its
+  installer normally instead of refusing to start
+- The Quick Install files are staged in a private temporary folder, never in the VM's folder;
+  staging folders an older version left behind are removed
+- Package groups (`@core`, `@^environment`) are accepted for kickstart profiles only
+- A profile change that can't be written is undone instead of showing as saved
+- Settings → Quick Install: New Profile asks before dropping unsaved changes, Duplicate copies the
+  fields as edited, and profile rows, Discard Changes and the Delete confirmation have
+  accessibility identifiers
+
 ## [1.34.0] - 2026-12-13
 
 ### Added

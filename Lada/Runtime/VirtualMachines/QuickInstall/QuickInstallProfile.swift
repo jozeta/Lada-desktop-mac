@@ -140,15 +140,16 @@ public final class QuickInstallProfileStore {
         if let problem = QuickInstallValidation.profileProblem(profile) { throw StoreProblem(errorDescription: problem) }
         var changed = profile
         changed.name = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
-            changed.isBuiltIn = profiles[index].isBuiltIn
-            changed.type = profiles[index].type
-            profiles[index] = changed
-        } else {
-            changed.isBuiltIn = false
-            profiles.append(changed)
+        try changing {
+            if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
+                changed.isBuiltIn = profiles[index].isBuiltIn
+                changed.type = profiles[index].type
+                profiles[index] = changed
+            } else {
+                changed.isBuiltIn = false
+                profiles.append(changed)
+            }
         }
-        try write()
     }
 
     @discardableResult
@@ -161,9 +162,12 @@ public final class QuickInstallProfileStore {
         return profile
     }
 
+    /// `using`: the profile's fields as edited (not saved yet), copied instead of the saved ones.
     @discardableResult
-    public func duplicate(_ id: UUID) throws -> QuickInstallProfile {
-        guard var copy = profile(id) else { throw StoreProblem(errorDescription: "That profile no longer exists.") }
+    public func duplicate(_ id: UUID, using edited: QuickInstallProfile? = nil) throws -> QuickInstallProfile {
+        guard let saved = profile(id) else { throw StoreProblem(errorDescription: "That profile no longer exists.") }
+        var copy = edited ?? saved
+        copy.type = saved.type
         copy.id = UUID()
         copy.isBuiltIn = false
         var name = "\(copy.name) copy"
@@ -183,16 +187,16 @@ public final class QuickInstallProfileStore {
               let index = profiles.firstIndex(where: { $0.id == id }) else {
             throw StoreProblem(errorDescription: "Only built-in profiles can be reset.")
         }
-        profiles[index] = QuickInstallProfile.builtIn(type)
-        try write()
+        try changing { profiles[index] = QuickInstallProfile.builtIn(type) }
     }
 
     public func delete(_ id: UUID) throws {
         guard let profile = profile(id) else { return }
         guard !profile.isBuiltIn else { throw StoreProblem(errorDescription: "Built-in profiles can't be deleted; reset them instead.") }
-        profiles.removeAll { $0.id == id }
-        for (type, chosen) in defaults where chosen == id { defaults[type] = nil }
-        try write()
+        try changing {
+            profiles.removeAll { $0.id == id }
+            for (type, chosen) in defaults where chosen == id { defaults[type] = nil }
+        }
     }
 
     public func setDefault(_ id: UUID, for type: QuickInstallType) throws {
@@ -207,6 +211,16 @@ public final class QuickInstallProfileStore {
         let previous = customImageTypes[id]
         customImageTypes[id] = type
         do { try write() } catch { customImageTypes[id] = previous; throw error }
+    }
+
+    /// Applies `change` and writes; when the write fails, everything is put back as it was.
+    private func changing(_ change: () -> Void) throws {
+        let saved = (profiles, defaults, customImageTypes)
+        change()
+        do { try write() } catch {
+            (profiles, defaults, customImageTypes) = saved
+            throw error
+        }
     }
 
     private func write() throws {

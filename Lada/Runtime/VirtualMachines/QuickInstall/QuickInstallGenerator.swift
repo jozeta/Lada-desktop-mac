@@ -64,6 +64,7 @@ public enum QuickInstallValidation {
         guard matches(username, "[a-z_][a-z0-9_-]{0,31}") else {
             return "A username starts with a lowercase letter or _, and has up to 32 lowercase letters, digits, - or _."
         }
+        if QuickInstallReservedNames.contains(username) { return "“\(username)” is reserved for the system; choose another username." }
         return nil
     }
 
@@ -94,7 +95,9 @@ public enum QuickInstallValidation {
     }
 
     static let keyPattern = "(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\\.com|sk-ecdsa-sha2-nistp256@openssh\\.com) [A-Za-z0-9+/]{16,}={0,3}( [A-Za-z0-9@._+-]{1,100})?"
-    static let packagePattern = "(@\\^?)?[A-Za-z0-9][A-Za-z0-9._+:-]{0,127}"
+    static let packagePattern = "[A-Za-z0-9][A-Za-z0-9._+:-]{0,127}"
+    /// Kickstart also takes groups (`@core`) and environments (`@^minimal-environment`); apt doesn't.
+    static let kickstartPackagePattern = "(@\\^?)?" + packagePattern
 
     /// Autoinstall keys Låda writes itself (an extra config can't set them again) and the ones it may add.
     static let generatedAutoinstallKeys: Set<String> = [
@@ -135,7 +138,8 @@ public enum QuickInstallValidation {
         for key in profile.authorizedKeys where !matches(key, keyPattern) {
             return "“\(key.prefix(40))” isn't one line of an authorized_keys file (type, key and an optional plain comment)."
         }
-        for package in profile.extraPackages where !matches(package, packagePattern) {
+        let packages = profile.type == .kickstart ? kickstartPackagePattern : packagePattern
+        for package in profile.extraPackages where !matches(package, packages) {
             return "“\(package.prefix(40))” isn't a package name."
         }
         return extraConfigProblem(profile.extraConfig, type: profile.type)
@@ -154,6 +158,8 @@ public enum QuickInstallValidation {
         return String(key)
     }
 
+    static let lateCommandsListProblem = "Write late-commands as a list, one “- command” per line (Låda adds its own last)."
+
     /// Autoinstall: YAML mapping keys under `autoinstall:` (no tabs, no documents, no keys Låda
     /// writes). Kickstart: plain lines, sections closed with %end.
     static func extraConfigProblem(_ text: String, type: QuickInstallType) -> String? {
@@ -163,12 +169,17 @@ public enum QuickInstallValidation {
         case .autoinstall:
             var seen = Set<String>()
             var sawKey = false
+            var expectLateCommandItem = false
             for line in lines {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
                 if line.hasPrefix("---") || line.hasPrefix("...") { return "The extra config can't start a new YAML document." }
                 if line.first == " " {
                     if !sawKey { return "The extra config starts indented; start with an autoinstall key such as late-commands:." }
+                    if expectLateCommandItem {
+                        guard trimmed.hasPrefix("-") else { return lateCommandsListProblem }
+                        expectLateCommandItem = false
+                    }
                     // Låda's own keys are refused at every depth, so no YAML trick (a flow
                     // mapping, a quoted or explicit key) can put one next to Låda's.
                     if let key = generatedKey(in: trimmed) {
@@ -184,6 +195,13 @@ public enum QuickInstallValidation {
                 guard extraAutoinstallKeys.contains(key) else { return "“\(key)” isn't an autoinstall key Låda passes on." }
                 guard seen.insert(key).inserted else { return "“\(key)” is set twice in the extra config." }
                 sawKey = true
+                // Låda adds its completion marker as the last late command, so they must be a block list.
+                if key == "late-commands" {
+                    let inline = line.dropFirst("late-commands:".count).trimmingCharacters(in: .whitespaces)
+                    if !inline.isEmpty && !inline.hasPrefix("#") { return lateCommandsListProblem }
+                    expectLateCommandItem = true
+                }
+                continue
             }
         case .kickstart:
             var open: String?
@@ -284,7 +302,7 @@ public enum QuickInstallGenerator {
             lines.append("  packages:")
             lines += profile.extraPackages.map { "    - \"\($0)\"" }
         }
-        lines += extraLines(profile.extraConfig).map { $0.isEmpty ? "" : "  " + $0 }
+        lines += withCompletionMarker(extraLines(profile.extraConfig), vmID: request.vmID).map { $0.isEmpty ? "" : "  " + $0 }
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -328,7 +346,34 @@ public enum QuickInstallGenerator {
             lines.append("%end")
         }
         lines += extraLines(profile.extraConfig)
+        // Last, after the profile's own sections: only an installation that got this far is finished.
+        lines += ["%post --nochroot", QuickInstallStatusDisk.guestCommand(vmID: request.vmID), "%end"]
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The autoinstall extra config with Låda's completion marker as the last late command: added
+    /// to the profile's own `late-commands` list (validated as a block list), or as a new key.
+    static func withCompletionMarker(_ extra: [String], vmID: UUID) -> [String] {
+        let item = "- '\(QuickInstallStatusDisk.guestCommand(vmID: vmID))'"
+        guard let start = extra.firstIndex(where: { $0.hasPrefix("late-commands:") }) else {
+            return extra + ["late-commands:", "  " + item]
+        }
+        var end = start + 1
+        var indent: String?
+        var index = start + 1
+        // The list runs on over indented lines, blank lines and comments, up to the next key.
+        while index < extra.count, extra[index].isEmpty || extra[index].first == " " || extra[index].hasPrefix("#") {
+            if extra[index].first == " " {
+                end = index + 1
+                if indent == nil, extra[index].trimmingCharacters(in: .whitespaces).hasPrefix("-") {
+                    indent = String(extra[index].prefix { $0 == " " })
+                }
+            }
+            index += 1
+        }
+        var lines = extra
+        lines.insert((indent ?? "  ") + item, at: end)
+        return lines
     }
 
     private static func extraLines(_ text: String) -> [String] {

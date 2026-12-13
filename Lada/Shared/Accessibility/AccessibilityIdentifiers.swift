@@ -123,6 +123,7 @@ public enum AccessibilityID {
     public static let vmCreateNext = "lada.vms.create.next"
     public static let vmCreateBack = "lada.vms.create.back"
     public static let vmCreateImageList = "lada.vms.create.imageList"
+    public static let vmStartInstallerAgain = "lada.vms.startInstallerAgain"
     public static let vmCreateQuickInstall = "lada.vms.create.quickInstall"
     public static let vmCreateQuickInstallUsername = "lada.vms.create.quickInstall.username"
     public static let vmCreateQuickInstallPassword = "lada.vms.create.quickInstall.password"
@@ -149,6 +150,9 @@ public enum AccessibilityID {
     public static let quickInstallKeys = "lada.settings.quickInstall.authorizedKeys"
     public static let quickInstallExtraConfig = "lada.settings.quickInstall.extraConfig"
     public static let quickInstallRevert = "lada.settings.quickInstall.revert"
+    public static let quickInstallDiscardChanges = "lada.settings.quickInstall.discardChanges"
+    public static let quickInstallConfirmDelete = "lada.settings.quickInstall.confirmDelete"
+    public static func quickInstallProfileRow(_ id: UUID) -> String { "lada.settings.quickInstall.profile.\(id.uuidString)" }
     public static let vmCreateImageRow = "lada.vms.create.imageRow"
     public static let vmCreateAddCustomImage = "lada.vms.create.addCustomImage"
     public static let vmCreateSummary = "lada.vms.create.summary"

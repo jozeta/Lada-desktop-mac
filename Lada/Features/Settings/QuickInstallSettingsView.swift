@@ -67,8 +67,14 @@ struct QuickInstallSettingsView: View {
     @State private var showPreview: Bool
     @State private var failure: String?
     @State private var pendingDelete: QuickInstallProfile?
-    /// A profile picked while the open one has unsaved changes (asks before they're dropped).
-    @State private var pendingSwitch: UUID?
+    /// A profile picked, or a new one asked for, while the open one has unsaved changes (asks
+    /// before they're dropped).
+    @State private var pendingSwitch: PendingSwitch?
+
+    private enum PendingSwitch: Equatable {
+        case select(UUID)
+        case add(QuickInstallType)
+    }
 
     init(appState: AppState, selectedID: UUID = QuickInstallProfile.ubuntuID, showPreview: Bool = false) {
         self.appState = appState
@@ -118,18 +124,25 @@ struct QuickInstallSettingsView: View {
                             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
                             titleVisibility: .visible, presenting: pendingDelete) { profile in
             Button("Delete", role: .destructive) { delete(profile) }
+                .accessibilityIdentifier(AccessibilityID.quickInstallConfirmDelete)
         } message: { _ in
             Text("VMs already created keep the settings they were made with.")
         }
         .confirmationDialog("Discard the changes to “\(selected?.name ?? "")”?",
                             isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } }),
-                            titleVisibility: .visible, presenting: pendingSwitch) { id in
+                            titleVisibility: .visible, presenting: pendingSwitch) { pending in
             Button("Discard Changes", role: .destructive) {
                 pendingSwitch = nil
-                loadedID = nil
-                selectedID = id
-                load(id)
+                switch pending {
+                case .select(let id):
+                    loadedID = nil
+                    selectedID = id
+                    load(id)
+                case .add(let type):
+                    add(type)
+                }
             }
+            .accessibilityIdentifier(AccessibilityID.quickInstallDiscardChanges)
         } message: { _ in
             Text("They haven't been saved.")
         }
@@ -137,7 +150,15 @@ struct QuickInstallSettingsView: View {
 
     private func select(_ id: UUID) {
         guard id != selectedID else { return }
-        if hasChanges { pendingSwitch = id } else { selectedID = id }
+        if hasChanges { pendingSwitch = .select(id) } else { selectedID = id }
+    }
+
+    private func add(_ type: QuickInstallType) {
+        run {
+            let id = try store.add(name: "New \(type.title) profile", type: type).id
+            selectedID = id
+            load(id)
+        }
     }
 
     private func load(_ id: UUID) {
@@ -152,7 +173,9 @@ struct QuickInstallSettingsView: View {
     private var addMenu: some View {
         Menu {
             ForEach(QuickInstallType.allCases) { type in
-                Button("New \(type.title) Profile") { run { selectedID = try store.add(name: "New \(type.title) profile", type: type).id } }
+                Button("New \(type.title) Profile") {
+                    if hasChanges { pendingSwitch = .add(type) } else { add(type) }
+                }
             }
         } label: {
             Label("Add Profile", systemImage: "plus")
@@ -207,6 +230,7 @@ struct QuickInstallSettingsView: View {
         .buttonStyle(.plain)
         .frame(minHeight: 32)
         .accessibilityAddTraits(current ? .isSelected : [])
+        .accessibilityIdentifier(AccessibilityID.quickInstallProfileRow(profile.id))
     }
 
     // MARK: Editor
@@ -314,7 +338,9 @@ struct QuickInstallSettingsView: View {
                     .accessibilityIdentifier(AccessibilityID.quickInstallPreview)
             }
             HStack(spacing: 8) {
-                Button("Duplicate") { run { selectedID = try store.duplicate(profile.id).id } }
+                // The copy takes the fields as edited; the original keeps its saved settings.
+                Button("Duplicate") { run { selectedID = try store.duplicate(profile.id, using: edited).id } }
+                    .disabled(problem != nil)
                     .accessibilityIdentifier(AccessibilityID.quickInstallDuplicate)
                 Button("Make Default") { run { try store.setDefault(profile.id, for: profile.type) } }
                     .disabled(isDefault)
