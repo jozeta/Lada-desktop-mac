@@ -310,6 +310,37 @@ final class ViewSnapshotTests: XCTestCase {
     }
 
     /// VM Overview with a VM downloading its image (42 %) and some VM activity, then with no VMs.
+    /// Virtual Machines with two folders (one collapsed), a VM outside them, a drop onto a folder
+    /// in progress and a folder being renamed; VM Overview grouped by folder.
+    func testVMFolderSnapshots() async throws {
+        _ = try outputDirectory()
+        let state = await makeAppState()
+        let vms = state.virtualMachines
+        let linux = try XCTUnwrap(vms.machines.first { $0.kind == .linux })
+        let mac = try XCTUnwrap(vms.machines.first { $0.kind == .macOS })
+        if linux.state.isActive { try await vms.forceStop(id: linux.id) }
+        let ci = try await vms.duplicate(id: linux.id, newName: "ubuntu-ci")
+        let scratch = try await vms.duplicate(id: linux.id, newName: "scratch")
+        try await vms.start(id: linux.id)
+        let folders = state.vmFolders
+        let lab = try XCTUnwrap(folders.addFolder(named: "Linux Lab"))
+        let release = try XCTUnwrap(folders.addFolder(named: "macOS Testing"))
+        folders.move(linux.id, to: lab.id)
+        folders.move(ci, to: lab.id)
+        folders.move(mac.id, to: release.id)
+        folders.setCollapsed(release.id, true)
+        _ = scratch
+        state.selectedVirtualMachineID = linux.id
+        state.selectedSection = .virtualMachines
+        try snapshot(MainWindowView(appState: state), name: "main-vms-folders", size: CGSize(width: 1400, height: 900))
+        try snapshot(VirtualMachinesView(appState: state, dropTarget: .folder(release.id)).nordicPageBackground(),
+                     name: "vms-folders-drop", size: CGSize(width: 1100, height: 760))
+        try snapshot(VirtualMachinesView(appState: state, renamingFolderID: lab.id).nordicPageBackground(),
+                     name: "vms-folders-rename", size: CGSize(width: 1100, height: 760))
+        state.selectedSection = .vmOverview
+        try snapshot(MainWindowView(appState: state), name: "main-vm-overview-folders", size: CGSize(width: 1400, height: 1000))
+    }
+
     func testVMOverviewSnapshots() async throws {
         _ = try outputDirectory()
         let state = await makeAppState()

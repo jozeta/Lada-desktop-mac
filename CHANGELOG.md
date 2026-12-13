@@ -6,6 +6,16 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.30.0] - 2026-12-13
+
+### Added
+
+- Folders in the Virtual Machines list: New Folder (named in place), rename, collapse, delete
+  (its VMs move to the top level), per-folder VM and running counts, drag VMs onto a folder, out
+  to "Not in a Folder" or above another VM to reorder, and Move to Folder / Remove from Folder in
+  a VM's right-click menu; VM Overview groups its list by folder. Saved in `VMFolders.json`
+  (in memory under the Mock Sandbox); deleted VMs leave their folder
+
 ## [1.29.0] - 2026-12-13
 
 ### Added

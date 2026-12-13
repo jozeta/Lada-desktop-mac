@@ -202,6 +202,8 @@ public final class AppState: ObservableObject {
     public let virtualMachines: any VirtualMachineService
     /// Låda's private VM networks (vmnet, macOS 26).
     public let vmNetworks: any VMNetworkService
+    /// Folders in the Virtual Machines list (in memory under the mock runtime).
+    public let vmFolders: VMFolderModel
     /// Installer images for VMs: catalog, library and downloads (owned here so VMs can wait on them).
     public let vmImages: any VMImageService
     /// Opens a VM's display window; set by the main window (only views can open windows).
@@ -295,6 +297,7 @@ public final class AppState: ObservableObject {
         let networks = vmNetworkService
             ?? (injectedService is MockContainerRuntimeService ? MockVMNetworkService() : LiveVMNetworkService())
         self.vmNetworks = networks
+        self.vmFolders = VMFolderModel(store: injectedService is MockContainerRuntimeService ? nil : VMFolderStore())
         self.virtualMachines = virtualMachineService
             ?? (injectedService is MockContainerRuntimeService
                 ? MockVirtualMachineService.withSampleMachines(networks: networks)
@@ -473,6 +476,9 @@ public final class AppState: ObservableObject {
         vmLaunchWorkDone = true
         if firstVMLaunch, let problem = vmNetworks.loadProblem {
             recordActivity(category: "Virtual Machines", title: "VM Networks Reset", detail: problem, outcome: .warning)
+        }
+        if firstVMLaunch, let problem = vmFolders.loadProblem {
+            recordActivity(category: "Virtual Machines", title: "VM Folders Reset", detail: problem, outcome: .warning)
         }
         virtualMachines.refresh()
         vmCreation.resumePendingAtLaunch()

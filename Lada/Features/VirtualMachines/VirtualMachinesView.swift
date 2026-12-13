@@ -12,10 +12,28 @@ public struct VirtualMachinesView: View {
     @State private var duplicateID: UUID?
     /// The VM whose Take Snapshot sheet is open (from the list's context menu).
     @State private var takeSnapshotID: UUID?
+    /// The folder whose name is being edited, and the text in its field.
+    @State private var renamingFolderID: UUID?
+    @State private var renameText = ""
+    /// What a dragged VM is over: a folder, the top level, or a VM it would go before.
+    @State private var dropTarget: DropTarget?
 
-    public init(appState: AppState) {
-        self.appState = appState
+    public enum DropTarget: Hashable {
+        case folder(UUID)
+        case topLevel
+        case beforeVM(UUID)
     }
+
+    public init(appState: AppState, renamingFolderID: UUID? = nil, dropTarget: DropTarget? = nil) {
+        self.appState = appState
+        // Snapshots show a rename or a drop in progress.
+        _renamingFolderID = State(initialValue: renamingFolderID)
+        _renameText = State(initialValue: renamingFolderID.flatMap { id in
+            appState.vmFolders.layout.folders.first { $0.id == id }?.name } ?? "")
+        _dropTarget = State(initialValue: dropTarget)
+    }
+
+    private var folders: VMFolderModel { appState.vmFolders }
 
     private var service: any VirtualMachineService { appState.virtualMachines }
 
@@ -37,10 +55,7 @@ public struct VirtualMachinesView: View {
                             )
                             .frame(minHeight: 320)
                         } else {
-                            VStack(spacing: 4) {
-                                ForEach(machines) { vm in row(vm) }
-                            }
-                            .accessibilityIdentifier(AccessibilityID.vmList)
+                            machineList(machines)
                         }
                     }
                     .padding(14)
@@ -70,7 +85,11 @@ public struct VirtualMachinesView: View {
         .onChange(of: showCreateSheet) { _, shown in
             if !shown { createModel = VMWizardModel() }
         }
-        .onChange(of: machines.map(\.id)) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: machines.map(\.id)) { old, new in
+            selectFirstIfNeeded()
+            // A deleted VM leaves its folder.
+            folders.forget(Set(old).subtracting(new))
+        }
         .sheet(isPresented: $showCreateSheet) {
             CreateVMSheet(appState: appState, model: createModel, onCancel: { showCreateSheet = false }) { config, image, start in
                 showCreateSheet = false
@@ -107,6 +126,14 @@ public struct VirtualMachinesView: View {
                 .foregroundStyle(NordicTheme.primaryText)
             Spacer()
             Button {
+                newFolder()
+            } label: {
+                Label("New Folder", systemImage: "folder.badge.plus")
+            }
+            .controlSize(.small)
+            .help("Add a folder to group virtual machines; drag VMs onto it")
+            .accessibilityIdentifier(AccessibilityID.vmNewFolder)
+            Button {
                 showCreateSheet = true
             } label: {
                 Label("Create Virtual Machine", systemImage: "plus")
@@ -120,6 +147,135 @@ public struct VirtualMachinesView: View {
         .padding(.vertical, 10)
         .nordicBar()
         .overlay(alignment: .bottom) { Divider().overlay(NordicTheme.borderSubtle) }
+    }
+
+    // MARK: Folders
+
+    private func machineList(_ machines: [VMSummary]) -> some View {
+        let grouped = folders.layout.grouped(machines)
+        let looseOrder = grouped.loose.map(\.id)
+        let accent = NordicTheme.accent(for: appState.preferences.accentThemeChoice)
+        return VStack(spacing: 4) {
+            if let problem = folders.problem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(NordicTheme.statusRed)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier(AccessibilityID.vmFolderProblem)
+            }
+            ForEach(grouped.folders, id: \.folder.id) { entry in
+                folderHeader(entry.folder, items: entry.items, accent: accent)
+                if !entry.folder.collapsed {
+                    ForEach(entry.items) { vm in
+                        row(vm, folder: entry.folder.id, looseOrder: looseOrder)
+                            .padding(.leading, 18)
+                    }
+                }
+            }
+            if !grouped.folders.isEmpty {
+                VMTopLevelHeader(count: grouped.loose.count, accent: accent, isTargeted: dropTarget == .topLevel)
+                    .padding(.top, 4)
+                    .dropDestination(for: VMDragItem.self) { items, _ in
+                        guard let id = items.first?.id else { return false }
+                        folders.move(id, to: nil, looseOrder: looseOrder)
+                        return true
+                    } isTargeted: { setTarget(.topLevel, $0) }
+            }
+            ForEach(grouped.loose) { vm in row(vm, folder: nil, looseOrder: looseOrder) }
+        }
+        .accessibilityIdentifier(AccessibilityID.vmList)
+    }
+
+    private func folderHeader(_ folder: VMFolder, items: [VMSummary], accent: Color) -> some View {
+        VMFolderHeader(
+            folder: folder, total: items.count, running: items.filter { $0.state.isActive }.count,
+            accent: accent, isTargeted: dropTarget == .folder(folder.id), renameText: $renameText,
+            isRenaming: renamingFolderID == folder.id,
+            onToggle: { folders.setCollapsed(folder.id, !folder.collapsed) },
+            onCommitRename: { commitRename(folder) },
+            onCancelRename: { renamingFolderID = nil; folders.clearProblem() })
+            .onTapGesture(count: 2) { startRename(folder) }
+            .dropDestination(for: VMDragItem.self) { items, _ in
+                guard let id = items.first?.id else { return false }
+                folders.move(id, to: folder.id)
+                return true
+            } isTargeted: { setTarget(.folder(folder.id), $0) }
+            .contextMenu {
+                Button("Rename…") { startRename(folder) }
+                    .accessibilityIdentifier(AccessibilityID.vmFolderRename)
+                Button("Delete Folder") { folders.deleteFolder(folder.id) }
+                    .help("The folder goes; its VMs move out of it, nothing else changes")
+                    .accessibilityIdentifier(AccessibilityID.vmFolderDelete)
+            }
+    }
+
+    private func setTarget(_ target: DropTarget, _ targeted: Bool) {
+        if targeted {
+            dropTarget = target
+        } else if dropTarget == target {
+            dropTarget = nil
+        }
+    }
+
+    private func newFolder() {
+        guard let folder = folders.addFolder(named: folders.layout.suggestedName()) else { return }
+        startRename(folder)
+    }
+
+    private func startRename(_ folder: VMFolder) {
+        renameText = folder.name
+        renamingFolderID = folder.id
+    }
+
+    private func commitRename(_ folder: VMFolder) {
+        guard renamingFolderID == folder.id else { return }
+        if renameText == folder.name || folders.rename(folder.id, to: renameText) {
+            renamingFolderID = nil
+        }
+    }
+
+    @ViewBuilder
+    private func moveMenu(_ vm: VMSummary, current: UUID?) -> some View {
+        let all = folders.layout.folders
+        if !all.isEmpty {
+            Menu("Move to Folder") {
+                ForEach(all) { folder in
+                    Button(folder.name) { folders.move(vm.id, to: folder.id) }
+                        .disabled(folder.id == current)
+                }
+            }
+            .accessibilityIdentifier(AccessibilityID.vmListMoveToFolder)
+        }
+        if current != nil {
+            Button("Remove from Folder") { folders.move(vm.id, to: nil) }
+                .accessibilityIdentifier(AccessibilityID.vmListRemoveFromFolder)
+        }
+    }
+
+    private func row(_ vm: VMSummary, folder: UUID?, looseOrder: [UUID]) -> some View {
+        let accent = NordicTheme.accent(for: appState.preferences.accentThemeChoice)
+        return row(vm)
+            .overlay(alignment: .top) {
+                // Where the dragged VM goes: before this one.
+                if dropTarget == .beforeVM(vm.id) {
+                    Capsule().fill(accent).frame(height: 2).offset(y: -3)
+                }
+            }
+            .draggable(VMDragItem(id: vm.id)) {
+                Label(vm.name, systemImage: "desktopcomputer")
+                    .padding(6)
+                    .nordicChip()
+            }
+            .dropDestination(for: VMDragItem.self) { items, _ in
+                guard let id = items.first?.id else { return false }
+                folders.move(id, to: folder, before: vm.id, looseOrder: looseOrder)
+                return true
+            } isTargeted: { setTarget(.beforeVM(vm.id), $0) }
+            .contextMenu {
+                rowMenu(vm)
+                Divider()
+                moveMenu(vm, current: folder)
+            }
     }
 
     private func row(_ vm: VMSummary) -> some View {
@@ -144,7 +300,10 @@ public struct VirtualMachinesView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contextMenu {
+    }
+
+    @ViewBuilder
+    private func rowMenu(_ vm: VMSummary) -> some View {
             Button("Configure…") { configureID = vm.id }
                 .disabled(VMSettingsFormModel.configureBlockedReason(for: vm) != nil)
                 .help(VMSettingsFormModel.configureBlockedReason(for: vm) ?? "Change this VM's settings")
@@ -157,7 +316,6 @@ public struct VirtualMachinesView: View {
                 .disabled(VMSnapshotRules.takeProblem(vm) != nil)
                 .help(VMSnapshotRules.takeProblem(vm) ?? "Keep the current state so you can return to it")
                 .accessibilityIdentifier(AccessibilityID.vmListTakeSnapshot)
-        }
     }
 
     static func subtitle(_ vm: VMSummary) -> String {

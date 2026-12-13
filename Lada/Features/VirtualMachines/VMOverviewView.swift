@@ -154,13 +154,33 @@ struct VMOverviewView: View {
                 trailingText: "\(running) running",
                 info: "Every VM in Låda's library. Open shows it on the Virtual Machines page; the buttons start, resume, save or shut it down."
             )
-            ForEach(rows) { row in
+            let grouped = appState.vmFolders.layout.grouped(rows)
+            ForEach(grouped.folders.filter { !$0.items.isEmpty }, id: \.folder.id) { entry in
+                folderLabel(entry.folder.name, icon: "folder")
+                ForEach(entry.items) { row in
+                    machineRow(row)
+                    Divider().overlay(NordicTheme.borderSubtle)
+                }
+            }
+            if !grouped.folders.filter({ !$0.items.isEmpty }).isEmpty && !grouped.loose.isEmpty {
+                folderLabel("Not in a Folder", icon: "tray")
+            }
+            ForEach(grouped.loose) { row in
                 machineRow(row)
                 Divider().overlay(NordicTheme.borderSubtle)
             }
         }
         .overviewPanel()
         .accessibilityIdentifier(AccessibilityID.vmOverviewList)
+    }
+
+    /// A folder's name above its VMs (folders are made on the Virtual Machines page).
+    private func folderLabel(_ name: String, icon: String) -> some View {
+        Label(name.uppercased(), systemImage: icon)
+            .font(NordicTheme.sectionHeaderFont)
+            .tracking(0.6)
+            .foregroundStyle(NordicTheme.secondaryText)
+            .padding(.top, 6)
     }
 
     private func machineRow(_ row: VMOverviewModel.Row) -> some View {
