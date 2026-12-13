@@ -6,6 +6,25 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.31.0] - 2026-12-13
+
+### Added
+
+- The VM display window's toolbar is compact: title and controls share one short bar, with small
+  controls, so the VM's screen gets the height
+- **Configure…** in the display window's toolbar opens the VM's settings there (read-only while
+  it runs); **Take Snapshot** stays next to it
+- **USB** menu in the display window: **Attach Disk Image…** hot-plugs an `.img`, `.iso`, `.dmg`
+  or `.raw` file into the running VM as a USB drive (Read-only on by default), and each attached
+  drive has **Eject**. Files inside a Låda VM and images already attached are refused with the
+  reason. Physical USB devices can't be passed through: Apple's Virtualization framework has no
+  way to do it, and the menu says so
+- Linux and macOS VMs get a USB (XHCI) controller when they boot. A state saved before this
+  version can't be restored with the controller added, so such a VM resumes without it and says
+  "Shut it down and start it again to attach USB drives"
+- Save State and Stop ejects attached USB drives first (a restored state comes back without
+  them) and says so; Take Snapshot waits until the drives are ejected
+
 ## [1.30.2] - 2026-12-13
 
 ### Fixed

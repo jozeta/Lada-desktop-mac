@@ -61,6 +61,9 @@ public struct VMDevicePlan: Equatable, Sendable {
     public var installerPath: String?
     public var nestedVirtualization: Bool
     public var serialLog: Bool
+    /// A USB (XHCI) controller, for disk images attached as USB drives while the VM runs. Left out
+    /// only to restore a state saved without one.
+    public var usbController: Bool
 }
 
 public enum VMConfigurationBuilder {
@@ -124,8 +127,9 @@ public enum VMConfigurationBuilder {
     }
 
     /// The devices for `config` on a Mac with `host` support. Throws, in plain words, for an option
-    /// this Mac can't provide (never silently drops it).
-    public static func plan(for config: VMConfig, host: VMHostSupport) throws -> VMDevicePlan {
+    /// this Mac can't provide (never silently drops it). `usbController` off: to restore a state
+    /// saved without one (`VMUSBRules.restoreAttempts`).
+    public static func plan(for config: VMConfig, host: VMHostSupport, usbController: Bool = true) throws -> VMDevicePlan {
         if case .privateNetwork = config.network, !host.privateNetworks {
             throw VMErrors.failure("“\(config.name)” uses a private VM network, which needs macOS 26 or later.",
                                    remedy: "Switch it to NAT in its settings.")
@@ -151,7 +155,7 @@ public enum VMConfigurationBuilder {
                             audioOutput: config.audioOutput, audioInput: config.audioInput,
                             installerPath: config.kind == .linux && config.attachInstaller ? config.installerPath : nil,
                             nestedVirtualization: config.kind == .linux && config.nestedVirtualization,
-                            serialLog: config.serialLog)
+                            serialLog: config.serialLog, usbController: usbController)
     }
 
     /// What's wrong with a VM name, or nil. Names are compared without case.
@@ -190,12 +194,14 @@ public enum VMConfigurationBuilder {
     /// platform (hardware model, machine identifier, auxiliary storage) comes from the bundle or
     /// from `macPlatform` during installation.
     /// `network` is the private network's lease (required for `.privateNetwork`), `serialOutput`
-    /// where the guest's console goes (with `serialLog`).
+    /// where the guest's console goes (with `serialLog`), `usbController` whether it gets a USB
+    /// controller for hot-plugged drives (see `VMDevicePlan.usbController`).
     static func makeConfiguration(for config: VMConfig, bundle: VMBundle,
                                   macPlatform: VZMacPlatformConfiguration? = nil,
                                   network lease: VMNetworkLease? = nil,
-                                  serialOutput: FileHandle? = nil) throws -> VZVirtualMachineConfiguration {
-        let plan = try plan(for: config, host: .current)
+                                  serialOutput: FileHandle? = nil,
+                                  usbController: Bool = true) throws -> VZVirtualMachineConfiguration {
+        let plan = try plan(for: config, host: .current, usbController: usbController)
         let resources = try resources(for: config, limits: .host)
         let vz = VZVirtualMachineConfiguration()
         vz.cpuCount = resources.cpus
@@ -292,6 +298,9 @@ public enum VMConfigurationBuilder {
 
         vz.storageDevices = storage
         vz.directorySharingDevices = fileSystems
+        // Hot-plugged drives attach to it (`VZUSBController.attach`); the installer ISO above
+        // stays a storage device, so its configuration is unchanged.
+        if plan.usbController { vz.usbControllers = [VZXHCIControllerConfiguration()] }
         try vz.validate()
         return vz
     }

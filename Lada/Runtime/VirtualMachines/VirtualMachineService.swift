@@ -51,6 +51,13 @@ public protocol VirtualMachineService: AnyObject {
     /// The IPv4 address macOS's NAT gave each running VM, as reported in its DHCP leases (matched
     /// by the VM's MAC address). VMs with no lease are left out; never fails.
     func networkAddresses() async -> [UUID: String]
+    // MARK: USB drives (VMUSB.swift; `VMSummary.usbDrives` lists each VM's)
+
+    /// Attaches a disk image to a running VM as a USB drive, hot-plugged. Refused per
+    /// `VMUSBRules.attachProblem`. Physical USB devices can't be passed through.
+    func attachUSBDrive(id: UUID, path: String, readOnly: Bool) async throws -> VMUSBDrive
+    /// Unplugs an attached drive (the guest should eject it first, as with a real USB stick).
+    func ejectUSBDrive(id: UUID, driveID: UUID) async throws
     // MARK: Snapshots (VMSnapshot.swift; `VMSummary.snapshots` holds each VM's tree)
 
     /// Takes a snapshot under the current state. Stopped VMs: APFS clones of the bundle's files (and

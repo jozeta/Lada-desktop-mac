@@ -104,6 +104,29 @@ final class ViewSnapshotTests: XCTestCase {
         }
     }
 
+    /// The whole window, title bar and toolbar included (SwiftUI's `.toolbar` bridged into it).
+    private func windowSnapshot<V: View>(_ view: V, title: String, name: String, size: CGSize) throws {
+        let dir = try outputDirectory()
+        for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
+            let controller = NSHostingController(rootView: view)
+            controller.sceneBridgingOptions = [.toolbars]
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.toolbarStyle = .unifiedCompact
+            window.title = title
+            window.appearance = NSAppearance(named: appearance)
+            window.setContentSize(size)
+            window.orderBack(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+            let frameView = try XCTUnwrap(window.contentView?.superview)
+            let rep = try XCTUnwrap(frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds))
+            frameView.cacheDisplay(in: frameView.bounds, to: rep)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                .write(to: dir.appendingPathComponent("\(name)-\(suffix).png"))
+            window.orderOut(nil)
+        }
+    }
+
     /// Activity with saved history, a failure and a verified log; Settings → General with the
     /// Activity Log retention (tall, so the section shows).
     func testActivitySnapshots() async throws {
@@ -464,6 +487,34 @@ final class ViewSnapshotTests: XCTestCase {
         try snapshot(VMCloneSnapshotSheet(appState: state, vmID: vm.id, snapshot: selected,
                                           size: VMStorageSize(allocatedBytes: 21_400_000_000, privateBytes: 3_050_000_000), onClose: { _ in }),
                      name: "sheet-vm-clone-snapshot", size: CGSize(width: 560, height: 460))
+    }
+
+    /// The VM display window's compact toolbar (the real window chrome, `.unifiedCompact`) and the
+    /// USB menu's entries (an open menu can't be drawn off screen, so they render as a panel).
+    func testVMDisplayToolbarSnapshots() async throws {
+        let dir = try outputDirectory()
+        let state = await makeAppState()
+        let service = try XCTUnwrap(state.virtualMachines as? MockVirtualMachineService)
+        let id = MockVirtualMachineService.sampleLinuxAddress.id
+        let images = FileManager.default.temporaryDirectory.appendingPathComponent("lada-usb-shots-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: images) }
+        for (name, readOnly) in [("debian-12-netinst.iso", true), ("transfer-stick.img", false)] {
+            let url = images.appendingPathComponent(name)
+            try Data(count: 4096).write(to: url)
+            _ = try await service.attachUSBDrive(id: id, path: url.path, readOnly: readOnly)
+        }
+        let vm = try XCTUnwrap(service.machine(id))
+        try windowSnapshot(VMDisplayWindow(appState: state, id: id), title: vm.name, name: "vm-display-toolbar", size: CGSize(width: 900, height: 420))
+
+        let panel = VStack(alignment: .leading, spacing: 6) {
+            VMUSBMenuItems(appState: state, vm: vm)
+        }
+        .buttonStyle(.borderless)
+        .padding(14)
+        .frame(width: 520, height: 190, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor))
+        try snapshot(panel, name: "vm-usb-menu-items", size: CGSize(width: 520, height: 190))
     }
 
     /// The README screenshots (Mock Sandbox data), written as `readme-<name>-<appearance>.png`.

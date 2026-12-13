@@ -330,6 +330,10 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     /// A revert to this snapshot stopped half-way (Låda quit): the files may be mixed. Starting and
     /// new snapshots are refused until it is reverted again.
     public var interruptedRevertID: UUID?
+    /// Disk images attached as USB drives while it runs (`VMUSBDrive`); empty when stopped.
+    public var usbDrives: [VMUSBDrive] = []
+    /// Running, but resumed from a state saved without a USB controller: no drives until a cold boot.
+    public var usbRestartNeeded = false
 
     /// The VM's name, or its bundle folder's name when the settings can't be used.
     public var name: String { config?.name ?? bundleURL.deletingPathExtension().lastPathComponent }

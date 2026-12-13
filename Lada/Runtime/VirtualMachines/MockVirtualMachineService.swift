@@ -116,11 +116,30 @@ public final class MockVirtualMachineService: VirtualMachineService {
             update(id) { $0.state = .starting }
             try await Task.sleep(for: startDuration)
         }
+        let withoutUSB = restored && restoresWithoutUSBController
         update(id) {
             $0.state = .running
             $0.hasSavedState = false
+            $0.usbRestartNeeded = withoutUSB
             $0.note = restored ? "Restored from the saved state." : nil
         }
+    }
+
+    /// Test hook: saved states restore as ones saved without a USB controller (before 1.31).
+    @ObservationIgnored public var restoresWithoutUSBController = false
+
+    public func attachUSBDrive(id: UUID, path: String, readOnly: Bool) async throws -> VMUSBDrive {
+        let vm = try existing(id)
+        if let problem = VMUSBRules.attachProblem(vm, path: path, machines: machines) { throw VMErrors.failure(problem) }
+        let drive = VMUSBDrive(id: UUID(), path: URL(fileURLWithPath: path).standardizedFileURL.path, readOnly: readOnly)
+        update(id) { $0.usbDrives.append(drive) }
+        return drive
+    }
+
+    public func ejectUSBDrive(id: UUID, driveID: UUID) async throws {
+        let vm = try existing(id)
+        if let problem = VMUSBRules.ejectProblem(vm, driveID: driveID) { throw VMErrors.failure(problem) }
+        update(id) { $0.usbDrives.removeAll { $0.id == driveID } }
     }
 
     public func pause(id: UUID) async throws {
@@ -133,8 +152,12 @@ public final class MockVirtualMachineService: VirtualMachineService {
     }
 
     public func saveAndStop(id: UUID) async throws {
+        let hadDrives = machine(id)?.usbDrives.isEmpty == false
         try transition(id, from: [.running, .paused], to: .stopped, action: "save")
-        update(id) { $0.hasSavedState = true }
+        update(id) {
+            $0.hasSavedState = true
+            if hadDrives { $0.note = VMUSBRules.ejectedBeforeSaving }
+        }
     }
 
     public func stop(id: UUID) async throws {
@@ -355,7 +378,13 @@ public final class MockVirtualMachineService: VirtualMachineService {
     private func transition(_ id: UUID, from: Set<VMState>, to: VMState, action: String) throws {
         let vm = try existing(id)
         guard from.contains(vm.state) else { throw VMErrors.invalidState(vm.name, action, vm.state) }
-        update(id) { $0.state = to }
+        update(id) {
+            $0.state = to
+            if to == .stopped {
+                $0.usbDrives = []
+                $0.usbRestartNeeded = false
+            }
+        }
     }
 
     private func update(_ id: UUID, _ change: (inout VMSummary) -> Void) {

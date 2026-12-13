@@ -19,6 +19,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private var downloadWaiters: Set<UUID> = []
     @ObservationIgnored private let networks: any VMNetworkService
     @ObservationIgnored private var serialLogs: [UUID: VMSerialLog] = [:]
+    /// Each running VM's hot-plugged USB drives, by `VMUSBDrive.id` (the device's UUID).
+    @ObservationIgnored private var usbDevices: [UUID: [UUID: VZUSBMassStorageDevice]] = [:]
     /// VMs with a snapshot action under way (one at a time per VM).
     @ObservationIgnored private var snapshotBusy: Set<UUID> = []
     /// How files are cloned (tests replace it to act out a volume without APFS clones).
@@ -230,30 +232,47 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let bundle = bundle(id)
         update(id) { $0.state = .starting; $0.note = nil }
         do {
-            var machine = try makeMachine(id, config: config, bundle: bundle)
             var note: String?
+            var withoutUSB = false
             if FileManager.default.fileExists(atPath: bundle.saveFileURL.path) {
                 do {
-                    try await machine.restoreMachineStateFrom(url: bundle.saveFileURL)
+                    let (machine, withUSB) = try await restore(id, config: config, bundle: bundle)
                     try await machine.resume()
-                    note = "Restored from the saved state."
+                    withoutUSB = !withUSB
+                    note = withUSB ? "Restored from the saved state." : "Restored from the saved state. " + VMUSBRules.restartNeeded(vm.name)
                 } catch {
                     note = "The saved state couldn't be restored (\(error.localizedDescription)), so “\(vm.name)” started fresh."
-                    machine = try makeMachine(id, config: config, bundle: bundle)
-                    try await machine.start()
+                    try await makeMachine(id, config: config, bundle: bundle).start()
                 }
                 try? FileManager.default.removeItem(at: bundle.saveFileURL)
             } else {
-                try await machine.start()
+                try await makeMachine(id, config: config, bundle: bundle).start()
             }
-            update(id) { $0.state = .running; $0.hasSavedState = false; $0.note = note }
+            update(id) { $0.state = .running; $0.hasSavedState = false; $0.note = note; $0.usbRestartNeeded = withoutUSB }
         } catch {
             release(id)
             throw Self.mapped(error)
         }
     }
 
-    private func makeMachine(_ id: UUID, config: VMConfig, bundle: VMBundle) throws -> VZVirtualMachine {
+    /// Restores the saved state into a machine with the USB controller, else without it (a state
+    /// saved before 1.31): the framework only restores into the configuration it was saved with.
+    /// Returns the restored, paused machine and whether it has the controller.
+    private func restore(_ id: UUID, config: VMConfig, bundle: VMBundle) async throws -> (VZVirtualMachine, Bool) {
+        var lastError: Error = VMErrors.failure("The saved state couldn't be restored.")
+        for withUSB in VMUSBRules.restoreAttempts {
+            let machine = try makeMachine(id, config: config, bundle: bundle, usbController: withUSB)
+            do {
+                try await machine.restoreMachineStateFrom(url: bundle.saveFileURL)
+                return (machine, withUSB)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private func makeMachine(_ id: UUID, config: VMConfig, bundle: VMBundle, usbController: Bool = true) throws -> VZVirtualMachine {
         // A second attempt (a restore that fell back to a cold boot) gets a fresh log; the network
         // lease is kept (acquire is idempotent per VM), as the first machine may still hold it.
         serialLogs.removeValue(forKey: id)?.close()
@@ -269,7 +288,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
                 serialLogs[id] = serial
             }
             vzConfig = try VMConfigurationBuilder.makeConfiguration(for: config, bundle: bundle, network: lease,
-                                                                    serialOutput: serial?.guestOutput)
+                                                                    serialOutput: serial?.guestOutput, usbController: usbController)
         } catch {
             releaseResources(id)
             throw error
@@ -306,6 +325,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         guard vm.state == .running || vm.state == .paused else { throw VMErrors.invalidState(vm.name, "save", vm.state) }
         let wasRunning = vm.state == .running
         let saveURL = bundle(id).saveFileURL
+        // A restored state comes back without hot-plugged drives, so they are unplugged first.
+        let hadDrives = !vm.usbDrives.isEmpty
+        if hadDrives { try await ejectAllUSBDrives(id) }
         update(id) { $0.state = .saving }
         do {
             if machine.canPause { try await machine.pause() }
@@ -325,7 +347,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             throw Self.mapped(error)
         }
         release(id)
-        update(id) { $0.hasSavedState = true }
+        update(id) {
+            $0.hasSavedState = true
+            if hadDrives { $0.note = VMUSBRules.ejectedBeforeSaving }
+        }
     }
 
     public func stop(id: UUID) async throws {
@@ -373,6 +398,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     /// The VM's private-network lease and serial log (both kept only while it runs).
     private func releaseResources(_ id: UUID) {
+        usbDevices[id] = nil
         networks.release(vm: id)
         serialLogs.removeValue(forKey: id)?.close()
     }
@@ -384,7 +410,51 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         delegates[id] = nil
         releaseResources(id)
         let hasSave = FileManager.default.fileExists(atPath: bundle(id).saveFileURL.path)
-        update(id) { $0.state = .stopped; $0.progress = nil; $0.hasSavedState = hasSave }
+        update(id) {
+            $0.state = .stopped
+            $0.progress = nil
+            $0.hasSavedState = hasSave
+            $0.usbDrives = []
+            $0.usbRestartNeeded = false
+        }
+    }
+
+    // MARK: USB drives
+
+    public func attachUSBDrive(id: UUID, path: String, readOnly: Bool) async throws -> VMUSBDrive {
+        let (vm, machine) = try running(id, action: "attach a USB drive to")
+        if let problem = VMUSBRules.attachProblem(vm, path: path, machines: machines) { throw VMErrors.failure(problem) }
+        guard let controller = machine.usbControllers.first else { throw VMErrors.failure(VMUSBRules.restartNeeded(vm.name)) }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let device: VZUSBMassStorageDevice
+        do {
+            let attachment = try VZDiskImageStorageDeviceAttachment(url: url, readOnly: readOnly)
+            device = VZUSBMassStorageDevice(configuration: VZUSBMassStorageDeviceConfiguration(attachment: attachment))
+            try await controller.attach(device: device)
+        } catch {
+            throw VMErrors.failure("Couldn't attach “\(url.lastPathComponent)” to “\(vm.name)”: \(error.localizedDescription)",
+                                   remedy: "Use a raw disk image (.img, .raw, .iso, or a read/write .dmg); compressed .dmg files can't be attached.")
+        }
+        let drive = VMUSBDrive(id: device.uuid, path: url.path, readOnly: readOnly)
+        usbDevices[id, default: [:]][drive.id] = device
+        update(id) { $0.usbDrives.append(drive) }
+        return drive
+    }
+
+    public func ejectUSBDrive(id: UUID, driveID: UUID) async throws {
+        let (vm, _) = try running(id, action: "eject a USB drive from")
+        if let problem = VMUSBRules.ejectProblem(vm, driveID: driveID) { throw VMErrors.failure(problem) }
+        if let device = usbDevices[id]?[driveID], let controller = device.usbController {
+            try await controller.detach(device: device)
+        }
+        usbDevices[id]?[driveID] = nil
+        update(id) { $0.usbDrives.removeAll { $0.id == driveID } }
+    }
+
+    private func ejectAllUSBDrives(_ id: UUID) async throws {
+        for drive in machine(id)?.usbDrives ?? [] {
+            try await ejectUSBDrive(id: id, driveID: drive.id)
+        }
     }
 
     // MARK: Library

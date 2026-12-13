@@ -102,6 +102,8 @@ public struct LadaApp: App {
             }
         }
         .defaultSize(width: 1280, height: 820)
+        // Title and toolbar share one short bar, so the VM's screen gets the height.
+        .windowToolbarStyle(.unifiedCompact(showsTitle: true))
 
         MenuBarExtra("Låda", systemImage: "shippingbox.fill") {
             MenuBarPopoverView(appState: appState)

@@ -239,6 +239,9 @@ public enum VMSnapshotRules {
         if vm.pendingImageID != nil { return "“\(vm.name)” is waiting for its installer image." }
         if vm.needsInstall { return "macOS isn't installed in “\(vm.name)” yet, so there is nothing to snapshot." }
         if let problem = interruptedRevertProblem(vm) { return problem }
+        if !vm.usbDrives.isEmpty {
+            return "Eject the USB drives from “\(vm.name)” first: a snapshot can't keep them attached."
+        }
         switch vm.state {
         case .stopped, .running, .paused: return nil
         default: return "Wait until “\(vm.name)” is no longer \(vm.state.displayName.lowercased())."

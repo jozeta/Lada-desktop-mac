@@ -444,9 +444,10 @@ struct VMStopMenu: View {
         let service = appState.virtualMachines
         Menu {
             Button("Save State and Stop") {
+                let hadDrives = !vm.usbDrives.isEmpty
                 Task { await VMActions.run(appState, "Save VM \(vm.name)") {
                     try await service.saveAndStop(id: vm.id)
-                    return "Saved the state of “\(vm.name)”; Start resumes it."
+                    return "Saved the state of “\(vm.name)”; Start resumes it." + (hadDrives ? " Its USB drives were ejected first." : "")
                 } }
             }
             .disabled(!(vm.state == .running || vm.state == .paused))

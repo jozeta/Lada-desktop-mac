@@ -8,6 +8,7 @@ struct VMDisplayWindow: View {
     @ObservedObject var appState: AppState
     let id: UUID
     @State private var takeSnapshotID: UUID?
+    @State private var configureID: UUID?
 
     var body: some View {
         let service = appState.virtualMachines
@@ -48,18 +49,45 @@ struct VMDisplayWindow: View {
         .frame(minWidth: 640, minHeight: 400)
         .navigationTitle(vm?.name ?? "Virtual Machine")
         .vmTakeSnapshotPrompt(appState: appState, id: $takeSnapshotID)
+        .vmConfigureSheet(appState: appState, id: $configureID)
         .toolbar {
-            if let vm, vm.state == .running || vm.state == .paused {
+            if let vm {
                 ToolbarItemGroup {
-                    Button { takeSnapshotID = vm.id } label: { Label("Take Snapshot", systemImage: "camera") }
-                        .disabled(VMSnapshotRules.takeProblem(vm) != nil)
-                        .help(VMSnapshotRules.takeProblem(vm) ?? "Take a snapshot (keeps the memory too)")
-                        .accessibilityIdentifier(AccessibilityID.vmDisplayTakeSnapshot)
-                    VMPauseButton(appState: appState, vm: vm)
-                    VMStopMenu(appState: appState, vm: vm)
+                    VMDisplayToolbarItems(appState: appState, vm: vm,
+                                          onConfigure: { configureID = vm.id },
+                                          onTakeSnapshot: { takeSnapshotID = vm.id })
                 }
             }
         }
+    }
+}
+
+/// The display window's toolbar (compact: `.unifiedCompact` window style, small controls):
+/// Configure…, Take Snapshot and USB, then Pause/Resume and the stop menu while the VM runs.
+struct VMDisplayToolbarItems: View {
+    @ObservedObject var appState: AppState
+    let vm: VMSummary
+    let onConfigure: () -> Void
+    let onTakeSnapshot: () -> Void
+
+    var body: some View {
+        let active = vm.state == .running || vm.state == .paused
+        Group {
+            Button(action: onConfigure) { Label("Configure…", systemImage: "slider.horizontal.3") }
+                .disabled(vm.config == nil)
+                .help(active ? "Settings (read-only while it runs)" : "Settings")
+                .accessibilityIdentifier(AccessibilityID.vmDisplayConfigure)
+            if active {
+                Button(action: onTakeSnapshot) { Label("Take Snapshot", systemImage: "camera") }
+                    .disabled(VMSnapshotRules.takeProblem(vm) != nil)
+                    .help(VMSnapshotRules.takeProblem(vm) ?? "Take a snapshot (keeps the memory too)")
+                    .accessibilityIdentifier(AccessibilityID.vmDisplayTakeSnapshot)
+                VMUSBMenu(appState: appState, vm: vm)
+                VMPauseButton(appState: appState, vm: vm)
+                VMStopMenu(appState: appState, vm: vm)
+            }
+        }
+        .controlSize(.small)
     }
 }
 
