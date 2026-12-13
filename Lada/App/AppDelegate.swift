@@ -59,6 +59,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let when = purpose == .quit ? "Låda quits" : "Låda restarts to install the update"
         alert.informativeText = "Virtual machines stop when \(when). Save their state to carry on where you left off, or shut them down."
             + (installing ? " A macOS installation in progress is cancelled and has to start again." : "")
+            + (VMUSBRules.quitWarning(active).map { "\n\n" + $0 } ?? "")
         alert.addButton(withTitle: "Save & \(purpose.verb)")
         alert.addButton(withTitle: "Stop & \(purpose.verb)")
         alert.addButton(withTitle: "Cancel")

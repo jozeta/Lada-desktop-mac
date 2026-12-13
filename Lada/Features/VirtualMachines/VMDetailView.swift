@@ -444,6 +444,7 @@ struct VMStopMenu: View {
         let service = appState.virtualMachines
         Menu {
             Button("Save State and Stop") {
+                guard VMActions.confirmSave(service.machine(vm.id) ?? vm) else { return }
                 let hadDrives = !vm.usbDrives.isEmpty
                 Task { await VMActions.run(appState, "Save VM \(vm.name)") {
                     try await service.saveAndStop(id: vm.id)

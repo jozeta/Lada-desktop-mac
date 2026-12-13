@@ -48,21 +48,21 @@ final class VMUSBTests: XCTestCase {
     func testAttachAcceptsEachDiskImageType() throws {
         let vm = running()
         for name in ["stick.img", "debian.ISO", "tools.dmg", "data.raw"] {
-            XCTAssertNil(VMUSBRules.attachProblem(vm, path: try image(name), machines: [vm]), name)
+            XCTAssertNil(VMUSBRules.attachProblem(vm, path: try image(name), readOnly: true, machines: [vm]), name)
         }
     }
 
     func testAttachRefusesOtherFilesAndRelativePaths() throws {
         let vm = running()
-        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: try image("notes.txt"), machines: [vm]),
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: try image("notes.txt"), readOnly: true, machines: [vm]),
                        "Choose a disk image (.img, .iso, .dmg or .raw).")
-        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: "stick.img", machines: [vm]),
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: "stick.img", readOnly: true, machines: [vm]),
                        "Choose the disk image with the file picker.")
-        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: folder.appendingPathComponent("gone.img").path, machines: [vm]),
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: folder.appendingPathComponent("gone.img").path, readOnly: true, machines: [vm]),
                        "“gone.img” isn't there any more.")
         let directory = folder.appendingPathComponent("folder.img", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: directory.path, machines: [vm]),
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: directory.path, readOnly: true, machines: [vm]),
                        "“folder.img” isn't there any more.")
     }
 
@@ -72,7 +72,7 @@ final class VMUSBTests: XCTestCase {
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
         let disk = bundle.appendingPathComponent("Disk.img")
         try Data(count: 16).write(to: disk)
-        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: disk.path, machines: [vm]),
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: disk.path, readOnly: true, machines: [vm]),
                        "“Disk.img” belongs to a Låda virtual machine; attaching it could damage that VM.")
     }
 
@@ -81,9 +81,9 @@ final class VMUSBTests: XCTestCase {
         var first = running()
         first.usbDrives = [VMUSBDrive(id: UUID(), path: path, readOnly: true)]
         let second = running(VMConfigTests.macOS())
-        XCTAssertEqual(VMUSBRules.attachProblem(first, path: path, machines: [first, second]),
+        XCTAssertEqual(VMUSBRules.attachProblem(first, path: path, readOnly: true, machines: [first, second]),
                        "“stick.img” is already attached to “ubuntu-dev”.")
-        XCTAssertEqual(VMUSBRules.attachProblem(second, path: path, machines: [first, second]),
+        XCTAssertEqual(VMUSBRules.attachProblem(second, path: path, readOnly: true, machines: [first, second]),
                        "“stick.img” is already attached to “ubuntu-dev”.")
     }
 
@@ -91,13 +91,99 @@ final class VMUSBTests: XCTestCase {
         let path = try image("stick.img")
         var vm = running()
         vm.state = .paused
-        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: path, machines: [vm]), "Resume “ubuntu-dev” first.")
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: path, readOnly: true, machines: [vm]), "Resume “ubuntu-dev” first.")
         vm.state = .stopped
-        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: path, machines: [vm]),
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: path, readOnly: true, machines: [vm]),
                        "Start “ubuntu-dev” first: USB drives attach while it runs.")
         vm.state = .running
         vm.usbRestartNeeded = true
-        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: path, machines: [vm]), VMUSBRules.restartNeeded("ubuntu-dev"))
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: path, readOnly: true, machines: [vm]), VMUSBRules.restartNeeded("ubuntu-dev"))
+    }
+
+    func testAttachRefusesAnyFileInsideAVirtualMachineEvenReadOnly() throws {
+        let vm = running()
+        let bundle = folder.appendingPathComponent("Other.LADAVM", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let disk = bundle.appendingPathComponent("Disk.img")
+        try Data(count: 16).write(to: disk)
+        let link = folder.appendingPathComponent("innocent.img")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: disk)
+        for readOnly in [true, false] {
+            XCTAssertEqual(VMUSBRules.attachProblem(vm, path: link.path, readOnly: readOnly, machines: [vm]),
+                           "“innocent.img” belongs to a Låda virtual machine; attaching it could damage that VM.")
+        }
+    }
+
+    func testAnInstallerISOAttachesOnlyReadOnly() throws {
+        let iso = try image("debian.iso")
+        var other = running(VMConfigTests.linux(name: "installer-vm"))
+        other.config?.installerPath = iso
+        let vm = running(VMConfigTests.macOS())
+        let link = folder.appendingPathComponent("alias.iso")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: iso))
+        XCTAssertNil(VMUSBRules.attachProblem(vm, path: link.path, readOnly: true, machines: [vm, other]))
+        let reason = "“alias.iso” is the installer of “installer-vm”; attach it read-only."
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: link.path, readOnly: false, machines: [vm, other]), reason)
+        XCTAssertEqual(VMUSBRules.readOnlyReason(path: link.path, machines: [vm, other]), reason)
+    }
+
+    func testVMLibraryImagesAttachOnlyReadOnly() throws {
+        let library = folder.appendingPathComponent("VMImages", isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        let file = library.appendingPathComponent("ubuntu.iso")
+        try Data(count: 16).write(to: file)
+        let vm = running()
+        XCTAssertNil(VMUSBRules.attachProblem(vm, path: file.path, readOnly: true, machines: [vm], libraryFolders: [library]))
+        XCTAssertEqual(VMUSBRules.attachProblem(vm, path: file.path, readOnly: false, machines: [vm], libraryFolders: [library]),
+                       "“ubuntu.iso” is in Låda's VM Library; attach it read-only so it stays as downloaded.")
+        let elsewhere = try image("mine.img")
+        XCTAssertNil(VMUSBRules.attachProblem(vm, path: elsewhere, readOnly: false, machines: [vm], libraryFolders: [library]))
+    }
+
+    func testAHardLinkCountsAsTheSameImage() throws {
+        let path = try image("stick.img")
+        let hardLink = folder.appendingPathComponent("STICK-copy.img")
+        try FileManager.default.linkItem(atPath: path, toPath: hardLink.path)
+        var first = running()
+        first.usbDrives = [VMUSBDrive(id: UUID(), path: path, readOnly: true)]
+        XCTAssertEqual(VMUSBRules.attachProblem(first, path: hardLink.path, readOnly: true, machines: [first]),
+                       "“STICK-copy.img” is already attached to “ubuntu-dev”.")
+    }
+
+    func testEjectNeedsARunningVM() {
+        var vm = running()
+        let drive = VMUSBDrive(id: UUID(), path: "/a/stick.img", readOnly: false)
+        vm.usbDrives = [drive]
+        XCTAssertNil(VMUSBRules.ejectProblem(vm, driveID: drive.id))
+        vm.state = .paused
+        XCTAssertEqual(VMUSBRules.ejectProblem(vm, driveID: drive.id), "Resume “ubuntu-dev” first.")
+    }
+
+    // MARK: Unplugging writable drives
+
+    func testSavingAsksOnlyForWritableDrives() {
+        var vm = running()
+        XCTAssertNil(VMUSBRules.saveConfirmation(vm))
+        vm.usbDrives = [VMUSBDrive(id: UUID(), path: "/a/debian.iso", readOnly: true)]
+        XCTAssertNil(VMUSBRules.saveConfirmation(vm), "read-only drives eject silently")
+        vm.usbDrives.append(VMUSBDrive(id: UUID(), path: "/a/stick.img", readOnly: false))
+        XCTAssertEqual(VMUSBRules.saveConfirmation(vm),
+                       "Eject “stick.img” from “ubuntu-dev”? Unwritten data in the guest may be lost: eject it in the guest first.")
+        vm.usbDrives.append(VMUSBDrive(id: UUID(), path: "/a/data.raw", readOnly: false))
+        XCTAssertEqual(VMUSBRules.saveConfirmation(vm),
+                       "Eject “stick.img” and “data.raw” from “ubuntu-dev”? Unwritten data in the guest may be lost: eject them in the guest first.")
+    }
+
+    func testQuitDialogNamesWritableDrives() {
+        var linux = running()
+        linux.usbDrives = [VMUSBDrive(id: UUID(), path: "/a/stick.img", readOnly: false),
+                           VMUSBDrive(id: UUID(), path: "/a/debian.iso", readOnly: true)]
+        var mac = running(VMConfigTests.macOS())
+        XCTAssertNil(VMUSBRules.quitWarning([mac]))
+        mac.usbDrives = [VMUSBDrive(id: UUID(), path: "/a/data.raw", readOnly: false)]
+        XCTAssertEqual(VMUSBRules.quitWarning([linux, mac]),
+                       "Saving ejects writable USB drives (“stick.img” from “ubuntu-dev”, “data.raw” from “sequoia”). "
+                       + "Unwritten data in the guest may be lost: eject them in the guest first.")
     }
 
     func testSnapshotsWaitUntilTheDrivesAreEjected() throws {

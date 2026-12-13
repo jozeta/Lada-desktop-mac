@@ -47,9 +47,17 @@ public enum VMUSBRules {
         return nil
     }
 
+    /// Låda's image folders (the VM Library and macOS restore images): attached read-only only,
+    /// so a verified download stays as it was downloaded.
+    public static var defaultLibraryFolders: [URL] {
+        [LiveVMImageService.defaultFolder(), VMBundle.restoreImagesFolder()]
+    }
+
     /// Why `path` can't be attached to `vm`, or nil. `machines`: every VM (an image is attached
-    /// to one VM at a time). Reads the file system to check that the image is a file.
-    public static func attachProblem(_ vm: VMSummary, path: String, machines: [VMSummary]) -> String? {
+    /// to one VM at a time; installers attach read-only only). Reads the file system: the image
+    /// must be a file, symbolic links are resolved, and hard links count as the same file.
+    public static func attachProblem(_ vm: VMSummary, path: String, readOnly: Bool, machines: [VMSummary],
+                                     libraryFolders: [URL] = defaultLibraryFolders) -> String? {
         if let problem = availabilityProblem(vm) { return problem }
         guard path.hasPrefix("/") else { return "Choose the disk image with the file picker." }
         let url = URL(fileURLWithPath: path).standardizedFileURL
@@ -66,18 +74,92 @@ public enum VMUSBRules {
             return "“\(name)” belongs to a Låda virtual machine; attaching it could damage that VM."
         }
         for other in machines {
-            for drive in other.usbDrives where URL(fileURLWithPath: drive.path).standardizedFileURL.resolvingSymlinksInPath() == resolved {
+            for drive in other.usbDrives where sameFile(drive.path, resolved) {
                 return "“\(name)” is already attached to “\(other.name)”."
+            }
+        }
+        if !readOnly, let reason = readOnlyReason(path: path, machines: machines, libraryFolders: libraryFolders) {
+            return reason
+        }
+        return nil
+    }
+
+    /// Why `path` may only be attached read-only (a VM's installer, an image in Låda's library), or nil.
+    public static func readOnlyReason(path: String, machines: [VMSummary],
+                                      libraryFolders: [URL] = defaultLibraryFolders) -> String? {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let name = url.lastPathComponent
+        let resolved = url.resolvingSymlinksInPath()
+        for other in machines {
+            if let installer = other.config?.installerPath, installer.hasPrefix("/"), sameFile(installer, resolved) {
+                return "“\(name)” is the installer of “\(other.name)”; attach it read-only."
+            }
+        }
+        // Case-insensitive, as on the Mac's own volume (refusing a few more paths is harmless).
+        let resolvedPath = resolved.path.lowercased()
+        for folder in libraryFolders {
+            let root = folder.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            if resolvedPath.hasPrefix(root.hasSuffix("/") ? root : root + "/") {
+                return "“\(name)” is in Låda's VM Library; attach it read-only so it stays as downloaded."
             }
         }
         return nil
     }
 
-    /// Why the drive can't be ejected, or nil.
+    /// The same file: equal resolved paths, or the same file system object (hard links, another
+    /// letter case on a case-insensitive volume).
+    static func sameFile(_ path: String, _ resolved: URL) -> Bool {
+        let other = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        if other == resolved { return true }
+        guard let first = try? other.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+              let second = try? resolved.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else {
+            return false
+        }
+        return first.isEqual(second)
+    }
+
+    /// Why the drive can't be ejected, or nil (the framework detaches drives only while the VM runs).
     public static func ejectProblem(_ vm: VMSummary, driveID: UUID) -> String? {
         guard vm.usbDrives.contains(where: { $0.id == driveID }) else {
             return "That USB drive isn't attached to “\(vm.name)” any more."
         }
+        if vm.state == .paused { return "Resume “\(vm.name)” first." }
         return nil
+    }
+
+    /// What to try after the framework refused an image.
+    public static func attachFailureRemedy(path: String, readOnly: Bool) -> String {
+        if URL(fileURLWithPath: path).pathExtension.lowercased() == "dmg" {
+            return "Only raw disk images attach; a compressed .dmg can't. Convert it with Disk Utility (read/write image) and try again."
+        }
+        return readOnly
+            ? "Check that the file is a raw disk image Låda may read."
+            : "Check that the file is a raw disk image Låda may write to, or attach it read-only."
+    }
+
+    // MARK: Unplugging writable drives
+
+    public static func writableDrives(_ vm: VMSummary) -> [VMUSBDrive] { vm.usbDrives.filter { !$0.readOnly } }
+
+    /// The question before Save State and Stop unplugs writable drives, or nil when there are none
+    /// (read-only drives are ejected without asking).
+    public static func saveConfirmation(_ vm: VMSummary) -> String? {
+        let writable = writableDrives(vm)
+        guard !writable.isEmpty else { return nil }
+        let names = listed(writable.map { "“\($0.name)”" })
+        return "Eject \(names) from “\(vm.name)”? Unwritten data in the guest may be lost: eject \(writable.count == 1 ? "it" : "them") in the guest first."
+    }
+
+    /// The line the Save & Quit (or restart) question adds when saving would unplug writable drives.
+    public static func quitWarning(_ machines: [VMSummary]) -> String? {
+        let pairs = machines.flatMap { vm in writableDrives(vm).map { "“\($0.name)” from “\(vm.name)”" } }
+        guard !pairs.isEmpty else { return nil }
+        return "Saving ejects writable USB drives (\(pairs.joined(separator: ", "))). "
+            + "Unwritten data in the guest may be lost: eject \(pairs.count == 1 ? "it" : "them") in the guest first."
+    }
+
+    private static func listed(_ items: [String]) -> String {
+        guard items.count > 1 else { return items.first ?? "" }
+        return items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
     }
 }

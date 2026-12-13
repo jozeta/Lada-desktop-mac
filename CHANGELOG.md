@@ -6,6 +6,21 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.31.2] - 2026-12-13
+
+### Fixed
+
+- Save State and Stop (the stop menu, VM Overview) asks before it unplugs a writable USB drive
+  ("Unwritten data in the guest may be lost: eject it in the guest first"), and the Save & Quit /
+  restart question names such drives; read-only drives are still ejected without asking
+- A VM's installer ISO and images in Låda's VM Library attach only read-only (Låda offers
+  read-only instead), and no file inside a VM's folder attaches at all; symbolic links are
+  resolved and hard links count as the same image
+- Two quick attaches of one image can no longer both succeed; Eject waits until a paused VM
+  resumes; the USB button's tooltip lists the attached drives
+- A saved state that can't be restored reports both attempts' errors (with and without a USB
+  port), and a refused image gets advice that fits it (a compressed .dmg, a file Låda can't write)
+
 ## [1.31.1] - 2026-12-13
 
 ### Fixed

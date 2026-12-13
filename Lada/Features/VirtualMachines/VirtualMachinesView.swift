@@ -374,6 +374,20 @@ public struct VirtualMachinesView: View {
 /// VM operations shared by the list, the detail view and the display window, all logged in Activity.
 @MainActor
 enum VMActions {
+    /// Before Save State and Stop: true when nothing writable would be unplugged, or the user
+    /// agreed to eject the writable USB drives (`VMUSBRules.saveConfirmation`).
+    @MainActor
+    static func confirmSave(_ vm: VMSummary) -> Bool {
+        guard let question = VMUSBRules.saveConfirmation(vm) else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = question
+        alert.informativeText = "Saving the state unplugs the virtual machine's USB drives."
+        alert.addButton(withTitle: "Eject and Save")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     static func run(_ appState: AppState, _ title: String, _ body: () async throws -> String) async {
         await appState.performOperation(category: "Virtual Machines", title: title, refreshAfter: false, operation: body)
         // The VM service updates its own list; what Låda measures about the VMs follows here.

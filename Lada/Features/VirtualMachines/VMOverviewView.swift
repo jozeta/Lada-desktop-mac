@@ -283,6 +283,7 @@ struct VMOverviewView: View {
                     return "Resumed “\(name)”."
                 }
             case .save:
+                guard let vm = service.machine(id), VMActions.confirmSave(vm) else { return }
                 await VMActions.run(appState, "Save VM \(name)") {
                     try await service.saveAndStop(id: id)
                     return "Saved the state of “\(name)”; Start resumes it."

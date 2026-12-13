@@ -130,7 +130,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
 
     public func attachUSBDrive(id: UUID, path: String, readOnly: Bool) async throws -> VMUSBDrive {
         let vm = try existing(id)
-        if let problem = VMUSBRules.attachProblem(vm, path: path, machines: machines) { throw VMErrors.failure(problem) }
+        if let problem = VMUSBRules.attachProblem(vm, path: path, readOnly: readOnly, machines: machines) { throw VMErrors.failure(problem) }
         let drive = VMUSBDrive(id: UUID(), path: URL(fileURLWithPath: path).standardizedFileURL.path, readOnly: readOnly)
         update(id) { $0.usbDrives.append(drive) }
         return drive

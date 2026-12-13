@@ -14,7 +14,9 @@ struct VMUSBMenu: View {
         } label: {
             Label(vm.usbDrives.isEmpty ? "USB" : "USB (\(vm.usbDrives.count))", systemImage: "externaldrive")
         }
-        .help("Disk images as USB drives")
+        .help(vm.usbDrives.isEmpty
+              ? "Disk images as USB drives"
+              : "\(vm.usbDrives.count) USB drive\(vm.usbDrives.count == 1 ? "" : "s") attached: \(vm.usbDrives.map(\.title).joined(separator: ", "))")
         .accessibilityIdentifier(AccessibilityID.vmDisplayUSBMenu)
     }
 }
@@ -36,6 +38,7 @@ struct VMUSBMenuItems: View {
             Section("Attached") {
                 ForEach(vm.usbDrives) { drive in
                     Button("Eject “\(drive.title)”") { eject(drive) }
+                        .disabled(VMUSBRules.ejectProblem(vm, driveID: drive.id) != nil)
                         .accessibilityIdentifier(AccessibilityID.vmDisplayUSBEject)
                 }
             }
@@ -48,11 +51,17 @@ struct VMUSBMenuItems: View {
     private func attach() {
         guard let choice = VMUSBImagePicker.choose(vmName: vm.name) else { return }
         let service = appState.virtualMachines
+        var readOnly = choice.readOnly
+        // A VM's installer or a VM Library image: offer read-only instead of refusing.
+        if !readOnly, let reason = VMUSBRules.readOnlyReason(path: choice.url.path, machines: service.machines) {
+            guard VMUSBImagePicker.confirmReadOnly(reason) else { return }
+            readOnly = true
+        }
         let id = vm.id
         let name = vm.name
         Task {
             await VMActions.run(appState, "Attach USB drive to VM \(name)") {
-                let drive = try await service.attachUSBDrive(id: id, path: choice.url.path, readOnly: choice.readOnly)
+                let drive = try await service.attachUSBDrive(id: id, path: choice.url.path, readOnly: readOnly)
                 return "Attached “\(drive.title)” to “\(name)” as a USB drive."
             }
         }
@@ -98,5 +107,15 @@ enum VMUSBImagePicker {
         panel.isAccessoryViewDisclosed = true
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         return Choice(url: url, readOnly: readOnly.state == .on)
+    }
+
+    /// The image may only be attached read-only (`reason`): true to attach it that way.
+    static func confirmReadOnly(_ reason: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Attach it read-only?"
+        alert.informativeText = reason
+        alert.addButton(withTitle: "Attach Read-Only")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }
