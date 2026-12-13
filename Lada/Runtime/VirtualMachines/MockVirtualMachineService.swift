@@ -229,6 +229,93 @@ public final class MockVirtualMachineService: VirtualMachineService {
         update(id) { $0.config?.pendingImageID = catalogID }
     }
 
+    // MARK: Snapshots
+
+    /// Test hooks: the settings each mock snapshot holds, and the sizes `snapshotSizes` reports
+    /// (none unless a test sets them: the mock measures nothing).
+    @ObservationIgnored private var snapshotConfigs: [UUID: VMConfig] = [:]
+    @ObservationIgnored public var mockSnapshotSizes: [UUID: VMStorageSize] = [:]
+    @ObservationIgnored public var mockStorageSizes: [UUID: VMStorageSize] = [:]
+
+    private func snapshotted(_ id: UUID, snapshotID: UUID) throws -> (VMSummary, VMSnapshot) {
+        let vm = try existing(id)
+        if let reason = vm.snapshotsDamageReason { throw VMErrors.failure(reason) }
+        guard let snapshot = vm.snapshots.snapshot(snapshotID) else { throw VMErrors.failure("That snapshot no longer exists.") }
+        return (vm, snapshot)
+    }
+
+    @discardableResult
+    private func capture(_ vm: VMSummary, name: String, note: String) throws -> VMSnapshot {
+        if let problem = VMSnapshotRules.nameProblem(name) ?? VMSnapshotRules.noteProblem(note) { throw VMErrors.failure(problem) }
+        var tree = vm.snapshots
+        let snapshot = tree.adding(name: name.trimmingCharacters(in: .whitespacesAndNewlines), note: note, date: Date(),
+                                   hasState: vm.state != .stopped || vm.hasSavedState, id: UUID())
+        snapshotConfigs[snapshot.id] = vm.config
+        update(vm.id) { $0.snapshots = tree }
+        return snapshot
+    }
+
+    public func takeSnapshot(id: UUID, name: String, note: String) async throws -> VMSnapshot {
+        let vm = try existing(id)
+        if let problem = VMSnapshotRules.takeProblem(vm) { throw VMErrors.failure(problem) }
+        return try capture(vm, name: name, note: note)
+    }
+
+    public func revert(id: UUID, to snapshotID: UUID, current: VMCurrentStateChoice) async throws {
+        let (vm, snapshot) = try snapshotted(id, snapshotID: snapshotID)
+        if let problem = VMSnapshotRules.revertProblem(vm) { throw VMErrors.failure(problem) }
+        if case .snapshotFirst(let name, let note) = current { try capture(vm, name: name, note: note) }
+        update(id) {
+            $0.snapshots.currentParentID = snapshotID
+            $0.hasSavedState = snapshot.hasState
+            if var config = self.snapshotConfigs[snapshotID], let currentConfig = $0.config {
+                config.name = currentConfig.name
+                config.startAtLaunch = currentConfig.startAtLaunch
+                $0.config = config
+            }
+        }
+    }
+
+    public func deleteSnapshot(id: UUID, snapshotID: UUID) async throws {
+        _ = try snapshotted(id, snapshotID: snapshotID)
+        update(id) { $0.snapshots.remove(snapshotID) }
+        snapshotConfigs[snapshotID] = nil
+    }
+
+    public func updateSnapshot(id: UUID, snapshotID: UUID, name: String, note: String) async throws {
+        _ = try snapshotted(id, snapshotID: snapshotID)
+        if let problem = VMSnapshotRules.nameProblem(name) ?? VMSnapshotRules.noteProblem(note) { throw VMErrors.failure(problem) }
+        update(id) {
+            guard let index = $0.snapshots.snapshots.firstIndex(where: { $0.id == snapshotID }) else { return }
+            $0.snapshots.snapshots[index].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            $0.snapshots.snapshots[index].note = note
+        }
+    }
+
+    public func cloneSnapshot(id: UUID, snapshotID: UUID, newName: String, allowFullCopy: Bool) async throws -> VMCloneResult {
+        let (vm, _) = try snapshotted(id, snapshotID: snapshotID)
+        if let problem = VMSnapshotRules.cloneProblem(vm)
+            ?? VMConfigurationBuilder.nameProblem(newName, existingNames: machines.map(\.name)) {
+            throw VMErrors.failure(problem)
+        }
+        guard var config = snapshotConfigs[snapshotID] ?? vm.config else { throw VMErrors.failure("“\(vm.name)” has no settings.") }
+        config.id = UUID()
+        config.name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.macAddress = nil
+        config.diskAllocation = .sparse
+        config.startAtLaunch = false
+        config.pendingImageID = nil
+        machines.append(VMSummary(id: config.id, config: config, bundleURL: bundleURL(config.id), needsInstall: vm.needsInstall))
+        return VMCloneResult(id: config.id, usedFullCopy: false)
+    }
+
+    public func snapshotSizes(id: UUID) async -> [UUID: VMStorageSize] {
+        let ids = Set(machine(id)?.snapshots.snapshots.map(\.id) ?? [])
+        return mockSnapshotSizes.filter { ids.contains($0.key) }
+    }
+
+    public func storageSize(id: UUID) async -> VMStorageSize? { mockStorageSizes[id] }
+
     // MARK: Helpers
 
     private func existing(_ id: UUID) throws -> VMSummary {

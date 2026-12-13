@@ -1,0 +1,547 @@
+import XCTest
+@testable import Lada
+
+// MARK: - The tree
+
+final class VMSnapshotTreeTests: XCTestCase {
+    private func snap(_ name: String, parent: UUID? = nil, state: Bool = false) -> VMSnapshot {
+        VMSnapshot(id: UUID(), parentID: parent, name: name, note: "", createdAt: Date(timeIntervalSince1970: 1_000), hasState: state)
+    }
+
+    func testAddingHangsTheSnapshotUnderTheCurrentStateAndMovesTheMarker() {
+        var tree = VMSnapshotTree()
+        let a = tree.adding(name: "A", note: "", date: Date(), hasState: false, id: UUID())
+        XCTAssertNil(a.parentID, "the first snapshot hangs under the base")
+        XCTAssertEqual(tree.currentParentID, a.id)
+        let b = tree.adding(name: "B", note: "n", date: Date(), hasState: true, id: UUID())
+        XCTAssertEqual(b.parentID, a.id)
+        XCTAssertEqual(tree.currentParentID, b.id)
+        tree.currentParentID = a.id
+        let c = tree.adding(name: "C", note: "", date: Date(), hasState: false, id: UUID())
+        XCTAssertEqual(c.parentID, a.id, "after a revert to A, the next snapshot forks from A")
+        XCTAssertEqual(Set(tree.children(of: a.id).map(\.id)), [b.id, c.id])
+        XCTAssertEqual(tree.roots.map(\.id), [a.id])
+    }
+
+    func testRemovingReparentsChildrenToTheRemovedSnapshotsParent() {
+        var tree = VMSnapshotTree()
+        let a = tree.adding(name: "A", note: "", date: Date(), hasState: false, id: UUID())
+        let b = tree.adding(name: "B", note: "", date: Date(), hasState: false, id: UUID())
+        let c = tree.adding(name: "C", note: "", date: Date(), hasState: false, id: UUID())
+        tree.currentParentID = b.id
+        let d = tree.adding(name: "D", note: "", date: Date(), hasState: false, id: UUID())
+
+        tree.remove(b.id)
+        XCTAssertNil(tree.snapshot(b.id))
+        XCTAssertEqual(tree.snapshot(c.id)?.parentID, a.id)
+        XCTAssertEqual(tree.snapshot(d.id)?.parentID, a.id)
+        XCTAssertEqual(tree.currentParentID, d.id, "the marker stays where it was")
+
+        tree.remove(d.id)
+        XCTAssertEqual(tree.currentParentID, a.id, "the current state moves up to the deleted snapshot's parent")
+        tree.remove(a.id)
+        XCTAssertNil(tree.snapshot(c.id)?.parentID, "children of a root become roots")
+        XCTAssertNil(tree.currentParentID, "the current state now descends from the base")
+    }
+
+    func testSanitizedDropsDanglingReferencesAndCycles() {
+        let a = snap("A")
+        var b = snap("B", parent: a.id)
+        let c = snap("C", parent: UUID())   // parent missing
+        var tree = VMSnapshotTree(snapshots: [a, b, c], currentParentID: UUID())
+        // A cycle A → B → A.
+        b.parentID = a.id
+        var cyclicA = a
+        cyclicA.parentID = b.id
+        tree.snapshots = [cyclicA, b, c, c]
+        let clean = tree.sanitized()
+        XCTAssertEqual(clean.snapshots.count, 3, "duplicate ids are dropped")
+        XCTAssertNil(clean.snapshot(c.id)?.parentID)
+        XCTAssertNil(clean.currentParentID)
+        XCTAssertTrue(clean.snapshots.contains { $0.parentID == nil && ($0.id == a.id || $0.id == b.id) }, "the cycle is cut")
+        for s in clean.snapshots { XCTAssertFalse(clean.ancestors(of: s.id).contains(s.id)) }
+    }
+
+    func testLayoutPlacesBaseSnapshotsAndTheCurrentStateLeftToRight() {
+        var tree = VMSnapshotTree()
+        let a = tree.adding(name: "A", note: "", date: Date(timeIntervalSince1970: 1), hasState: false, id: UUID())
+        let b = tree.adding(name: "B", note: "", date: Date(timeIntervalSince1970: 2), hasState: false, id: UUID())
+        tree.currentParentID = a.id
+        let c = tree.adding(name: "C", note: "", date: Date(timeIntervalSince1970: 3), hasState: false, id: UUID())
+        let nodes = tree.layout()
+        func node(_ kind: VMSnapshotTree.LayoutNode.Kind) -> VMSnapshotTree.LayoutNode? { nodes.first { $0.kind == kind } }
+        XCTAssertEqual(node(.base)?.column, 0)
+        XCTAssertEqual(node(.snapshot(a.id))?.column, 1)
+        XCTAssertEqual(node(.snapshot(b.id))?.column, 2)
+        XCTAssertEqual(node(.snapshot(c.id))?.column, 2)
+        XCTAssertEqual(node(.current)?.column, 3, "“You are here” hangs under C")
+        XCTAssertEqual(node(.current)?.parent, .snapshot(c.id))
+        XCTAssertEqual(node(.snapshot(b.id))?.row, 0)
+        XCTAssertEqual(node(.snapshot(c.id))?.row, 1)
+        XCTAssertEqual(Set(nodes.map(\.row)).count, 2, "two leaves, two rows")
+        XCTAssertEqual(VMSnapshotTree().layout().map(\.kind), [.base, .current])
+    }
+
+    func testDecodesWhatItEncodes() throws {
+        var tree = VMSnapshotTree()
+        _ = tree.adding(name: "A", note: "before upgrade", date: Date(timeIntervalSince1970: 1_700_000_000), hasState: true, id: UUID())
+        let data = try VMSnapshotStore.encoder.encode(tree)
+        XCTAssertEqual(try VMSnapshotStore.decoder.decode(VMSnapshotTree.self, from: data), tree)
+    }
+
+    func testNameRules() {
+        XCTAssertNil(VMSnapshotRules.nameProblem("Before update"))
+        XCTAssertNotNil(VMSnapshotRules.nameProblem("   "))
+        XCTAssertNotNil(VMSnapshotRules.nameProblem(String(repeating: "x", count: 81)))
+        XCTAssertNotNil(VMSnapshotRules.nameProblem("two\nlines"))
+        XCTAssertNotNil(VMSnapshotRules.noteProblem(String(repeating: "x", count: 2001)))
+    }
+}
+
+// MARK: - When each action is allowed
+
+final class VMSnapshotRulesTests: XCTestCase {
+    private func vm(_ state: VMState, saved: Bool = false, kind: VMKind = .linux, needsInstall: Bool = false) -> VMSummary {
+        let config = kind == .linux ? VMConfigTests.linux() : VMConfigTests.macOS()
+        return VMSummary(id: config.id, config: config, bundleURL: URL(fileURLWithPath: "/tmp/x.ladavm"), state: state,
+                         hasSavedState: saved, needsInstall: needsInstall)
+    }
+
+    func testTakeIsAllowedStoppedRunningOrPausedOnly() {
+        XCTAssertNil(VMSnapshotRules.takeProblem(vm(.stopped)))
+        XCTAssertNil(VMSnapshotRules.takeProblem(vm(.stopped, saved: true)))
+        XCTAssertNil(VMSnapshotRules.takeProblem(vm(.running)))
+        XCTAssertNil(VMSnapshotRules.takeProblem(vm(.paused)))
+        for state in [VMState.starting, .saving, .stopping, .installing, .downloading, .waitingForImage("x")] {
+            XCTAssertNotNil(VMSnapshotRules.takeProblem(vm(state)), "\(state)")
+        }
+        XCTAssertEqual(VMSnapshotRules.takeProblem(vm(.stopped, kind: .macOS, needsInstall: true)),
+                       "macOS isn't installed in “sequoia” yet, so there is nothing to snapshot.")
+        var damaged = vm(.stopped)
+        damaged.damageReason = "Its disk image (Disk.img) is missing."
+        XCTAssertNotNil(VMSnapshotRules.takeProblem(damaged))
+        var broken = vm(.stopped)
+        broken.snapshotsDamageReason = "x"
+        XCTAssertNotNil(VMSnapshotRules.takeProblem(broken))
+    }
+
+    func testRevertNeedsAStoppedVM() {
+        XCTAssertNil(VMSnapshotRules.revertProblem(vm(.stopped)))
+        XCTAssertNil(VMSnapshotRules.revertProblem(vm(.stopped, saved: true)))
+        XCTAssertEqual(VMSnapshotRules.revertProblem(vm(.running)), "Shut down or save “ubuntu-dev” before reverting it to a snapshot.")
+        XCTAssertNotNil(VMSnapshotRules.revertProblem(vm(.paused)))
+    }
+
+    func testWhatARevertWouldLoseIsSpelledOut() {
+        XCTAssertEqual(VMSnapshotRules.revertLoses(vm(.stopped)),
+                       "Changes to “ubuntu-dev” since its last snapshot are lost unless you take a snapshot of the current state first.")
+        XCTAssertEqual(VMSnapshotRules.revertLoses(vm(.stopped, saved: true)),
+                       "Changes to “ubuntu-dev” since its last snapshot, and its saved state, are lost unless you take a snapshot of the current state first.")
+    }
+}
+
+// MARK: - Files on disk (APFS clones in the temporary folder)
+
+final class VMSnapshotStoreTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("lada-vm-snap-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// A bundle with a small disk, NVRAM, identity and MAC files, as a stopped Linux VM has.
+    private func makeBundle(_ config: VMConfig = VMConfigTests.linux(), disk: String = "disk-v1") throws -> (VMBundle, VMConfig) {
+        let bundle = VMBundle(url: VMBundle.url(for: config.id, in: root))
+        try bundle.create(config)
+        try Data(disk.utf8).write(to: bundle.diskURL)
+        try Data("nvram-v1".utf8).write(to: bundle.efiVariableStoreURL)
+        try Data("machine-id".utf8).write(to: bundle.machineIdentifierURL)
+        try "02:11:22:33:44:55".write(to: bundle.macAddressURL, atomically: true, encoding: .utf8)
+        return (bundle, config)
+    }
+
+    private func text(_ url: URL) -> String? { (try? Data(contentsOf: url)).map { String(decoding: $0, as: UTF8.self) } }
+
+    func testCaptureClonesTheFilesAndRecordsTheTree() throws {
+        let (bundle, _) = try makeBundle()
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "Clean install", note: "fresh", date: Date())
+        let folder = store.folder(for: snapshot.id)
+        XCTAssertEqual(text(folder.appendingPathComponent("Disk.img")), "disk-v1")
+        XCTAssertEqual(text(folder.appendingPathComponent("NVRAM")), "nvram-v1")
+        XCTAssertNotNil(text(folder.appendingPathComponent("config.json")))
+        XCTAssertFalse(snapshot.hasState)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("SaveFile.vzvmsave").path))
+        let tree = try store.readTree()
+        XCTAssertEqual(tree.snapshots, [snapshot])
+        XCTAssertEqual(tree.currentParentID, snapshot.id)
+        XCTAssertEqual(bundle.snapshotsIndexURL.deletingLastPathComponent().lastPathComponent, "Snapshots")
+
+        // Writing the VM's disk afterwards leaves the snapshot alone (copy-on-write).
+        try Data("disk-v2".utf8).write(to: bundle.diskURL)
+        XCTAssertEqual(text(folder.appendingPathComponent("Disk.img")), "disk-v1")
+    }
+
+    func testCaptureOfASavedVMKeepsItsState() throws {
+        let (bundle, _) = try makeBundle()
+        try Data("state".utf8).write(to: bundle.saveFileURL)
+        let snapshot = try VMSnapshotStore(bundle: bundle).capture(name: "Saved", note: "", date: Date())
+        XCTAssertTrue(snapshot.hasState)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.saveFileURL.path), "the VM keeps its own saved state")
+    }
+
+    func testCaptureWithAStateAlreadyInTheFolder() throws {
+        let (bundle, _) = try makeBundle()
+        let store = VMSnapshotStore(bundle: bundle)
+        let id = UUID()
+        let folder = try store.prepareFolder(for: id)
+        try Data("live-state".utf8).write(to: folder.appendingPathComponent("SaveFile.vzvmsave"))
+        let snapshot = try store.capture(name: "Running", note: "", date: Date(), id: id)
+        XCTAssertTrue(snapshot.hasState)
+        XCTAssertEqual(text(folder.appendingPathComponent("SaveFile.vzvmsave")), "live-state")
+    }
+
+    func testFailedCaptureLeavesNothingBehind() throws {
+        let (bundle, _) = try makeBundle()
+        var store = VMSnapshotStore(bundle: bundle)
+        store.cloner = .refusing(errno: ENOTSUP)
+        XCTAssertThrowsError(try store.capture(name: "x", note: "", date: Date())) { error in
+            XCTAssertTrue(VMErrors.isCloneUnsupported(error))
+            XCTAssertTrue((error as? LadaError)?.explanation.contains("APFS") == true)
+        }
+        XCTAssertEqual(try store.readTree().snapshots, [])
+        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: bundle.snapshotsFolderURL.path)) ?? []
+        XCTAssertTrue(leftovers.filter { $0 != "snapshots.json" }.isEmpty, "\(leftovers)")
+    }
+
+    func testRevertSwapsTheFilesBackAndKeepsTheName() throws {
+        var (bundle, config) = try makeBundle()
+        let store = VMSnapshotStore(bundle: bundle)
+        let first = try store.capture(name: "v1", note: "", date: Date())
+        // Change everything after the snapshot: disk, NVRAM, settings, and save a state.
+        try Data("disk-v2".utf8).write(to: bundle.diskURL)
+        try Data("nvram-v2".utf8).write(to: bundle.efiVariableStoreURL)
+        config.name = "renamed"
+        config.cpus = 2
+        config.startAtLaunch = true
+        try bundle.writeConfig(config)
+        try Data("state-v2".utf8).write(to: bundle.saveFileURL)
+
+        let reverted = try store.revert(to: first.id)
+        XCTAssertEqual(reverted.id, first.id)
+        XCTAssertEqual(text(bundle.diskURL), "disk-v1")
+        XCTAssertEqual(text(bundle.efiVariableStoreURL), "nvram-v1")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.saveFileURL.path), "the snapshot had no state")
+        let after = try bundle.readConfig()
+        XCTAssertEqual(after.cpus, 4, "the hardware comes back with the snapshot")
+        XCTAssertEqual(after.name, "renamed", "the name stays")
+        XCTAssertTrue(after.startAtLaunch, "Start at launch stays")
+        XCTAssertEqual(try store.readTree().currentParentID, first.id)
+        XCTAssertEqual(text(store.folder(for: first.id).appendingPathComponent("Disk.img")), "disk-v1", "the snapshot itself is untouched")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: bundle.snapshotsFolderURL.path)
+        XCTAssertFalse(leftovers.contains { $0.hasPrefix(".revert") }, "\(leftovers)")
+        // The VM is still a valid bundle.
+        XCTAssertNil(VMBundleScanner.scan(root: root).first?.damageReason)
+    }
+
+    func testRevertToAStateSnapshotRestoresTheSavedState() throws {
+        let (bundle, _) = try makeBundle()
+        try Data("state-v1".utf8).write(to: bundle.saveFileURL)
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "running", note: "", date: Date())
+        try FileManager.default.removeItem(at: bundle.saveFileURL)
+        _ = try store.revert(to: snapshot.id)
+        XCTAssertEqual(text(bundle.saveFileURL), "state-v1")
+        XCTAssertTrue(VMBundleScanner.scan(root: root).first?.hasSavedState == true)
+    }
+
+    func testFailedRevertChangesNothing() throws {
+        let (bundle, _) = try makeBundle()
+        var store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "v1", note: "", date: Date())
+        try Data("disk-v2".utf8).write(to: bundle.diskURL)
+        try Data("state".utf8).write(to: bundle.saveFileURL)
+        store.cloner = .refusing(errno: EXDEV)
+        XCTAssertThrowsError(try store.revert(to: snapshot.id))
+        XCTAssertEqual(text(bundle.diskURL), "disk-v2")
+        XCTAssertEqual(text(bundle.saveFileURL), "state", "the current saved state is kept")
+        XCTAssertThrowsError(try store.revert(to: UUID()), "an unknown snapshot")
+    }
+
+    func testDeleteRemovesTheFilesAndReparents() throws {
+        let (bundle, _) = try makeBundle()
+        let store = VMSnapshotStore(bundle: bundle)
+        let a = try store.capture(name: "A", note: "", date: Date())
+        let b = try store.capture(name: "B", note: "", date: Date())
+        let c = try store.capture(name: "C", note: "", date: Date())
+        try store.delete(b.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.folder(for: b.id).path))
+        let tree = try store.readTree()
+        XCTAssertEqual(tree.snapshot(c.id)?.parentID, a.id)
+        XCTAssertEqual(tree.currentParentID, c.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.folder(for: c.id).appendingPathComponent("Disk.img").path))
+        XCTAssertThrowsError(try store.delete(b.id), "already gone")
+    }
+
+    func testRenameAndNote() throws {
+        let (bundle, _) = try makeBundle()
+        let store = VMSnapshotStore(bundle: bundle)
+        let a = try store.capture(name: "A", note: "", date: Date())
+        try store.update(a.id, name: "  Before kernel  ", note: "works")
+        XCTAssertEqual(try store.readTree().snapshot(a.id)?.name, "Before kernel")
+        XCTAssertEqual(try store.readTree().snapshot(a.id)?.note, "works")
+        XCTAssertThrowsError(try store.update(a.id, name: "", note: ""))
+    }
+
+    func testADamagedIndexIsReportedNotOverwritten() throws {
+        let (bundle, _) = try makeBundle()
+        try FileManager.default.createDirectory(at: bundle.snapshotsFolderURL, withIntermediateDirectories: true)
+        try Data("{not json".utf8).write(to: bundle.snapshotsIndexURL)
+        let store = VMSnapshotStore(bundle: bundle)
+        XCTAssertThrowsError(try store.readTree())
+        XCTAssertThrowsError(try store.capture(name: "x", note: "", date: Date()))
+        XCTAssertEqual(text(bundle.snapshotsIndexURL), "{not json")
+        let entry = try XCTUnwrap(VMBundleScanner.scan(root: root).first)
+        XCTAssertNotNil(entry.snapshotsDamageReason)
+        XCTAssertNil(entry.damageReason, "the VM itself still works")
+    }
+
+    func testScanReadsTheTree() throws {
+        let (bundle, _) = try makeBundle()
+        let snapshot = try VMSnapshotStore(bundle: bundle).capture(name: "A", note: "", date: Date())
+        let entry = try XCTUnwrap(VMBundleScanner.scan(root: root).first)
+        XCTAssertEqual(entry.snapshots.snapshots.map(\.id), [snapshot.id])
+        XCTAssertEqual(VMSummary(entry: entry).snapshots.snapshots.map(\.id), [snapshot.id])
+    }
+
+    // MARK: Clone to a new VM
+
+    func testCloneMakesAValidBundleWithItsOwnIdentityAndNoState() throws {
+        let (bundle, config) = try makeBundle()
+        try Data("state".utf8).write(to: bundle.saveFileURL)
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "A", note: "", date: Date())
+        XCTAssertTrue(snapshot.hasState)
+        try Data("disk-v2".utf8).write(to: bundle.diskURL)
+
+        let result = try store.cloneToNewVM(snapshot.id, name: "clone", root: root, newMacMachineIdentifier: { Data("new-mac-id".utf8) })
+        XCTAssertFalse(result.usedFullCopy)
+        XCTAssertNotEqual(result.id, config.id)
+        let clone = VMBundle(url: VMBundle.url(for: result.id, in: root))
+        XCTAssertEqual(text(clone.diskURL), "disk-v1", "the clone starts from the snapshot, not the current disk")
+        XCTAssertEqual(text(clone.efiVariableStoreURL), "nvram-v1")
+        for url in [clone.saveFileURL, clone.macAddressURL, clone.machineIdentifierURL, clone.snapshotsFolderURL] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent)
+        }
+        let cloneConfig = try clone.readConfig()
+        XCTAssertEqual(cloneConfig.id, result.id)
+        XCTAssertEqual(cloneConfig.name, "clone")
+        XCTAssertNil(cloneConfig.macAddress)
+        XCTAssertFalse(cloneConfig.startAtLaunch)
+        XCTAssertEqual(cloneConfig.diskAllocation, .sparse)
+        let entry = try XCTUnwrap(VMBundleScanner.scan(root: root).first { $0.id == result.id })
+        XCTAssertNil(entry.damageReason)
+        XCTAssertFalse(entry.hasSavedState, "a clone never shares a saved state")
+        XCTAssertTrue(entry.snapshots.snapshots.isEmpty)
+        // The source keeps everything.
+        XCTAssertEqual(text(bundle.saveFileURL), "state")
+    }
+
+    func testMacOSCloneGetsANewMachineIdentifier() throws {
+        let config = VMConfigTests.macOS()
+        let (bundle, _) = try makeBundle(config)
+        try Data("aux".utf8).write(to: bundle.auxiliaryStorageURL)
+        try Data("model".utf8).write(to: bundle.hardwareModelURL)
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "A", note: "", date: Date())
+        let result = try store.cloneToNewVM(snapshot.id, name: "mac clone", root: root, newMacMachineIdentifier: { Data("new-mac-id".utf8) })
+        let clone = VMBundle(url: VMBundle.url(for: result.id, in: root))
+        XCTAssertEqual(text(clone.machineIdentifierURL), "new-mac-id")
+        XCTAssertEqual(text(clone.auxiliaryStorageURL), "aux")
+        XCTAssertEqual(text(clone.hardwareModelURL), "model")
+        XCTAssertEqual(VMBundleScanner.scan(root: root).first { $0.id == result.id }?.needsInstall, false)
+    }
+
+    func testCloneOnAVolumeWithoutClonesIsRefusedUnlessAFullCopyIsChosen() throws {
+        let (bundle, _) = try makeBundle()
+        var store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "A", note: "", date: Date())
+        store.cloner = .refusing(errno: ENOTSUP)
+        XCTAssertThrowsError(try store.cloneToNewVM(snapshot.id, name: "c", root: root, newMacMachineIdentifier: { Data() })) { error in
+            XCTAssertTrue(VMErrors.isCloneUnsupported(error))
+            XCTAssertTrue((error as? LadaError)?.suggestedRemediation.contains("full copy") == true)
+        }
+        XCTAssertEqual(VMBundleScanner.scan(root: root).count, 1, "no half-made bundle is left")
+
+        let result = try store.cloneToNewVM(snapshot.id, name: "c", root: root, allowFullCopy: true, newMacMachineIdentifier: { Data() })
+        XCTAssertTrue(result.usedFullCopy)
+        XCTAssertEqual(text(VMBundle(url: VMBundle.url(for: result.id, in: root)).diskURL), "disk-v1")
+    }
+
+    func testCloneOfAnUnknownSnapshotFails() throws {
+        let (bundle, _) = try makeBundle()
+        XCTAssertThrowsError(try VMSnapshotStore(bundle: bundle).cloneToNewVM(UUID(), name: "c", root: root, newMacMachineIdentifier: { Data() }))
+    }
+
+    // MARK: Sizes
+
+    func testSizesAreMeasuredFromAllocatedBlocks() throws {
+        let (bundle, _) = try makeBundle()
+        try Data(repeating: 7, count: 1_048_576).write(to: bundle.diskURL)
+        let store = VMSnapshotStore(bundle: bundle)
+        let snapshot = try store.capture(name: "A", note: "", date: Date())
+        let size = try XCTUnwrap(VMStorageMeasure.measure(store.folder(for: snapshot.id)))
+        XCTAssertGreaterThanOrEqual(size.allocatedBytes, 1_048_576)
+        // The clone shares the disk's blocks, so almost none of them are its own.
+        // APFS reports each file's private size; the temporary folder is on APFS.
+        let own = try XCTUnwrap(size.privateBytes)
+        XCTAssertLessThan(own, 1_048_576, "a fresh clone's disk blocks are shared")
+        let original = try XCTUnwrap(VMStorageMeasure.measure(bundle.diskURL))
+        XCTAssertGreaterThanOrEqual(original.allocatedBytes, 1_048_576)
+        XCTAssertNil(VMStorageMeasure.measure(root.appendingPathComponent("missing")))
+    }
+}
+
+// MARK: - The services
+
+@MainActor
+final class VMSnapshotServiceTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("lada-vm-snapsvc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func liveWithVM() async throws -> (LiveVirtualMachineService, VMConfig, VMBundle) {
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
+        var config = VMConfigTests.linux()
+        config.diskGB = 8
+        try await service.create(config)
+        let bundle = VMBundle(url: VMBundle.url(for: config.id, in: root))
+        try Data("disk-v1".utf8).write(to: bundle.diskURL)
+        return (service, config, bundle)
+    }
+
+    func testLiveTakeRevertDeleteOnAStoppedVM() async throws {
+        let (service, config, bundle) = try await liveWithVM()
+        let a = try await service.takeSnapshot(id: config.id, name: "A", note: "first")
+        XCTAssertEqual(service.machine(config.id)?.snapshots.snapshots.map(\.id), [a.id])
+        XCTAssertFalse(a.hasState)
+
+        try Data("disk-v2".utf8).write(to: bundle.diskURL)
+        try await service.revert(id: config.id, to: a.id, current: .snapshotFirst(name: "Before revert", note: ""))
+        let tree = try XCTUnwrap(service.machine(config.id)?.snapshots)
+        XCTAssertEqual(tree.snapshots.count, 2, "the current state was kept as a snapshot")
+        let kept = try XCTUnwrap(tree.snapshots.first { $0.name == "Before revert" })
+        XCTAssertEqual(kept.parentID, a.id)
+        XCTAssertEqual(tree.currentParentID, a.id)
+        XCTAssertEqual(String(decoding: try Data(contentsOf: bundle.diskURL), as: UTF8.self), "disk-v1")
+        let keptDisk = VMSnapshotStore(bundle: bundle).folder(for: kept.id).appendingPathComponent("Disk.img")
+        XCTAssertEqual(String(decoding: try Data(contentsOf: keptDisk), as: UTF8.self), "disk-v2")
+
+        try await service.deleteSnapshot(id: config.id, snapshotID: a.id)
+        XCTAssertEqual(service.machine(config.id)?.snapshots.snapshot(kept.id)?.parentID, nil)
+        XCTAssertNil(service.machine(config.id)?.snapshots.currentParentID)
+
+        try await service.updateSnapshot(id: config.id, snapshotID: kept.id, name: "Kept", note: "n")
+        XCTAssertEqual(service.machine(config.id)?.snapshots.snapshot(kept.id)?.name, "Kept")
+    }
+
+    func testLiveRevertDiscardAndSavedStateFlag() async throws {
+        let (service, config, bundle) = try await liveWithVM()
+        let a = try await service.takeSnapshot(id: config.id, name: "A", note: "")
+        try Data("state".utf8).write(to: bundle.saveFileURL)
+        service.refresh()
+        XCTAssertEqual(service.machine(config.id)?.hasSavedState, true)
+        try await service.revert(id: config.id, to: a.id, current: .discard)
+        XCTAssertEqual(service.machine(config.id)?.hasSavedState, false)
+        XCTAssertEqual(service.machine(config.id)?.snapshots.snapshots.count, 1)
+    }
+
+    func testLiveCloneAppearsInTheListAndDuplicateDropsSnapshots() async throws {
+        let (service, config, bundle) = try await liveWithVM()
+        let a = try await service.takeSnapshot(id: config.id, name: "A", note: "")
+        let result = try await service.cloneSnapshot(id: config.id, snapshotID: a.id, newName: "from A", allowFullCopy: false)
+        XCTAssertEqual(service.machine(result.id)?.name, "from A")
+        XCTAssertEqual(service.machine(result.id)?.state, .stopped)
+        do {
+            _ = try await service.cloneSnapshot(id: config.id, snapshotID: a.id, newName: "from A", allowFullCopy: false)
+            XCTFail("the name is taken")
+        } catch {}
+
+        let copy = try await service.duplicate(id: config.id, newName: "dup")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: VMBundle(url: VMBundle.url(for: copy, in: root)).snapshotsFolderURL.path),
+                       "a duplicate never takes the original's snapshots or their saved states")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.snapshotsFolderURL.path))
+
+        let sizes = await service.snapshotSizes(id: config.id)
+        XCTAssertNotNil(sizes[a.id])
+        let cloneSize = await service.storageSize(id: result.id)
+        XCTAssertNotNil(cloneSize)
+    }
+
+    func testMockFollowsTheSameRules() async throws {
+        let vms = MockVirtualMachineService.withSampleMachines()
+        let running = try XCTUnwrap(vms.machines.first { $0.state == .running })
+        let a = try await vms.takeSnapshot(id: running.id, name: "Live", note: "")
+        XCTAssertTrue(a.hasState, "a snapshot of a running VM keeps its memory state")
+        XCTAssertEqual(vms.machine(running.id)?.state, .running, "it keeps running")
+        do {
+            try await vms.revert(id: running.id, to: a.id, current: .discard)
+            XCTFail("revert needs a stopped VM")
+        } catch {}
+        try await vms.stop(id: running.id)
+        let b = try await vms.takeSnapshot(id: running.id, name: "Off", note: "")
+        XCTAssertFalse(b.hasState)
+        try await vms.revert(id: running.id, to: a.id, current: .snapshotFirst(name: "Mine", note: ""))
+        XCTAssertEqual(vms.machine(running.id)?.hasSavedState, true, "reverting to a state snapshot leaves a saved state")
+        XCTAssertEqual(vms.machine(running.id)?.snapshots.snapshots.count, 3)
+        try await vms.deleteSnapshot(id: running.id, snapshotID: a.id)
+        XCTAssertEqual(vms.machine(running.id)?.snapshots.snapshot(b.id)?.parentID, nil)
+        let clone = try await vms.cloneSnapshot(id: running.id, snapshotID: b.id, newName: "clone of off", allowFullCopy: false)
+        XCTAssertEqual(vms.machine(clone.id)?.hasSavedState, false)
+        XCTAssertTrue(vms.machine(clone.id)?.snapshots.snapshots.isEmpty == true)
+        do {
+            _ = try await vms.takeSnapshot(id: running.id, name: " ", note: "")
+            XCTFail("a name is needed")
+        } catch {}
+    }
+}
+
+// MARK: - Activity
+
+@MainActor
+final class VMSnapshotActionsTests: XCTestCase {
+    func testSnapshotActionsAreRecordedInActivity() async throws {
+        let vms = MockVirtualMachineService.withSampleMachines()
+        let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService(), virtualMachineService: vms)
+        let vm = try XCTUnwrap(vms.machines.first { $0.state == .stopped })
+        await VMSnapshotActions.take(appState: state, id: vm.id, name: "Before", note: "")
+        let snapshot = try XCTUnwrap(vms.machine(vm.id)?.snapshots.snapshots.first)
+        await VMSnapshotActions.rename(appState: state, id: vm.id, snapshotID: snapshot.id, name: "Before update", note: "")
+        await VMSnapshotActions.clone(appState: state, id: vm.id, snapshotID: snapshot.id, newName: "clone", allowFullCopy: false)
+        await VMSnapshotActions.revert(appState: state, id: vm.id, snapshotID: snapshot.id, current: .discard)
+        await VMSnapshotActions.delete(appState: state, id: vm.id, snapshotID: snapshot.id)
+        let titles = state.activityEvents.map(\.title)
+        for expected in ["Take snapshot of \(vm.name)", "Rename snapshot of \(vm.name)", "Clone snapshot of \(vm.name)",
+                         "Revert \(vm.name) to a snapshot", "Delete snapshot of \(vm.name)"] {
+            XCTAssertTrue(titles.contains(expected), "\(expected) not in \(titles)")
+        }
+        XCTAssertTrue(state.activityEvents.allSatisfy { $0.outcome == .success }, "\(state.activityEvents.map(\.detail))")
+        XCTAssertNotNil(vms.machine(where: "clone"))
+    }
+}
+
+extension MockVirtualMachineService {
+    fileprivate func machine(where name: String) -> VMSummary? { machines.first { $0.name == name } }
+}

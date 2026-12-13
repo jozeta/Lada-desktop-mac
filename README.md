@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.27.1** · [Changelog](CHANGELOG.md)
+**Version: 1.28.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.27.1
+## What's new in 1.28.0
 
-This section covers 1.17.0 to 1.27.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.28.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **VM snapshots, engine (1.28.0):** snapshots of stopped, running or paused VMs as APFS clones (with the memory state when running), revert (keeping the current state as a snapshot first, or discarding it), delete with children kept, rename and notes, and clones of a snapshot into a new VM that share its disk blocks; sizes are measured. The Snapshot Manager comes next.
 - **Fixes (1.27.1):** the Activity log survives a crash between saving an entry and its head, two Låda instances writing at once and damaged lines (only that line is lost, and unreadable files are named), and entries keep their start time; restart policies resume when the container system is started during a slow refresh.
 - **Default DNS for containers (1.27.0):** Settings → System & Runtime sets the nameservers, search domains and resolver options new containers get (`[container.dns]` in config.toml, container 1.7.1+), with a preview and a Restart Runtime Services button. Låda is now tested on container 1.7.1, and all 35 Image Library presets start on it.
 - **Fixes (1.26.1):** starting or stopping the container system updates the Dashboard, Settings, the menu-bar popover and every list at once, and the Refresh and Retry buttons always refresh.

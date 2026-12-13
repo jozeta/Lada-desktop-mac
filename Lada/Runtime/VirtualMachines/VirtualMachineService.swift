@@ -51,6 +51,27 @@ public protocol VirtualMachineService: AnyObject {
     /// The IPv4 address macOS's NAT gave each running VM, as reported in its DHCP leases (matched
     /// by the VM's MAC address). VMs with no lease are left out; never fails.
     func networkAddresses() async -> [UUID: String]
+    // MARK: Snapshots (VMSnapshot.swift; `VMSummary.snapshots` holds each VM's tree)
+
+    /// Takes a snapshot under the current state. Stopped VMs: APFS clones of the bundle's files (and
+    /// of a saved state, when there is one). Running or paused VMs: paused, their memory state saved
+    /// into the snapshot, the files cloned, then resumed if they were running. Refused per
+    /// `VMSnapshotRules.takeProblem`.
+    func takeSnapshot(id: UUID, name: String, note: String) async throws -> VMSnapshot
+    /// Puts a stopped VM back to a snapshot. `current` says what happens to the current state:
+    /// kept as a snapshot first, or discarded (the caller asks the user; never implicit).
+    func revert(id: UUID, to snapshotID: UUID, current: VMCurrentStateChoice) async throws
+    /// Deletes one snapshot's files; its children move to its parent. Allowed in any VM state.
+    func deleteSnapshot(id: UUID, snapshotID: UUID) async throws
+    func updateSnapshot(id: UUID, snapshotID: UUID, name: String, note: String) async throws
+    /// A new, stopped VM from a snapshot: disk and boot storage are APFS clones (shared blocks), with a
+    /// new id, MAC address and machine identity, and no saved state. On a volume without clones it
+    /// is refused (`VMErrors.isCloneUnsupported`) unless `allowFullCopy`.
+    func cloneSnapshot(id: UUID, snapshotID: UUID, newName: String, allowFullCopy: Bool) async throws -> VMCloneResult
+    /// Each snapshot's measured size (missing: not measurable).
+    func snapshotSizes(id: UUID) async -> [UUID: VMStorageSize]
+    /// The whole bundle's measured size (for a clone: `privateBytes` is what it uses on its own).
+    func storageSize(id: UUID) async -> VMStorageSize?
     /// Called when a running VM's network device is disconnected (the VM keeps running): the VM
     /// and the message in plain words. The framework's only signal for it.
     var onNetworkLost: (@MainActor (UUID, String) -> Void)? { get set }

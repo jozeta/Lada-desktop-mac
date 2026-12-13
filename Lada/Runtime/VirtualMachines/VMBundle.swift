@@ -323,6 +323,10 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     public var note: String?
     /// 0...1 while downloading or installing.
     public var progress: Double?
+    /// The VM's snapshots (empty when it has none, or when the list can't be read).
+    public var snapshots: VMSnapshotTree
+    /// Why the snapshot list can't be read, in plain words; snapshot actions are refused meanwhile.
+    public var snapshotsDamageReason: String?
 
     /// The VM's name, or its bundle folder's name when the settings can't be used.
     public var name: String { config?.name ?? bundleURL.deletingPathExtension().lastPathComponent }
@@ -349,7 +353,8 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     }
 
     public init(id: UUID, config: VMConfig?, bundleURL: URL, state: VMState = .stopped, hasSavedState: Bool = false,
-                needsInstall: Bool = false, damageReason: String? = nil, note: String? = nil, progress: Double? = nil) {
+                needsInstall: Bool = false, damageReason: String? = nil, note: String? = nil, progress: Double? = nil,
+                snapshots: VMSnapshotTree = VMSnapshotTree(), snapshotsDamageReason: String? = nil) {
         self.id = id
         self.config = config
         self.bundleURL = bundleURL
@@ -359,12 +364,15 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
         self.damageReason = damageReason
         self.note = note
         self.progress = progress
+        self.snapshots = snapshots
+        self.snapshotsDamageReason = snapshotsDamageReason
     }
 
     init(entry: VMBundleEntry) {
         let pending = entry.config?.pendingImageID != nil && entry.damageReason == nil
         self.init(id: entry.id, config: entry.config, bundleURL: entry.url, state: pending ? .interruptedDownload : .stopped,
-                  hasSavedState: entry.hasSavedState, needsInstall: entry.needsInstall, damageReason: entry.damageReason)
+                  hasSavedState: entry.hasSavedState, needsInstall: entry.needsInstall, damageReason: entry.damageReason,
+                  snapshots: entry.snapshots, snapshotsDamageReason: entry.snapshotsDamageReason)
     }
 }
 
@@ -388,6 +396,9 @@ public struct VMBundle: Sendable {
     public var saveFileURL: URL { url.appendingPathComponent("SaveFile.vzvmsave") }
     /// The guest's serial console output, when `serialLog` is on (size-capped).
     public var consoleLogURL: URL { url.appendingPathComponent("console.log") }
+    /// One folder per snapshot (`<UUID>/`) and the tree, `snapshots.json`.
+    public var snapshotsFolderURL: URL { url.appendingPathComponent("Snapshots", isDirectory: true) }
+    public var snapshotsIndexURL: URL { snapshotsFolderURL.appendingPathComponent("snapshots.json") }
 
     /// The MAC address in the bundle's `MACAddress` file (normalized), if any.
     public func readMACAddress() -> String? {
@@ -484,6 +495,8 @@ public struct VMBundleEntry: Equatable, Sendable {
     public let hasSavedState: Bool
     public let needsInstall: Bool
     public let folderName: String
+    public var snapshots = VMSnapshotTree()
+    public var snapshotsDamageReason: String?
 
     public var displayName: String { config?.name ?? folderName }
 }
@@ -524,9 +537,15 @@ public enum VMBundleScanner {
                 reason = "Its disk image (Disk.img) is missing."
             }
             let needsInstall = config?.kind == .macOS && !fm.fileExists(atPath: bundle.hardwareModelURL.path)
-            entries.append(VMBundleEntry(id: id, url: url, config: config, damageReason: reason,
-                                         hasSavedState: fm.fileExists(atPath: bundle.saveFileURL.path),
-                                         needsInstall: needsInstall, folderName: folderName))
+            var entry = VMBundleEntry(id: id, url: url, config: config, damageReason: reason,
+                                      hasSavedState: fm.fileExists(atPath: bundle.saveFileURL.path),
+                                      needsInstall: needsInstall, folderName: folderName)
+            do {
+                entry.snapshots = try VMSnapshotStore(bundle: bundle).readTree()
+            } catch {
+                entry.snapshotsDamageReason = VMSnapshotStore.damagedIndexReason
+            }
+            entries.append(entry)
         }
         return entries.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
@@ -587,6 +606,22 @@ public enum VMErrors {
         LadaError(category: .unsupportedOperation,
                   explanation: "“\(name)” is waiting for its installer image.",
                   suggestedRemediation: "Wait for the download to finish, or use Retry.", documentationURL: nil)
+    }
+
+    static let cloneUnsupportedID = UUID(uuidString: "6C0E1D6A-0000-4000-8000-000000000003")!
+
+    /// The volume can't make APFS clones (clonefile(2) answered ENOTSUP or EXDEV). Snapshots need
+    /// clones; a clone to a new VM may instead be made as a full copy when the user chooses one.
+    public static func cloneUnsupported(_ reason: String, fullCopyOffered: Bool = false) -> LadaError {
+        LadaError(id: cloneUnsupportedID, category: .unsupportedOperation, explanation: reason,
+                  suggestedRemediation: fullCopyOffered
+                    ? "Make a full copy instead: it takes as much space as the snapshot's disk."
+                    : "Snapshots need the virtual machines folder on an APFS volume.",
+                  isRetryable: false, documentationURL: nil)
+    }
+
+    public static func isCloneUnsupported(_ error: Error) -> Bool {
+        (error as? LadaError)?.id == cloneUnsupportedID
     }
 
     public static func invalidState(_ name: String, _ action: String, _ state: VMState) -> LadaError {

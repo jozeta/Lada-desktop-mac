@@ -6,6 +6,27 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.28.0] - 2026-12-13
+
+### Added
+
+- Virtual machine snapshots (engine; the Snapshot Manager follows): a snapshot is an APFS clone
+  of the VM's disk, NVRAM or auxiliary storage, identity files and settings, plus its memory state
+  when taken while it runs or is paused (paused, saved, cloned, resumed). Snapshots live in the
+  bundle's `Snapshots/` folder with a tree in `snapshots.json` (parent, name, note, date, state,
+  and where the current state hangs)
+- Revert to a snapshot (stopped or saved VMs): the caller always chooses between keeping the
+  current state as a snapshot first and discarding it; files are staged first, so a failed revert
+  changes nothing, and the VM keeps its name and Start at launch
+- Delete a snapshot (the snapshots taken after it move to its parent), rename it and edit its note
+- Clone a snapshot into a new VM: the disk and boot storage are APFS clones sharing their blocks,
+  with a new id, MAC address and machine identity and no saved state; on a volume without APFS
+  clones Låda refuses with the reason and makes a full copy only when asked
+- Measured sizes of each snapshot and each VM: allocated blocks and the blocks only they use
+  (APFS private size)
+- Snapshot actions are recorded in Activity
+- Duplicate no longer copies the original's snapshots (they hold its saved states)
+
 ## [1.27.1] - 2026-12-13
 
 ### Fixed

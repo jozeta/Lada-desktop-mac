@@ -19,6 +19,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private var downloadWaiters: Set<UUID> = []
     @ObservationIgnored private let networks: any VMNetworkService
     @ObservationIgnored private var serialLogs: [UUID: VMSerialLog] = [:]
+    /// VMs with a snapshot action under way (one at a time per VM).
+    @ObservationIgnored private var snapshotBusy: Set<UUID> = []
+    /// How files are cloned (tests replace it to act out a volume without APFS clones).
+    @ObservationIgnored var cloner: VMFileCloner = .live
 
     public init(root: URL = VMBundle.defaultRoot(), networks: any VMNetworkService) {
         self.root = root
@@ -399,8 +403,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             // An APFS clone: instant, and blocks are shared until either VM writes them.
             try FileManager.default.copyItem(at: source.url, to: target.url)
             // The saved state is tied to the original's identity; the copy gets its own network
-            // address and machine identity.
-            for url in [target.saveFileURL, target.macAddressURL, target.machineIdentifierURL] {
+            // address and machine identity, and none of the original's snapshots (they hold its
+            // saved states).
+            for url in [target.saveFileURL, target.macAddressURL, target.machineIdentifierURL, target.snapshotsFolderURL] {
                 try? FileManager.default.removeItem(at: url)
             }
             if copy.kind == .macOS, !vm.needsInstall {
@@ -502,6 +507,127 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         changed.pendingImageID = catalogID
         try bundle(id).writeConfig(changed)
         update(id) { $0.config = changed }
+    }
+
+    // MARK: Snapshots
+
+    private func snapshotStore(_ id: UUID) -> VMSnapshotStore {
+        var store = VMSnapshotStore(bundle: bundle(id))
+        store.cloner = cloner
+        return store
+    }
+
+    /// Runs one snapshot action for the VM at a time, then re-reads the bundles.
+    private func withSnapshotLock<T>(_ id: UUID, name: String, _ body: () async throws -> T) async throws -> T {
+        guard snapshotBusy.insert(id).inserted else {
+            throw VMErrors.failure("Another snapshot action on “\(name)” is still running.", remedy: "Wait for it to finish.")
+        }
+        defer {
+            snapshotBusy.remove(id)
+            refresh()
+        }
+        do {
+            return try await body()
+        } catch {
+            throw Self.mapped(error)
+        }
+    }
+
+    public func takeSnapshot(id: UUID, name: String, note: String) async throws -> VMSnapshot {
+        let vm = try existing(id)
+        if let problem = VMSnapshotRules.takeProblem(vm) { throw VMErrors.failure(problem) }
+        return try await withSnapshotLock(id, name: vm.name) {
+            let store = snapshotStore(id)
+            guard vm.state != .stopped else { return try store.capture(name: name, note: note, date: Date()) }
+            return try await takeLiveSnapshot(vm, store: store, name: name, note: note)
+        }
+    }
+
+    /// Pause → save the memory state into the snapshot → clone the files → resume (if it ran).
+    private func takeLiveSnapshot(_ vm: VMSummary, store: VMSnapshotStore, name: String, note: String) async throws -> VMSnapshot {
+        if let problem = VMSnapshotRules.nameProblem(name) ?? VMSnapshotRules.noteProblem(note) { throw VMErrors.failure(problem) }
+        guard let machine = instances[vm.id] else { throw VMErrors.invalidState(vm.name, "take a snapshot of", vm.state) }
+        let wasRunning = vm.state == .running
+        let snapshotID = UUID()
+        let folder = try store.prepareFolder(for: snapshotID)
+        update(vm.id) { $0.state = .saving }
+        defer {
+            if instances[vm.id] != nil { update(vm.id) { $0.state = machine.state == .running ? .running : .paused } }
+        }
+        do {
+            if machine.state == .running {
+                guard machine.canPause else { throw VMErrors.failure("“\(vm.name)” can't be paused right now.") }
+                try await machine.pause()
+            }
+            try await machine.saveMachineStateTo(url: folder.appendingPathComponent(VMSnapshotStore.saveFileName))
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            if wasRunning, machine.canResume { try? await machine.resume() }
+            throw VMErrors.failure("Couldn't save the memory state of “\(vm.name)” for the snapshot: \(Self.mapped(error).localizedDescription)",
+                                   remedy: "Shut it down and take the snapshot then. Some guests can't be saved while running.")
+        }
+        do {
+            let snapshot = try store.capture(name: name, note: note, date: Date(), id: snapshotID)
+            if wasRunning, machine.canResume { try await machine.resume() }
+            return snapshot
+        } catch {
+            if wasRunning, machine.canResume { try? await machine.resume() }
+            throw error
+        }
+    }
+
+    public func revert(id: UUID, to snapshotID: UUID, current: VMCurrentStateChoice) async throws {
+        let vm = try existing(id)
+        if let problem = VMSnapshotRules.revertProblem(vm) { throw VMErrors.failure(problem) }
+        try await withSnapshotLock(id, name: vm.name) {
+            let store = snapshotStore(id)
+            guard try store.readTree().snapshot(snapshotID) != nil else { throw VMErrors.failure("That snapshot no longer exists.") }
+            if case .snapshotFirst(let name, let note) = current {
+                _ = try store.capture(name: name, note: note, date: Date())
+            }
+            try store.revert(to: snapshotID)
+        }
+    }
+
+    public func deleteSnapshot(id: UUID, snapshotID: UUID) async throws {
+        let vm = try existing(id)
+        if let reason = vm.snapshotsDamageReason { throw VMErrors.failure(reason) }
+        try await withSnapshotLock(id, name: vm.name) { try snapshotStore(id).delete(snapshotID) }
+    }
+
+    public func updateSnapshot(id: UUID, snapshotID: UUID, name: String, note: String) async throws {
+        let vm = try existing(id)
+        if let reason = vm.snapshotsDamageReason { throw VMErrors.failure(reason) }
+        try await withSnapshotLock(id, name: vm.name) { try snapshotStore(id).update(snapshotID, name: name, note: note) }
+    }
+
+    public func cloneSnapshot(id: UUID, snapshotID: UUID, newName: String, allowFullCopy: Bool) async throws -> VMCloneResult {
+        let vm = try existing(id)
+        if let problem = VMSnapshotRules.cloneProblem(vm)
+            ?? VMConfigurationBuilder.nameProblem(newName, existingNames: machines.map(\.name)) {
+            throw VMErrors.failure(problem)
+        }
+        return try await withSnapshotLock(id, name: vm.name) {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            return try snapshotStore(id).cloneToNewVM(snapshotID, name: newName, root: root, allowFullCopy: allowFullCopy,
+                                                      newMacMachineIdentifier: { VZMacMachineIdentifier().dataRepresentation })
+        }
+    }
+
+    public func snapshotSizes(id: UUID) async -> [UUID: VMStorageSize] {
+        guard let vm = machine(id) else { return [:] }
+        let store = VMSnapshotStore(bundle: VMBundle(url: vm.bundleURL))
+        let targets = vm.snapshots.snapshots.map { ($0.id, store.folder(for: $0.id)) }
+        return await Task.detached(priority: .utility) {
+            var sizes: [UUID: VMStorageSize] = [:]
+            for (snapshotID, folder) in targets { sizes[snapshotID] = VMStorageMeasure.measure(folder) }
+            return sizes
+        }.value
+    }
+
+    public func storageSize(id: UUID) async -> VMStorageSize? {
+        guard let url = machine(id)?.bundleURL else { return nil }
+        return await Task.detached(priority: .utility) { VMStorageMeasure.measure(url) }.value
     }
 
     // MARK: Errors
