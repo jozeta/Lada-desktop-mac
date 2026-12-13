@@ -21,7 +21,14 @@ public struct VMUSBDrive: Identifiable, Equatable, Sendable {
 /// When a disk image may be attached as a USB drive, in plain words.
 public enum VMUSBRules {
     public static let imageExtensions = ["img", "iso", "dmg", "raw"]
-    public static let passthroughNote = "Apple's Virtualization framework can't pass through physical USB devices."
+    /// Physical USB passthrough: macOS 27 adds it (`VZUSBPassthroughDevice`), but only for apps
+    /// signed with Apple's restricted `com.apple.developer.accessory-access.usb` entitlement, which
+    /// this build doesn't have.
+    public static func passthroughNote(macOSMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> String {
+        macOSMajor >= 27
+            ? "Physical USB devices need Apple's USB accessory entitlement in a signed release: not available in this build."
+            : "Physical USB devices aren't supported by Apple's Virtualization framework before macOS 27."
+    }
 
     /// The configurations `start` tries when restoring a saved state: with the USB controller,
     /// then without. The framework restores a state only into the configuration it was saved

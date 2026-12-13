@@ -97,7 +97,9 @@ public struct MainWindowView: View {
         .sheet(isPresented: $appState.showCreateContainerSheet) {
             CreateContainerWizardView(
                 appState: appState,
-                initialRequest: appState.createContainerInitialRequest
+                initialRequest: appState.createContainerInitialRequest,
+                requiresInternalNetwork: appState.createContainerRequiresInternalNetwork,
+                initialProblem: appState.createContainerProblem
             )
             .id(appState.createContainerInitialRequest?.name ?? "default-create-sheet")
         }

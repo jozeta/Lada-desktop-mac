@@ -6,6 +6,29 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.32.2] - 2026-12-13
+
+### Fixed
+
+- Intentionally vulnerable images and stacks never start on an open network. Låda checks the
+  runtime's current network list (not a cached one) before deploying a lab; when no internal
+  network can be ensured (macOS before 26, a `lada-lab` network that isn't internal, the list
+  can't be read, or creating the network fails), the Create sheet says why and won't create the
+  container, and it refuses any network picked by hand that isn't internal. A stack whose compose
+  file asks for an internal network stops before creating anything when its network exists and
+  isn't internal (also when its running services already use such a network), and no longer falls
+  back to `default` when the internal network can't be created
+- Compose files: only a network's own `internal:` key counts, not one nested under `driver_opts:`
+  or `ipam:`
+- The Trivy server (Image Library preset and the Security scanners stack) requires a token
+  generated per deploy (`TRIVY_TOKEN`; clients pass `--token`)
+- USB menu: on macOS 27 and later it says physical USB devices need Apple's USB accessory
+  entitlement in a signed release, which this build doesn't have; on earlier macOS that Apple's
+  Virtualization framework doesn't support them before macOS 27
+- Image Library: Vaultwarden says to turn sign-ups off once your account exists; CyberChef says
+  it is a community build
+- README: the VM Library "Which servers" text is two sentences again
+
 ## [1.32.1] - 2026-12-13
 
 ### Fixed

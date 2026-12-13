@@ -209,6 +209,21 @@ public final class StackWorkspace: ObservableObject {
             case .failure(let problem): problems.append(problem.message)
             }
         }
+        // An internal stack never starts on a network that isn't internal (checked against the
+        // runtime's current list, not the cached one).
+        if stack.usesInternalNetwork {
+            let current = try? await appState.runtimeService.listNetworks()
+            if let current { appState.networks = current }
+            let planned = ComposeParser.stackNetwork(
+                for: stack,
+                networksSupported: appState.capabilities.networkManagement.isEnabledByDefault,
+                runningMemberNetworks: stack.services.compactMap { svc in
+                    appState.containers.first { $0.id == svc.containerName && $0.state == .running }?.configuration.configuredNetworks.first
+                })
+            if let problem = ComposeParser.internalNetworkProblem(for: stack, networkName: planned.name, networks: current) {
+                problems.append(problem)
+            }
+        }
         guard problems.isEmpty else {
             consoleLines += problems.map { "    ✗ \($0)" }
             consoleLines.append("==> Nothing was started. Fix the problems above, then start the stack again.")
@@ -256,16 +271,19 @@ public final class StackWorkspace: ObservableObject {
             runningMemberNetworks: runningNetworks
         )
         if let note = network.note { consoleLines.append("    ! \(note)") }
-        if stack.usesInternalNetwork, network.name != "default",
-           let existing = appState.networks.first(where: { $0.id == network.name }), !existing.isInternal {
-            consoleLines.append("    ! The file asks for an internal network, but '\(network.name)' already exists and isn't internal. Delete it to start the stack on an internal one.")
-        }
         if network.name != "default" && !appState.networks.contains(where: { $0.id == network.name }) {
             consoleLines.append("==> Creating \(stack.usesInternalNetwork ? "internal " : "")network '\(network.name)'…")
             do {
                 try await appState.runtimeService.createNetwork(request: stack.networkCreateRequest(name: network.name))
             } catch {
-                consoleLines.append("    ! Could not create network '\(network.name)': \(SecretRedactor.redact(error.localizedDescription)) The stack uses the 'default' network instead.")
+                let reason = SecretRedactor.redact(error.localizedDescription)
+                if stack.usesInternalNetwork {
+                    consoleLines.append("    ✗ Could not create the internal network '\(network.name)': \(reason)")
+                    consoleLines.append("==> Stopped before starting services: the file asks for an internal network.")
+                    await appState.refreshAfterChange()
+                    return
+                }
+                consoleLines.append("    ! Could not create network '\(network.name)': \(reason) The stack uses the 'default' network instead.")
                 network = ("default", nil)
             }
         }

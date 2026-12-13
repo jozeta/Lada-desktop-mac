@@ -277,8 +277,10 @@ public struct ImageLibraryView: View {
             return
         }
         Task {
-            req.networkName = await appState.prepareVulnerableLabNetwork()
-            appState.presentCreateContainer(with: appState.resolveCreateRequestConflicts(req))
+            let lab = await appState.prepareVulnerableLabNetwork()
+            req.networkName = lab.name
+            appState.presentCreateContainer(with: appState.resolveCreateRequestConflicts(req),
+                                            requiresInternalNetwork: true, problem: lab.problem)
         }
     }
 

@@ -164,22 +164,42 @@ public enum VulnerableLab {
     public static let badge = "Intentionally vulnerable"
     public static let note = "Intentionally vulnerable: keep it on an internal network and never publish it beyond this Mac."
 
-    /// Which network a lab container joins, and whether Låda must create it first.
-    public static func networkPlan(
-        existing: [NetworkModel],
-        networksSupported: Bool
-    ) -> (name: String, create: NetworkCreateRequest?, note: String?) {
+    public enum NetworkPlan: Equatable {
+        case use(String)
+        case create(NetworkCreateRequest)
+        /// No internal network can be ensured: the lab doesn't start (it never falls back to an open network).
+        case refuse(String)
+    }
+
+    /// Which internal network a lab joins. `existing` is the runtime's current list (nil when it
+    /// couldn't be read).
+    public static func networkPlan(existing: [NetworkModel]?, networksSupported: Bool) -> NetworkPlan {
         guard networksSupported else {
-            return ("default", nil, "Separate networks need macOS 26 or later, so the lab runs on the 'default' network, "
-                    + "which isn't internal. Keep its ports on 127.0.0.1.")
+            return .refuse("Intentionally vulnerable images run only on an internal network, and separate networks "
+                           + "need macOS 26 or later.")
+        }
+        guard let existing else {
+            return .refuse("Låda couldn't list the networks to check for the internal network '\(networkName)'. "
+                           + "Refresh and try again.")
         }
         if let network = existing.first(where: { $0.id == networkName }) {
-            return (networkName, nil, network.isInternal ? nil
-                    : "The network '\(networkName)' already exists and isn't internal. Delete it to let Låda create an internal one.")
+            return network.isInternal ? .use(networkName)
+                : .refuse("The network '\(networkName)' exists but isn't internal, so the lab can't use it. "
+                          + "Delete it in Networks and deploy again: Låda then creates an internal one.")
         }
-        return (networkName, NetworkCreateRequest(
+        return .create(NetworkCreateRequest(
             name: networkName, isInternal: true,
-            labels: [KeyValueEntry(key: "com.lada.purpose", value: "vulnerable-lab")]), nil)
+            labels: [KeyValueEntry(key: "com.lada.purpose", value: "vulnerable-lab")]))
+    }
+
+    /// Why a lab can't run on `networkName` (the Create sheet checks the network chosen there).
+    public static func networkProblem(networkName: String, networks: [NetworkModel]) -> String? {
+        guard let network = networks.first(where: { $0.id == networkName }) else {
+            return "The network '\(networkName)' doesn't exist. Intentionally vulnerable images run only on an internal network."
+        }
+        return network.isInternal ? nil
+            : "'\(networkName)' isn't internal. Intentionally vulnerable images run only on an internal network "
+              + "(such as '\(VulnerableLab.networkName)')."
     }
 }
 
@@ -960,7 +980,7 @@ public actor DockerHubService {
             slug: "mpepping/cyberchef",
             name: "cyberchef",
             namespace: "mpepping",
-            description: "CyberChef, GCHQ's tool for encoding, decoding, encryption and data analysis, served at http://127.0.0.1:8071.",
+            description: "CyberChef, GCHQ's tool for encoding, decoding, encryption and data analysis, served at http://127.0.0.1:8071. A community build: GCHQ's own image is on GitHub's registry, which the Image Library doesn't list.",
             starCount: 53,
             pullCount: 12678389,
             isOfficial: false,
@@ -976,7 +996,7 @@ public actor DockerHubService {
             slug: "aquasec/trivy",
             name: "trivy",
             namespace: "aquasec",
-            description: "Trivy vulnerability and misconfiguration scanner, run as a server on port 4954 (`trivy image --server http://127.0.0.1:4954 …`). Its database is kept in a volume.",
+            description: "Trivy vulnerability and misconfiguration scanner, run as a server on port 4954: `trivy image --server http://127.0.0.1:4954 --token <TRIVY_TOKEN> …`, with the token generated for the container (see its environment). Its database is kept in a volume.",
             starCount: 97,
             pullCount: 155569149,
             isOfficial: false,
@@ -986,6 +1006,7 @@ public actor DockerHubService {
             recommendedPorts: [
                 PortMapping(hostAddress: "127.0.0.1", hostPort: 4954, containerPort: 4954, proto: "tcp")
             ],
+            recommendedEnv: [KeyValueEntry(key: "TRIVY_TOKEN", value: "generated-on-deploy", isSecret: true)],
             recommendedVolumes: [
                 MountAttachment(kind: .volume, source: "trivy-cache", destination: "/root/.cache", readOnly: false, volumeName: "trivy-cache")
             ],
@@ -1103,7 +1124,7 @@ public actor DockerHubService {
             slug: "vaultwarden/server",
             name: "server",
             namespace: "vaultwarden",
-            description: "Vaultwarden, a lightweight Bitwarden-compatible password manager server, at http://127.0.0.1:8074. Its data is kept in a volume.",
+            description: "Vaultwarden, a lightweight Bitwarden-compatible password manager server, at http://127.0.0.1:8074. Its data is kept in a volume. Anyone on this Mac can sign up: once your account exists, set SIGNUPS_ALLOWED=false.",
             starCount: 1519,
             pullCount: 378067372,
             isOfficial: false,

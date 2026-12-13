@@ -26,10 +26,14 @@ final class LiveImageLibraryPresetTests: XCTestCase {
         var results: [String] = []
         var createdLabNetwork = false
         if presets.contains(where: \.isVulnerableLab) {
-            let plan = VulnerableLab.networkPlan(existing: try await cli.listNetworks(), networksSupported: true)
-            if let create = plan.create {
-                try await cli.createNetwork(request: create)
+            switch VulnerableLab.networkPlan(existing: try await cli.listNetworks(), networksSupported: true) {
+            case .create(let request):
+                try await cli.createNetwork(request: request)
                 createdLabNetwork = true
+            case .use:
+                break
+            case .refuse(let reason):
+                throw XCTSkip("Vulnerable labs can't start: \(reason)")
             }
         }
         for item in presets {

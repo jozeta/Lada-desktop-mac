@@ -53,6 +53,10 @@ public final class AppState: ObservableObject {
     @Published public var inspectTarget: InspectTarget?
     @Published public var saveAsImageContainerID: String?
     @Published public var createContainerInitialRequest: ContainerCreateRequest?
+    /// The Create sheet's request is an intentionally vulnerable image: it starts only on an internal network.
+    @Published var createContainerRequiresInternalNetwork = false
+    /// Shown in the Create sheet when it opens (why a lab can't start yet).
+    @Published var createContainerProblem: String?
     @Published public var editorDraftDockerfileText: String?
     @Published public var editorDraftSourceURL: URL?
     @Published public var editorDraftComposeYAML: String?
@@ -1626,29 +1630,38 @@ public final class AppState: ObservableObject {
         selectedSection = .virtualMachines
     }
 
-    /// The network a vulnerable lab joins: the internal `lada-lab` network, created when missing.
-    /// What happened is written to the activity log; on failure the lab gets the 'default' network.
-    func prepareVulnerableLabNetwork() async -> String {
-        let plan = VulnerableLab.networkPlan(existing: networks, networksSupported: capabilities.networkManagement.isEnabledByDefault)
-        if let note = plan.note {
-            recordActivity(category: "Networks", title: "Vulnerable lab network", detail: note)
+    /// The internal network a vulnerable lab joins (`lada-lab`, created when missing), checked
+    /// against the runtime's current list. `problem` is set when it can't be ensured: the lab must
+    /// not start then (the Create sheet shows it and refuses).
+    func prepareVulnerableLabNetwork() async -> (name: String, problem: String?) {
+        let current = try? await runtimeService.listNetworks()
+        if let current { networks = current }
+        switch VulnerableLab.networkPlan(existing: current, networksSupported: capabilities.networkManagement.isEnabledByDefault) {
+        case .use(let name):
+            return (name, nil)
+        case .refuse(let reason):
+            recordActivity(category: "Networks", title: "Vulnerable lab not started", detail: reason)
+            return (VulnerableLab.networkName, reason)
+        case .create(let request):
+            do {
+                try await runtimeService.createNetwork(request: request)
+                recordActivity(category: "Networks", title: "Created internal lab network",
+                               detail: "Created the internal network '\(request.name)' for intentionally vulnerable images.")
+                if let updated = try? await runtimeService.listNetworks() { networks = updated }
+                return (request.name, nil)
+            } catch {
+                let reason = "Låda couldn't create the internal network '\(request.name)': "
+                    + SecretRedactor.redact(error.localizedDescription)
+                recordActivity(category: "Networks", title: "Vulnerable lab not started", detail: reason)
+                return (request.name, reason)
+            }
         }
-        guard let request = plan.create else { return plan.name }
-        var created = false
-        await performOperation(
-            category: "Networks",
-            title: "Create Internal Lab Network",
-            redactedCommand: SecretRedactor.formatCommandPreview(
-                executable: installation.executablePath ?? "container", arguments: request.buildCLIArguments())
-        ) {
-            try await runtimeService.createNetwork(request: request)
-            created = true
-            return "Created the internal network '\(request.name)' for intentionally vulnerable labs."
-        }
-        return created ? plan.name : "default"
     }
 
-    public func presentCreateContainer(with request: ContainerCreateRequest? = nil) {
+    public func presentCreateContainer(with request: ContainerCreateRequest? = nil, requiresInternalNetwork: Bool = false,
+                                       problem: String? = nil) {
+        self.createContainerRequiresInternalNetwork = requiresInternalNetwork
+        self.createContainerProblem = problem
         self.createContainerInitialRequest = request
         self.showCreateContainerSheet = true
     }

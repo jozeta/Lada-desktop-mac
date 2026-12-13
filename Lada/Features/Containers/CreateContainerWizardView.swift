@@ -30,8 +30,17 @@ public struct CreateContainerWizardView: View {
         public var id: String { rawValue }
     }
 
+    /// An intentionally vulnerable image: Create refuses any network that isn't internal.
+    private let requiresInternalNetwork: Bool
+
     public init(appState: AppState, initialRequest: ContainerCreateRequest? = nil) {
+        self.init(appState: appState, initialRequest: initialRequest, requiresInternalNetwork: false, initialProblem: nil)
+    }
+
+    init(appState: AppState, initialRequest: ContainerCreateRequest?, requiresInternalNetwork: Bool, initialProblem: String?) {
         self.appState = appState
+        self.requiresInternalNetwork = requiresInternalNetwork
+        _validationErrors = State(initialValue: initialProblem.map { [$0] } ?? [])
         let defaultReq = initialRequest ?? ContainerCreateRequest(
             cpus: appState.preferences.defaultContainerCPUs,
             memoryMB: appState.preferences.defaultContainerMemoryMB
@@ -1120,8 +1129,12 @@ public struct CreateContainerWizardView: View {
 
     private func submitCreateContainer() {
         let finalReq = synchronizedRequest()
-        let issues = ValidationUtils.validateContainerCreateRequest(
+        var issues = ValidationUtils.validateContainerCreateRequest(
             finalReq, runtimeSupportsRestartFlag: appState.capabilities.containerRestartPolicies.isEnabledByDefault)
+        if requiresInternalNetwork,
+           let problem = VulnerableLab.networkProblem(networkName: finalReq.networkName, networks: appState.networks) {
+            issues.append(problem)
+        }
         validationErrors = issues
         guard issues.isEmpty else { return }
 

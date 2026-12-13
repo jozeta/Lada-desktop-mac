@@ -1111,6 +1111,9 @@ public struct ComposeStackTemplate: Identifiable, Sendable {
                 image: docker.io/aquasec/trivy:0.77.0
                 container_name: sec-scan-trivy
                 command: server --listen 0.0.0.0:4954
+                environment:
+                  # Clients pass it with --token; generated for this stack.
+                  TRIVY_TOKEN: {{secret:trivy}}
                 ports:
                   - "127.0.0.1:4955:4954"
                 volumes:
@@ -1234,6 +1237,8 @@ public enum ComposeParser {
         var volumeSizes: [String: String] = [:]
         var internalNetworks: [String] = []
         var currentNetwork: String?
+        /// Indent of the current network's own keys (`internal:`, `driver:`…).
+        var networkKeyIndent: Int?
 
         enum TopSection {
             case none
@@ -1400,6 +1405,7 @@ public enum ComposeParser {
                 sectionNameIndent = nil
                 currentVolume = nil
                 currentNetwork = nil
+                networkKeyIndent = nil
                 inDriverOpts = false
                 let key = String(trimmed[..<(trimmed.firstIndex(of: ":") ?? trimmed.endIndex)])
                 if trimmed.hasPrefix("name:") {
@@ -1427,14 +1433,21 @@ public enum ComposeParser {
                 if indent == sectionNameIndent, let colon = trimmed.firstIndex(of: ":") {
                     let netName = unquote(trimmed[..<colon])
                     currentNetwork = netName
+                    networkKeyIndent = nil
                     if !netName.isEmpty && !declaredNetworks.contains(netName) {
                         declaredNetworks.append(netName)
                     }
-                } else if let network = currentNetwork, let colon = trimmed.firstIndex(of: ":"),
-                          trimmed[..<colon].trimmingCharacters(in: .whitespaces) == "internal",
-                          unquote(trimmed[trimmed.index(after: colon)...]).lowercased() == "true",
-                          !internalNetworks.contains(network) {
-                    internalNetworks.append(network)
+                } else if let network = currentNetwork, let nameIndent = sectionNameIndent, indent > nameIndent,
+                          let colon = trimmed.firstIndex(of: ":") {
+                    // The first key under a network sets the indent of its own keys; deeper ones
+                    // (`driver_opts:`, `ipam:` contents) don't count.
+                    if networkKeyIndent == nil { networkKeyIndent = indent }
+                    if indent == networkKeyIndent,
+                       trimmed[..<colon].trimmingCharacters(in: .whitespaces) == "internal",
+                       unquote(trimmed[trimmed.index(after: colon)...]).lowercased() == "true",
+                       !internalNetworks.contains(network) {
+                        internalNetworks.append(network)
+                    }
                 }
             case .volumes:
                 if sectionNameIndent == nil { sectionNameIndent = indent }
@@ -1933,6 +1946,24 @@ public enum ComposeParser {
             return ("default", "'\(stack.networkName)' isn't a valid network name, so the stack uses the 'default' network.")
         }
         return (stack.networkName, nil)
+    }
+
+    /// Why a stack whose file asks for an internal network can't start on `networkName`; nil when it
+    /// can (or the file doesn't ask). `networks` is the runtime's current list, nil when unreadable.
+    /// A missing network is fine: it is created with `--internal`.
+    public static func internalNetworkProblem(for stack: ParsedComposeStack, networkName: String, networks: [NetworkModel]?) -> String? {
+        guard stack.usesInternalNetwork else { return nil }
+        if networkName == "default" {
+            return "The file asks for an internal network, and the 'default' network isn't one."
+        }
+        guard let networks else {
+            return "The file asks for an internal network, and Låda couldn't list the networks to check '\(networkName)'."
+        }
+        if let network = networks.first(where: { $0.id == networkName }), !network.isInternal {
+            return "The file asks for an internal network, but '\(networkName)' exists and isn't internal. "
+                + "Stop its containers and delete it in Networks, then start the stack again."
+        }
+        return nil
     }
 
     /// Mounts of the service that can't be passed to the runtime (see `MountAttachment.validationProblem`).

@@ -66,6 +66,19 @@ final class SecurityPresetTests: XCTestCase {
                        ["server", "--listen", "0.0.0.0:4954"])
     }
 
+    /// The Trivy server answers scans only with a token generated per deploy (checked live:
+    /// 401 without `Trivy-Token`, 200 with it).
+    func testTrivyServerRequiresAGeneratedToken() throws {
+        let a = try item("aquasec/trivy").buildDeployRequest(selectedTag: "0.77.0")
+        let b = try item("aquasec/trivy").buildDeployRequest(selectedTag: "0.77.0")
+        let token = try XCTUnwrap(a.environmentVariables.first { $0.key == "TRIVY_TOKEN" })
+        XCTAssertTrue(token.isSecret)
+        XCTAssertNotEqual(token.value, b.environmentVariables.first { $0.key == "TRIVY_TOKEN" }?.value)
+        let stack = ComposeParser.parse(yaml: try template("security-scanners").instantiate())
+        let env = try XCTUnwrap(stack.services.first { $0.serviceName == "trivy" }).environment
+        XCTAssertEqual(env.first { $0.key == "TRIVY_TOKEN" }?.value.count ?? 0 > 12, true)
+    }
+
     // MARK: Vulnerable labs
 
     func testOnlyJuiceShopIsALabAndItDeploysOnTheInternalNetwork() throws {
@@ -79,36 +92,91 @@ final class SecurityPresetTests: XCTestCase {
         XCTAssertTrue(juice.description.contains("internal network"), juice.description)
     }
 
-    func testLabNetworkIsCreatedInternalWhenMissing() {
-        let plan = VulnerableLab.networkPlan(existing: [], networksSupported: true)
-        XCTAssertEqual(plan.name, "lada-lab")
-        XCTAssertEqual(plan.create?.isInternal, true)
-        XCTAssertTrue(plan.create?.buildCLIArguments().contains("--internal") == true)
-        XCTAssertNil(plan.note)
+    private func network(_ id: String, mode: String) -> NetworkModel {
+        NetworkModel(id: id, mode: mode, plugin: "container-network-vmnet", ipv4Subnet: "192.168.128.0/24",
+                     ipv4Gateway: "192.168.128.1", ipv6Subnet: nil, creationDate: Date(), labels: [:], isBuiltin: false)
+    }
+
+    func testLabNetworkIsCreatedInternalWhenMissing() throws {
+        guard case .create(let request) = VulnerableLab.networkPlan(existing: [network("default", mode: "nat")], networksSupported: true) else {
+            return XCTFail("expected a create")
+        }
+        XCTAssertEqual(request.name, "lada-lab")
+        XCTAssertTrue(request.isInternal)
+        XCTAssertTrue(request.buildCLIArguments().contains("--internal"))
     }
 
     func testExistingInternalLabNetworkIsReused() {
-        let existing = NetworkModel(id: "lada-lab", mode: "hostOnly", plugin: "container-network-vmnet",
-                                    ipv4Subnet: "192.168.128.0/24", ipv4Gateway: "192.168.128.1",
-                                    ipv6Subnet: nil, creationDate: Date(), labels: [:], isBuiltin: false)
-        let plan = VulnerableLab.networkPlan(existing: [existing], networksSupported: true)
-        XCTAssertEqual(plan.name, "lada-lab")
-        XCTAssertNil(plan.create)
-        XCTAssertNil(plan.note)
+        XCTAssertEqual(VulnerableLab.networkPlan(existing: [network("lada-lab", mode: "hostOnly")], networksSupported: true),
+                       .use("lada-lab"))
     }
 
-    func testAnOpenLabNetworkOrAnOldMacIsSaidPlainly() {
-        let open = NetworkModel(id: "lada-lab", mode: "nat", plugin: "container-network-vmnet",
-                                ipv4Subnet: "192.168.129.0/24", ipv4Gateway: "192.168.129.1",
-                                ipv6Subnet: nil, creationDate: Date(), labels: [:], isBuiltin: false)
-        let reused = VulnerableLab.networkPlan(existing: [open], networksSupported: true)
-        XCTAssertEqual(reused.name, "lada-lab")
-        XCTAssertNil(reused.create)
-        XCTAssertTrue(reused.note?.contains("isn't internal") == true, reused.note ?? "")
-        let old = VulnerableLab.networkPlan(existing: [], networksSupported: false)
-        XCTAssertEqual(old.name, "default")
-        XCTAssertNil(old.create)
-        XCTAssertTrue(old.note?.contains("macOS 26") == true, old.note ?? "")
+    /// Labs fail closed: no internal network means no lab, never the open 'default' network.
+    func testLabIsRefusedWhenNoInternalNetworkCanBeEnsured() {
+        guard case .refuse(let open) = VulnerableLab.networkPlan(existing: [network("lada-lab", mode: "nat")], networksSupported: true) else {
+            return XCTFail("an open lada-lab must not be used")
+        }
+        XCTAssertTrue(open.contains("isn't internal"), open)
+        guard case .refuse(let old) = VulnerableLab.networkPlan(existing: [], networksSupported: false) else {
+            return XCTFail("no networks before macOS 26")
+        }
+        XCTAssertTrue(old.contains("macOS 26"), old)
+        guard case .refuse(let unknown) = VulnerableLab.networkPlan(existing: nil, networksSupported: true) else {
+            return XCTFail("an unreadable network list must refuse")
+        }
+        XCTAssertTrue(unknown.contains("couldn't list"), unknown)
+    }
+
+    /// The Create sheet refuses a lab on any network that isn't internal, including one picked by hand.
+    func testCreateSheetRefusesALabOnAnOpenNetwork() {
+        let networks = [network("default", mode: "nat"), network("lada-lab", mode: "hostOnly"), network("web", mode: "nat")]
+        XCTAssertNil(VulnerableLab.networkProblem(networkName: "lada-lab", networks: networks))
+        XCTAssertTrue(VulnerableLab.networkProblem(networkName: "default", networks: networks)?.contains("isn't internal") == true)
+        XCTAssertTrue(VulnerableLab.networkProblem(networkName: "web", networks: networks)?.contains("isn't internal") == true)
+        XCTAssertTrue(VulnerableLab.networkProblem(networkName: "lada-lab", networks: [])?.contains("doesn't exist") == true)
+    }
+
+    @MainActor
+    private func makeState(_ mock: MockContainerRuntimeService) async -> AppState {
+        let preferences = AppPreferences()
+        preferences.hasCompletedFirstLaunchSetup = true
+        let state = AppState(preferences: preferences, injectedService: mock)
+        await state.refreshAll(isUserInitiated: false)
+        return state
+    }
+
+    /// The cached list may be stale: Låda asks the runtime before planning, so an internal
+    /// `lada-lab` created elsewhere is reused instead of failing to create it again.
+    @MainActor
+    func testLabNetworkPlanUsesTheRuntimesCurrentList() async throws {
+        let mock = MockContainerRuntimeService()
+        let state = await makeState(mock)
+        try await mock.createNetwork(request: NetworkCreateRequest(name: "lada-lab", isInternal: true))
+        XCTAssertFalse(state.networks.contains { $0.id == "lada-lab" }, "the cache is stale on purpose")
+        let result = await state.prepareVulnerableLabNetwork()
+        XCTAssertEqual(result.name, "lada-lab")
+        XCTAssertNil(result.problem)
+        XCTAssertEqual(mock.recordedOperations.filter { $0.hasPrefix("createNetwork:") }, ["createNetwork:lada-lab"], "created once, by the test")
+    }
+
+    @MainActor
+    func testLabNetworkCreateFailureIsAProblemNotAFallback() async {
+        let mock = MockContainerRuntimeService()
+        mock.failingOperations = ["createNetwork:lada-lab"]
+        let state = await makeState(mock)
+        let result = await state.prepareVulnerableLabNetwork()
+        XCTAssertEqual(result.name, "lada-lab")
+        XCTAssertTrue(result.problem?.contains("couldn't create") == true, result.problem ?? "")
+    }
+
+    @MainActor
+    func testOpenLabNetworkIsAProblem() async throws {
+        let mock = MockContainerRuntimeService()
+        try await mock.createNetwork(request: NetworkCreateRequest(name: "lada-lab"))
+        let state = await makeState(mock)
+        let result = await state.prepareVulnerableLabNetwork()
+        XCTAssertNotEqual(result.name, "default")
+        XCTAssertTrue(result.problem?.contains("isn't internal") == true, result.problem ?? "")
     }
 
     // MARK: Stack templates
@@ -173,6 +241,58 @@ final class SecurityPresetTests: XCTestCase {
         // Every declared network must be internal: one open network keeps the stack open.
         let mixed = yaml + "\n  lab:\n    internal: false\n"
         XCTAssertFalse(ComposeParser.parse(yaml: mixed).usesInternalNetwork)
+        // Only the network's own `internal:` key counts, not one nested deeper.
+        let nested = yaml.replacingOccurrences(of: "    internal: true", with: "    driver_opts:\n      internal: true")
+        XCTAssertFalse(ComposeParser.parse(yaml: nested).usesInternalNetwork)
+    }
+
+    /// An internal stack never starts on a network that isn't internal.
+    func testInternalStackProblems() {
+        var stack = ParsedComposeStack(projectName: "vuln-lab", declaredNetworks: ["default"])
+        stack.internalNetworks = ["default"]
+        XCTAssertNil(ComposeParser.internalNetworkProblem(for: stack, networkName: "vuln-lab_default", networks: []))
+        XCTAssertNil(ComposeParser.internalNetworkProblem(for: stack, networkName: "vuln-lab_default",
+                                                          networks: [network("vuln-lab_default", mode: "hostOnly")]))
+        XCTAssertNotNil(ComposeParser.internalNetworkProblem(for: stack, networkName: "default", networks: []))
+        XCTAssertNotNil(ComposeParser.internalNetworkProblem(for: stack, networkName: "vuln-lab_default",
+                                                             networks: [network("vuln-lab_default", mode: "nat")]))
+        XCTAssertNotNil(ComposeParser.internalNetworkProblem(for: stack, networkName: "vuln-lab_default", networks: nil))
+        let open = ParsedComposeStack(projectName: "p")
+        XCTAssertNil(ComposeParser.internalNetworkProblem(for: open, networkName: "default", networks: nil))
+    }
+
+    private let labYAML = """
+    name: lab
+    services:
+      target:
+        image: docker.io/bkimminich/juice-shop:v20.5.0
+    networks:
+      default:
+        internal: true
+    """
+
+    @MainActor
+    func testInternalStackRefusesAnOpenExistingNetwork() async throws {
+        let mock = MockContainerRuntimeService()
+        try await mock.createNetwork(request: NetworkCreateRequest(name: "lab_default"))
+        let state = await makeState(mock)
+        let work = StackWorkspace()
+        work.yamlText = labYAML
+        await work.start(appState: state)
+        XCTAssertFalse(mock.recordedOperations.contains { $0.hasPrefix("createOrRunContainer:") }, "\(work.consoleLines)")
+        XCTAssertTrue(work.consoleLines.contains { $0.contains("isn't internal") }, "\(work.consoleLines)")
+    }
+
+    @MainActor
+    func testInternalStackRefusesWhenItsNetworkCantBeCreated() async {
+        let mock = MockContainerRuntimeService()
+        mock.failingOperations = ["createNetwork:lab_default"]
+        let state = await makeState(mock)
+        let work = StackWorkspace()
+        work.yamlText = labYAML
+        await work.start(appState: state)
+        XCTAssertFalse(mock.recordedOperations.contains { $0.hasPrefix("createOrRunContainer:") }, "\(work.consoleLines)")
+        XCTAssertFalse(work.consoleLines.contains { $0.contains("uses the 'default' network instead") }, "\(work.consoleLines)")
     }
 
     func testInternalStacksFallBackOnOldMacsWithAWarning() {
@@ -180,7 +300,7 @@ final class SecurityPresetTests: XCTestCase {
         stack.internalNetworks = ["default"]
         let fallback = ComposeParser.stackNetwork(for: stack, networksSupported: false, runningMemberNetworks: [])
         XCTAssertEqual(fallback.name, "default")
-        XCTAssertTrue(fallback.note?.contains("internal") == true, fallback.note ?? "")
+        XCTAssertNotNil(ComposeParser.internalNetworkProblem(for: stack, networkName: fallback.name, networks: []))
         let own = ComposeParser.stackNetwork(for: stack, networksSupported: true, runningMemberNetworks: [])
         XCTAssertEqual(own.name, "vuln-lab_default")
         XCTAssertEqual(stack.networkCreateRequest(name: own.name).isInternal, true)

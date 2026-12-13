@@ -44,7 +44,7 @@ struct VMUSBMenuItems: View {
             }
         }
         Section {
-            Text(VMUSBRules.passthroughNote)
+            Text(VMUSBRules.passthroughNote())
         }
     }
 
