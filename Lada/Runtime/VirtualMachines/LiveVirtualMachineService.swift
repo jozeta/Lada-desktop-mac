@@ -436,7 +436,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     public func updateConfig(_ config: VMConfig) async throws {
         let (vm, current) = try usable(config.id)
         guard vm.canChangeSettings else { throw VMErrors.invalidState(vm.name, "change the settings of", vm.state) }
-        var changed = config
+        // The caller's copy may be older than the bundle (Configure… stays open while an image is
+        // attached): fields Låda manages come from the current settings, never from that copy.
+        var changed = config.keepingManagedFields(of: current)
         changed.name = changed.name.trimmingCharacters(in: .whitespacesAndNewlines)
         changed.macAddress = changed.macAddress.flatMap { ValidationUtils.normalizedMACAddress($0) } ?? changed.macAddress
         if let problem = current.updateProblem(changed, hasSavedState: vm.hasSavedState)
@@ -482,10 +484,11 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func clearPendingImage(id: UUID, installerPath: String?) async throws {
         let (vm, config) = try usable(id)
-        guard config.pendingImageID != nil else { return }
+        guard config.pendingImageID != nil || !config.startWhenImageReady else { return }
         guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "attach the image to", vm.state) }
         var changed = config
         changed.pendingImageID = nil
+        changed.startWhenImageReady = true
         if let installerPath { changed.installerPath = installerPath }
         try bundle(id).writeConfig(changed)
         update(id) { $0.state = .stopped; $0.progress = nil }

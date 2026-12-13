@@ -30,26 +30,18 @@ final class VMCreationCoordinator {
         self.openDisplay = openDisplay
     }
 
-    /// VMs created with "Start after creating" off: a Linux VM gets its installer attached but isn't
-    /// started (macOS still installs, as that is how its disk is made).
-    private var noStartAfterCreate: Set<UUID> = []
-
     /// Creates the VM, then installs or starts it from its image (downloading the image first when
     /// needed). Throws when the VM can't be created, or the download, install or start fails; a
     /// cancelled download isn't an error (the VM waits for its image). `startAfterCreate` (the
-    /// wizard's option, not stored) off leaves a Linux VM stopped once its image is attached.
+    /// wizard's option, stored as `startWhenImageReady`) off leaves a Linux VM stopped once its image is attached.
     func create(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool = true) async throws {
-        if !startAfterCreate { noStartAfterCreate.insert(config.id) }
-        do {
-            try await createAndContinue(config, image: image, startAfterCreate: startAfterCreate)
-        } catch {
-            // A VM that wasn't created needs no flag.
-            if vms.machine(config.id) == nil { noStartAfterCreate.remove(config.id) }
-            throw error
-        }
+        var config = config
+        // Stored with the VM (macOS always installs), so Retry after a relaunch does the same.
+        config.startWhenImageReady = config.kind == .macOS || startAfterCreate
+        try await createAndContinue(config, image: image)
     }
 
-    private func createAndContinue(_ config: VMConfig, image: VMImageChoice, startAfterCreate: Bool) async throws {
+    private func createAndContinue(_ config: VMConfig, image: VMImageChoice) async throws {
         var config = config
         switch image {
         case .library(let libraryID):
@@ -66,7 +58,7 @@ final class VMCreationCoordinator {
             try await continueWithImage(config.id, entry)
         case .catalog(let catalogID):
             if let entry = images.libraryEntry(forCatalogID: catalogID), !images.isMissing(entry) {
-                try await createAndContinue(config, image: .library(entry.id), startAfterCreate: startAfterCreate)
+                try await createAndContinue(config, image: .library(entry.id))
                 return
             }
             guard let catalogEntry = images.catalog.first(where: { $0.id == catalogID }) else {
@@ -186,12 +178,11 @@ final class VMCreationCoordinator {
         switch config.kind {
         case .linux:
             try await vms.clearPendingImage(id: id, installerPath: file.path)
-            if noStartAfterCreate.remove(id) != nil { return }
+            if !config.startWhenImageReady { return }
             try await vms.start(id: id)
             // An installer nobody can see looks like nothing happened.
             openDisplay(id)
         case .macOS:
-            noStartAfterCreate.remove(id)
             try await vms.clearPendingImage(id: id, installerPath: nil)
             try await vms.installMacOS(id: id, ipsw: file) { _ in }
         }

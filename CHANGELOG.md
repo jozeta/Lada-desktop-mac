@@ -6,6 +6,23 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.25.2] - 2026-12-13
+
+### Fixed
+
+- Configure… keeps what Låda changed while the sheet was open: saving no longer brings back a
+  finished image download or drops the installer that was just attached
+- VMs set to start when Låda opens start once per launch: closing and reopening the main window
+  no longer starts VMs you stopped, and the VM Networks warning isn't repeated
+- Network Map: a VM on NAT doesn't show an old address from a private VM network, and a VM with no
+  network shows no address
+- "Start after creating" off is stored with the VM, so Retry after a relaunch still leaves it
+  stopped once its installer is attached
+- Configure…: renaming a VM or changing Start when Låda opens is never blocked by a hardware
+  check, and nested virtualization is checked with the Mac itself before its details are read
+- New VM Network ends with a summary of what it will create (name, subnet, this Mac's address and
+  internet access)
+
 ## [1.25.1] - 2026-12-13
 
 ### Fixed

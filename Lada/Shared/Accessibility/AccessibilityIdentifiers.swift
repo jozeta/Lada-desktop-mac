@@ -128,6 +128,7 @@ public enum AccessibilityID {
     public static let vmNetworkName = "lada.vmNetworks.sheet.name"
     public static let vmNetworkSubnet = "lada.vmNetworks.sheet.subnet"
     public static let vmNetworkInternet = "lada.vmNetworks.sheet.internet"
+    public static let vmNetworkSummary = "lada.vmNetworks.sheet.summary"
     public static let vmNetworkCreateConfirm = "lada.vmNetworks.sheet.create"
     public static let thisMacCard = "lada.thisMac.card"
     public static let thisMacInstallRosetta = "lada.thisMac.installRosetta"

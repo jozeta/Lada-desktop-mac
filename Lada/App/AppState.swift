@@ -405,6 +405,10 @@ public final class AppState: ObservableObject {
 
     // MARK: - Lifecycle & Discovery
 
+    /// The VM part of start-up ran: the bootstrap runs again whenever the main window reopens, and
+    /// VMs the user stopped since must stay stopped.
+    private var vmLaunchWorkDone = false
+
     public func performInitialBootstrap() async {
         if let problem = restartPolicyStore.loadProblem {
             recordActivity(category: "Containers", title: "Restart Policies Reset", detail: problem, outcome: .warning)
@@ -414,7 +418,9 @@ public final class AppState: ObservableObject {
         }
         await refreshAll(isUserInitiated: false)
         await autoStartContainersAtLaunch()
-        if let problem = vmNetworks.loadProblem {
+        let firstVMLaunch = !vmLaunchWorkDone
+        vmLaunchWorkDone = true
+        if firstVMLaunch, let problem = vmNetworks.loadProblem {
             recordActivity(category: "Virtual Machines", title: "VM Networks Reset", detail: problem, outcome: .warning)
         }
         virtualMachines.refresh()
@@ -428,7 +434,9 @@ public final class AppState: ObservableObject {
         startBackgroundRefreshLoop()
         // VM starts (a macOS restore can take many seconds) run on their own, so set-up, polling and
         // the update check never wait for them.
-        vmLaunchStartTask = Task { [weak self] in await self?.startVirtualMachinesAtLaunch() }
+        if firstVMLaunch {
+            vmLaunchStartTask = Task { [weak self] in await self?.startVirtualMachinesAtLaunch() }
+        }
         // After the first refresh, so the check never slows start-up.
         // The controller skips it when the preference is off.
         Task { [updates] in await updates.check(userInitiated: false) }

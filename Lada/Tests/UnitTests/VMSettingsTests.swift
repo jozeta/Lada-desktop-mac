@@ -532,6 +532,59 @@ final class VMSettingsServiceTests: XCTestCase {
         XCTAssertEqual(event.detail, "“\(linux.name)” lost its network: Internal Network Error.")
     }
 
+    /// Configure… opened while the VM waited for its image; the image was attached before Save.
+    func testUpdateConfigKeepsTheImageAttachedMeanwhile() async throws {
+        let vms = MockVirtualMachineService()
+        var config = VMConfigTests.linux(name: "waiting")
+        config.installerPath = nil
+        config.pendingImageID = "ubuntu-26.04-desktop"
+        try await vms.create(config)
+        var edited = try XCTUnwrap(vms.machine(config.id)?.config)
+        try await vms.clearPendingImage(id: config.id, installerPath: "/images/u.iso")
+        edited.name = "renamed"
+        try await vms.updateConfig(edited)
+        let saved = try XCTUnwrap(vms.machine(config.id)?.config)
+        XCTAssertEqual(saved.name, "renamed")
+        XCTAssertNil(saved.pendingImageID)
+        XCTAssertEqual(saved.installerPath, "/images/u.iso")
+    }
+
+    func testLiveUpdateConfigKeepsTheImageAttachedMeanwhile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lada-vm-merge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = LiveVirtualMachineService(root: root, networks: MockVMNetworkService())
+        var config = VMConfigTests.linux(name: "waiting")
+        config.diskGB = 2
+        config.installerPath = nil
+        config.pendingImageID = "ubuntu-26.04-desktop"
+        try await service.create(config)
+        var edited = try XCTUnwrap(service.machine(config.id)?.config)
+        try await service.clearPendingImage(id: config.id, installerPath: "/images/u.iso")
+        edited.cpus = 3
+        try await service.updateConfig(edited)
+        let saved = try VMBundle(url: VMBundle.url(for: config.id, in: root)).readConfig()
+        XCTAssertEqual(saved.cpus, 3)
+        XCTAssertNil(saved.pendingImageID)
+        XCTAssertEqual(saved.installerPath, "/images/u.iso")
+    }
+
+    func testVMsStartAtLaunchOncePerProcess() async throws {
+        let vms = MockVirtualMachineService()
+        var config = VMConfigTests.linux(name: "autostart")
+        config.startAtLaunch = true
+        try await vms.create(config)
+        let appState = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService(), virtualMachineService: vms)
+        await appState.performInitialBootstrap()
+        await appState.vmLaunchStartTask?.value
+        XCTAssertEqual(vms.machine(config.id)?.state, .running)
+        try await vms.forceStop(id: config.id)
+        // The main window closed and opened again: its task runs the bootstrap a second time.
+        await appState.performInitialBootstrap()
+        await appState.vmLaunchStartTask?.value
+        XCTAssertEqual(vms.machine(config.id)?.state, .stopped, "a VM the user stopped stays stopped")
+        XCTAssertEqual(appState.activityEvents.filter { $0.title == "Started VM autostart at Launch" }.count, 1)
+    }
+
     func testBootstrapDoesNotWaitForVMsStartingAtLaunch() async throws {
         let vms = MockVirtualMachineService()
         var config = VMConfigTests.linux(name: "autostart")

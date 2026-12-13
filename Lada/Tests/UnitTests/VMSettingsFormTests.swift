@@ -406,6 +406,19 @@ final class VMSettingsFormModelTests: XCTestCase {
         XCTAssertEqual(form.problem(access: .editable, caps: nil, existingNames: ["web"], env: env), "A virtual machine called Web already exists.")
     }
 
+    func testRenamingIgnoresHardwareTheHostCantCheck() {
+        var nested = config()
+        nested.nestedVirtualization = true
+        var form = VMSettingsFormModel(config: nested)
+        let unknownHost = VMFormEnvironment(networks: [], privateNetworksUnsupportedReason: nil, nestedVirtualizationSupported: false)
+        form.name = "renamed"
+        form.options.startAtLaunch = true
+        XCTAssertNil(form.problem(access: .editable, caps: nil, existingNames: [], env: unknownHost),
+                     "only the name and Start when Låda opens changed: nothing to check against the hardware")
+        form.cpus = 3
+        XCTAssertEqual(form.problem(access: .editable, caps: nil, existingNames: [], env: unknownHost), unknownHost.nestedUnavailableReason)
+    }
+
     func testDetachedInstallerDoesNotBlockEditing() {
         var form = VMSettingsFormModel(config: config(installer: nil))
         form.cpus = 3
@@ -458,6 +471,16 @@ final class VMNetworksCardModelTests: XCTestCase {
         XCTAssertThrowsError(try service.remove(id: lab.id, usedBy: ["web"]))
         try service.remove(id: lab.id, usedBy: [])
         XCTAssertTrue(service.networks.isEmpty)
+    }
+
+    func testNewNetworkSummary() {
+        XCTAssertEqual(VMNetworksCardModel.summary(name: " lab ", subnet: "192.168.70.0/24", internetAccess: true),
+                       [("Name", "lab"), ("Subnet", "192.168.70.0/24"), ("This Mac", "192.168.70.1 (the VMs' gateway)"),
+                        ("Internet", "Shared through this Mac")].map { "\($0.0): \($0.1)" })
+        XCTAssertEqual(VMNetworksCardModel.summary(name: "iso", subnet: "10.20.0.0/24", internetAccess: false),
+                       ["Name: iso", "Subnet: 10.20.0.0/24", "This Mac: 10.20.0.1", "Internet: None (VMs and this Mac only)"])
+        XCTAssertEqual(VMNetworksCardModel.summary(name: "x", subnet: "nope", internetAccess: true),
+                       ["Name: x", "Subnet: nope", "Internet: Shared through this Mac"])
     }
 
     func testSuggestedSubnetAvoidsTakenRanges() {

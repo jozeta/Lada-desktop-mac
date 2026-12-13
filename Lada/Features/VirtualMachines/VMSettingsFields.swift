@@ -368,6 +368,19 @@ struct VMNetworkEditorSheet: View {
                                                : "Host-only: the VMs reach each other and this Mac, nothing else.",
                         isOn: $internetAccess)
                 .accessibilityIdentifier(AccessibilityID.vmNetworkInternet)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("WILL CREATE")
+                    .font(NordicTheme.sectionHeaderFont)
+                    .tracking(0.6)
+                    .foregroundStyle(NordicTheme.secondaryText)
+                ForEach(VMNetworksCardModel.summary(name: name, subnet: subnet, internetAccess: internetAccess), id: \.self) { line in
+                    Text(line).font(.system(size: 12)).foregroundStyle(NordicTheme.primaryText)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .nordicChip()
+            .accessibilityIdentifier(AccessibilityID.vmNetworkSummary)
         }
         .onAppear {
             if subnet.isEmpty {
@@ -401,7 +414,9 @@ extension VMFormEnvironment {
         return VMFormEnvironment(
             networks: networks.networks.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
             privateNetworksUnsupportedReason: networks.supportsPrivateNetworks ? nil : (networks.unsupportedReason ?? "Private VM networks need macOS 26 or later."),
-            nestedVirtualizationSupported: appState.hostCapabilities?.nestedVirtualizationSupported ?? false,
+            // Before the capabilities are probed, ask the framework itself rather than assume no.
+            nestedVirtualizationSupported: appState.hostCapabilities?.nestedVirtualizationSupported
+                ?? VMHostSupport.current.nestedVirtualization,
             macAddressesInUse: macAddresses ?? appState.virtualMachines.macAddressesInUse(excluding: id),
             availableBytes: nil)
     }

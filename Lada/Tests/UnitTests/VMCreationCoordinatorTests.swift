@@ -51,6 +51,27 @@ final class VMCreationCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.activitySummary(for: config), "Created “ubuntu-dev”; its installer is attached.")
     }
 
+    /// "Start after creating" off is stored with the VM, so Retry after a relaunch (a new
+    /// coordinator) still leaves it stopped, and the flag is cleared once the image is attached.
+    func testStartAfterCreateOffSurvivesARelaunch() async throws {
+        images.downloadDuration = .seconds(30)
+        let config = linux()
+        let create = Task { try await coordinator.create(config, image: .catalog(ubuntuID), startAfterCreate: false) }
+        await waitFor { self.images.downloads[self.ubuntuID] != nil && self.vms.machine(config.id)?.state == .downloading }
+        XCTAssertEqual(vms.machine(config.id)?.config?.startWhenImageReady, false)
+        images.cancelDownload(catalogID: ubuntuID)
+        try await create.value
+
+        let relaunched = VMCreationCoordinator(vms: vms, images: images) { [weak self] id in self?.opened.append(id) }
+        images.downloadDuration = .zero
+        await relaunched.retry(id: config.id)
+        let vm = try XCTUnwrap(vms.machine(config.id))
+        XCTAssertEqual(vm.state, .stopped)
+        XCTAssertNotNil(vm.config?.installerPath)
+        XCTAssertEqual(vm.config?.startWhenImageReady, true, "cleared once the image is attached")
+        XCTAssertTrue(opened.isEmpty)
+    }
+
     func testCatalogMacOSImageDownloadsThenInstallsFromTheLibraryFile() async throws {
         images.downloadDuration = .milliseconds(200)
         let config = VMConfigTests.macOS()

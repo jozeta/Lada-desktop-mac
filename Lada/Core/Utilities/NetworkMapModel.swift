@@ -168,10 +168,17 @@ public struct NetworkMapModel: Equatable, Sendable {
                                       destination: .virtualMachine(vm.id)))
             // A stopped VM's last lease is history, not its address.
             var ip = vm.state.isActive ? vmAddresses[vm.id].flatMap { address($0) } : nil
-            // Leases are matched by MAC only: a VM moved off NAT may still have an unexpired NAT lease.
-            if let networkID = vm.config?.network.privateNetworkID, let found = ip,
-               let net = vmNetworksByID[networkID], !IPv4.contains(cidr: net.subnet, address: found) {
-                ip = nil
+            // Leases are matched by MAC only, so an unexpired lease from the VM's previous network
+            // can still be there: keep only an address that fits the network it is on now.
+            if let found = ip {
+                switch vm.config?.network ?? .nat {
+                case .none:
+                    ip = nil
+                case .nat:
+                    if vmNetworks.contains(where: { IPv4.contains(cidr: $0.subnet, address: found) }) { ip = nil }
+                case .privateNetwork(let networkID):
+                    if let net = vmNetworksByID[networkID], !IPv4.contains(cidr: net.subnet, address: found) { ip = nil }
+                }
             }
             attachments.append(Attachment(workloadID: wid, zoneID: vmZoneID(vm), address: ip))
         }

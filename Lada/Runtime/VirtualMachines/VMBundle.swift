@@ -145,13 +145,17 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
     /// Write the guest's serial console to `console.log` in the bundle (size-capped).
     public var serialLog: Bool
     public var diskAllocation: VMDiskAllocation
+    /// Linux, managed by Låda: start the VM once its pending installer image is attached (the
+    /// wizard's "Start after creating"). Stored so Retry after a relaunch does the same; set back
+    /// to true once the image is attached.
+    public var startWhenImageReady: Bool
 
     public init(id: UUID, name: String, kind: VMKind, cpus: Int, memoryMB: Int, diskGB: Int, shares: [VMShare],
                 rosetta: Bool, clipboard: Bool, installerPath: String?, displayWidth: Int, displayHeight: Int,
                 pendingImageID: String? = nil, network: VMNetworkChoice = .nat, macAddress: String? = nil,
                 displayHiDPI: Bool? = nil, audioOutput: Bool = true, audioInput: Bool = false, startAtLaunch: Bool = false,
                 attachInstaller: Bool = true, nestedVirtualization: Bool = false, serialLog: Bool = false,
-                diskAllocation: VMDiskAllocation = .sparse) {
+                diskAllocation: VMDiskAllocation = .sparse, startWhenImageReady: Bool = true) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -175,6 +179,7 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
         self.nestedVirtualization = nestedVirtualization
         self.serialLog = serialLog
         self.diskAllocation = diskAllocation
+        self.startWhenImageReady = startWhenImageReady
     }
 
     public var display: VMDisplay {
@@ -190,7 +195,7 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
         case id, name, kind, cpus, memoryMB, diskGB, shares, rosetta, clipboard, installerPath, displayWidth, displayHeight
         case pendingImageID
         case network, macAddress, displayHiDPI, audioOutput, audioInput, startAtLaunch, attachInstaller, nestedVirtualization
-        case serialLog, diskAllocation
+        case serialLog, diskAllocation, startWhenImageReady
     }
 
     public init(from decoder: Decoder) throws {
@@ -220,10 +225,21 @@ public struct VMConfig: Codable, Equatable, Identifiable, Sendable {
         nestedVirtualization = try c.decodeIfPresent(Bool.self, forKey: .nestedVirtualization) ?? false
         serialLog = try c.decodeIfPresent(Bool.self, forKey: .serialLog) ?? false
         diskAllocation = try c.decodeIfPresent(VMDiskAllocation.self, forKey: .diskAllocation) ?? .sparse
+        startWhenImageReady = try c.decodeIfPresent(Bool.self, forKey: .startWhenImageReady) ?? true
     }
 }
 
 extension VMConfig {
+    /// These settings with the fields Låda manages itself (the pending image, the installer path,
+    /// start when the image is ready) taken from `current`.
+    public func keepingManagedFields(of current: VMConfig) -> VMConfig {
+        var merged = self
+        merged.pendingImageID = current.pendingImageID
+        merged.installerPath = current.installerPath
+        merged.startWhenImageReady = current.startWhenImageReady
+        return merged
+    }
+
     /// Why `changed` can't replace this VM's settings (`hasSavedState`: it has a saved state), or nil.
     public func updateProblem(_ changed: VMConfig, hasSavedState: Bool) -> String? {
         if changed.id != id { return "Those settings belong to another virtual machine." }

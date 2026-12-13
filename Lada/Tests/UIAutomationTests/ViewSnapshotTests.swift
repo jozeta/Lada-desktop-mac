@@ -145,6 +145,7 @@ final class ViewSnapshotTests: XCTestCase {
         let mac = try XCTUnwrap(vms.machines.first { $0.kind == .macOS })
         try snapshot(VMConfigureSheet(appState: state, vm: mac, config: try XCTUnwrap(mac.config), onClose: {}),
                      name: "sheet-vm-configure-saved-state", size: size)
+        try snapshot(VMNetworkEditorSheet(appState: state) { _ in }, name: "sheet-new-vm-network", size: CGSize(width: 520, height: 520))
         try snapshot(VMNetworksCard(appState: state).padding(20).nordicPageBackground(), name: "settings-vm-networks",
                      size: CGSize(width: 820, height: 260))
         state.selectedSection = .virtualMachines

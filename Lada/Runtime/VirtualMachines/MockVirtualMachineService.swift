@@ -177,7 +177,9 @@ public final class MockVirtualMachineService: VirtualMachineService {
     public func updateConfig(_ config: VMConfig) async throws {
         let vm = try existing(config.id)
         guard vm.canChangeSettings, let current = vm.config else { throw VMErrors.invalidState(vm.name, "change the settings of", vm.state) }
-        var changed = config
+        // The caller's copy may be older than the bundle (Configure… stays open while an image is
+        // attached): fields Låda manages come from the current settings, never from that copy.
+        var changed = config.keepingManagedFields(of: current)
         changed.name = changed.name.trimmingCharacters(in: .whitespacesAndNewlines)
         changed.macAddress = changed.macAddress.flatMap { ValidationUtils.normalizedMACAddress($0) } ?? changed.macAddress
         if let problem = current.updateProblem(changed, hasSavedState: vm.hasSavedState)
@@ -211,10 +213,11 @@ public final class MockVirtualMachineService: VirtualMachineService {
 
     public func clearPendingImage(id: UUID, installerPath: String?) async throws {
         let vm = try existing(id)
-        guard vm.pendingImageID != nil else { return }
+        guard vm.pendingImageID != nil || vm.config?.startWhenImageReady == false else { return }
         guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "attach the image to", vm.state) }
         update(id) {
             $0.config?.pendingImageID = nil
+            $0.config?.startWhenImageReady = true
             if let installerPath { $0.config?.installerPath = installerPath }
             $0.state = .stopped
             $0.progress = nil

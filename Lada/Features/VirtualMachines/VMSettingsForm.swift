@@ -295,6 +295,11 @@ struct VMSettingsFormModel: Equatable {
         let changed = config()
         if let problem = original.updateProblem(changed, hasSavedState: access == .savedState) { return problem }
         if let problem = VMConfigurationBuilder.nameProblem(changed.name, existingNames: existingNames.sorted()) { return problem }
+        // Only the name or Start when Låda opens changed: nothing to check against this Mac.
+        var hardware = changed
+        hardware.name = original.name
+        hardware.startAtLaunch = original.startAtLaunch
+        if hardware == original { return nil }
         if changed.cpus != original.cpus, changed.cpus > VMWizardModel.maxCPUs(caps) {
             return "This Mac allows at most \(VMWizardModel.maxCPUs(caps)) vCPUs per virtual machine."
         }
@@ -335,6 +340,17 @@ enum VMNetworksCardModel {
         let them = names.count == 1 ? "it" : "them"
         let their = names.count == 1 ? "its" : "their"
         return .inUse("“\(network.name)” is used by \(list). Switch \(them) to NAT or another network in \(their) settings first.")
+    }
+
+    /// What New VM Network will create, one "Label: value" line each.
+    static func summary(name: String, subnet: String, internetAccess: Bool) -> [String] {
+        let trimmed = subnet.trimmingCharacters(in: .whitespacesAndNewlines)
+        var lines = ["Name: \(name.trimmingCharacters(in: .whitespacesAndNewlines))", "Subnet: \(trimmed)"]
+        if let host = VMNetworkStore.vmnetSubnet(trimmed).map({ IPv4.string($0.gateway) }) {
+            lines.append(internetAccess ? "This Mac: \(host) (the VMs' gateway)" : "This Mac: \(host)")
+        }
+        lines.append(internetAccess ? "Internet: Shared through this Mac" : "Internet: None (VMs and this Mac only)")
+        return lines
     }
 
     /// The first free /24 from 192.168.70.0 up, for the New VM Network sheet to start from.

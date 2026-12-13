@@ -138,6 +138,20 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertNil(attachments(model, "vm:\(moved.id.uuidString)").first?.address)
     }
 
+    func testNATAndOfflineVMsShowNoLeaseFromAPrivateNetwork() {
+        let lab = VMNetwork(id: UUID(), name: "lab", subnet: "192.168.70.0/24", internetAccess: true)
+        let movedToNAT = vm(1, "back-on-nat", .running)
+        var offline = vm(2, "offline", .running)
+        offline.config?.network = .none
+        let onNAT = vm(3, "on-nat", .running)
+        let model = NetworkMapModel.build(networks: [], containers: [], machines: [], virtualMachines: [movedToNAT, offline, onNAT],
+                                          vmAddresses: [movedToNAT.id: "192.168.70.4", offline.id: "192.168.64.9", onNAT.id: "192.168.64.10"],
+                                          vmNetworks: [lab])
+        XCTAssertNil(attachments(model, "vm:\(movedToNAT.id.uuidString)").first?.address, "an old private-network lease isn't its NAT address")
+        XCTAssertNil(attachments(model, "vm:\(offline.id.uuidString)").first?.address, "no network device, no address")
+        XCTAssertEqual(attachments(model, "vm:\(onNAT.id.uuidString)").first?.address, "192.168.64.10")
+    }
+
     func testNoVMsMeansNoVMZone() {
         let model = NetworkMapModel.build(networks: [defaultNet], containers: [], machines: [], virtualMachines: [], vmAddresses: [:])
         XCTAssertEqual(model.zones.map(\.id), ["net:default"])
