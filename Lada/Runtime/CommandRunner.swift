@@ -56,8 +56,13 @@ public protocol CommandExecuting: Sendable {
 
 public actor CommandRunner: CommandExecuting {
     public static let shared = CommandRunner()
+    /// When set, a command whose stdout and stderr together pass this many bytes is killed and
+    /// `execute` throws (for output an untrusted side controls, such as a VM guest over SSH).
+    public let maxOutputBytes: Int?
 
-    public init() {}
+    public init(maxOutputBytes: Int? = nil) {
+        self.maxOutputBytes = maxOutputBytes
+    }
 
     public func execute(
         executablePath: String,
@@ -234,11 +239,22 @@ public actor CommandRunner: CommandExecuting {
         }
 
         let accumulator = StreamAccumulator()
+        let overflowBox = TimeoutFlagBox()
+        let cap = maxOutputBytes
+        // Past the cap: stop reading and kill the process, so its output can't fill memory.
+        let checkCap: @Sendable (FileHandle) -> Void = { handle in
+            guard let cap, accumulator.byteCount > cap else { return }
+            handle.readabilityHandler = nil
+            overflowBox.markTimedOut()
+            if process.isRunning { process.terminate() }
+        }
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
             _ = accumulator.drainStdout(handle)
+            checkCap(handle)
         }
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
             _ = accumulator.drainStderr(handle)
+            checkCap(handle)
         }
 
         let timeoutBox = TimeoutFlagBox()
@@ -265,6 +281,16 @@ public actor CommandRunner: CommandExecuting {
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
 
+                    if overflowBox.isTimedOut {
+                        continuation.resume(throwing: LadaError(
+                            category: .containerLifecycleFailure,
+                            explanation: "Stopped `\(redactedPreview)`: its output passed \(cap ?? 0) bytes.",
+                            exitStatus: proc.terminationStatus,
+                            suggestedRemediation: "The other side sent far more than expected; check it.",
+                            isRetryable: true
+                        ))
+                        return
+                    }
                     _ = accumulator.drainStdout(stdoutPipe.fileHandleForReading, toEnd: true)
                     _ = accumulator.drainStderr(stderrPipe.fileHandleForReading, toEnd: true)
 
@@ -383,6 +409,13 @@ final class StreamAccumulator: @unchecked Sendable {
         pendingStdout.removeAll()
         pendingStderr.removeAll()
         return (out, err)
+    }
+
+    /// Bytes collected so far (stdout and stderr).
+    var byteCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stdout.count + stderr.count
     }
 
     func snapshot() -> (String, String) {

@@ -4,16 +4,28 @@ import Foundation
 /// apart only by when they appear. A process that appears while exactly one VM is waiting for one
 /// is that VM's. When several VMs start in the same interval, they are paired in start order only
 /// if both orders are unambiguous; otherwise those VMs stay unmatched (their numbers count in the
-/// total, never on the wrong VM).
+/// total). With the VM service's start times (`RunningVM.exact`), a process older than a VM is
+/// never given to it, so a stopped VM's exiting process isn't either.
 public struct VMProcessMap: Equatable, Sendable {
     public struct RunningVM: Equatable, Sendable {
         public let id: UUID
-        /// When Låda first saw it starting.
+        /// When it started (from the VM service), or when Låda first saw it running.
         public let since: Date
+        /// `since` is the real start: a process that began before it can't be this VM's (it is a
+        /// stopped VM's, still exiting).
+        public let exact: Bool
 
-        public init(id: UUID, since: Date) {
+        public init(id: UUID, since: Date, exact: Bool = false) {
             self.id = id
             self.since = since
+            self.exact = exact
+        }
+
+        /// Clock slack between Låda's start time and the process's.
+        static let slack: TimeInterval = 1
+
+        func couldOwn(_ process: VMHostProcess) -> Bool {
+            !exact || process.startTime >= since.addingTimeInterval(-Self.slack)
         }
     }
 
@@ -35,9 +47,11 @@ public struct VMProcessMap: Equatable, Sendable {
         }
         retired.formIntersection(alive)
         let taken = Set(pids.values).union(retired)
-        let free = processes.filter { !taken.contains($0.pid) }.sorted { $0.startTime < $1.startTime }
         let waiting = running.filter { pids[$0.id] == nil }.sorted { $0.since < $1.since }
-        if !waiting.isEmpty, free.count == waiting.count,
+        // Only processes that one of the waiting VMs could own (not a stopped VM's, still exiting).
+        let free = processes.filter { process in !taken.contains(process.pid) && waiting.contains { $0.couldOwn(process) } }
+            .sorted { $0.startTime < $1.startTime }
+        if !waiting.isEmpty, free.count == waiting.count, zip(waiting, free).allSatisfy({ $0.couldOwn($1) }),
            waiting.count == 1 || (Self.strictlyIncreasing(free.map(\.startTime)) && Self.strictlyIncreasing(waiting.map(\.since))) {
             for (vm, process) in zip(waiting, free) { pids[vm.id] = process.pid }
         }
@@ -98,9 +112,19 @@ public enum VMHostRates {
         let cores = delta(\.cpuNanoseconds) / (interval * 1_000_000_000)
         return VMHostSample(timestamp: end, cpuCores: cores,
                             cpuPercent: vCPUs > 0 ? min(100, cores / Double(vCPUs) * 100) : 0,
-                            memoryBytes: current.reduce(0) { $0 + $1.physFootprint }, memoryLimitBytes: memoryLimitBytes,
+                            memoryBytes: current.map(\.physFootprint).saturatingSum, memoryLimitBytes: memoryLimitBytes,
                             readBps: delta(\.diskReadBytes) / interval, writeBps: delta(\.diskWrittenBytes) / interval,
-                            totalReadBytes: current.reduce(0) { $0 + $1.diskReadBytes },
-                            totalWrittenBytes: current.reduce(0) { $0 + $1.diskWrittenBytes })
+                            totalReadBytes: current.map(\.diskReadBytes).saturatingSum,
+                            totalWrittenBytes: current.map(\.diskWrittenBytes).saturatingSum)
+    }
+}
+
+extension Sequence where Element == UInt64 {
+    /// The sum, stopping at `UInt64.max` instead of trapping (counters can come from a guest).
+    public var saturatingSum: UInt64 {
+        reduce(0) { total, value in
+            let (sum, overflow) = total.addingReportingOverflow(value)
+            return overflow ? .max : sum
+        }
     }
 }

@@ -45,6 +45,7 @@ public enum VMGuestState: Equatable, Sendable {
             case .refused: return "No SSH Server in the Guest"
             case .unreachable: return "The Guest Doesn't Answer"
             case .hostKeyChanged: return "The Guest's Host Key Changed"
+            case .noFileTransfer: return "No SFTP Server in the Guest"
             case .other: return "SSH Failed"
             }
         }
@@ -95,6 +96,8 @@ public final class VMTelemetry: ObservableObject {
     let machines: @MainActor () -> [VMSummary]
     let addresses: @MainActor () -> [UUID: String]
     let sshKey: @MainActor () -> Result<(privateKey: String, knownHosts: String), VMSSHError>
+    /// A private (0700) folder for the shared-connection sockets, or nil to connect every time.
+    let controlFolder: @MainActor () -> URL?
 
     private var map = VMProcessMap()
     private var since: [UUID: Date] = [:]
@@ -104,21 +107,45 @@ public final class VMTelemetry: ObservableObject {
     private var retryAt: [UUID: Date] = [:]
     private var guestInFlight: Set<UUID> = []
     private var loop: Task<Void, Never>?
+    /// Views showing the numbers; sampling stops when the last one goes.
+    private var viewers = 0
+    /// Låda's key, loaded (or made) by the sampling loop, never by a view; a failure stays until
+    /// Retry.
+    private var key: Result<(privateKey: String, knownHosts: String), VMSSHError>?
+    private var controlFolderURL: URL??
+    /// VMs with a shared SSH connection that may still be open, by control path.
+    private var shared: [UUID: String] = [:]
     /// Off in snapshot tests, which feed readings themselves.
     var startsSampling = true
 
     init(reader: any VMProcessReading, shell: any VMGuestShell,
          machines: @escaping @MainActor () -> [VMSummary], addresses: @escaping @MainActor () -> [UUID: String],
-         sshKey: @escaping @MainActor () -> Result<(privateKey: String, knownHosts: String), VMSSHError>) {
+         sshKey: @escaping @MainActor () -> Result<(privateKey: String, knownHosts: String), VMSSHError>,
+         controlFolder: @escaping @MainActor () -> URL? = { nil }) {
         self.reader = reader
         self.shell = shell
         self.machines = machines
         self.addresses = addresses
         self.sshKey = sshKey
+        self.controlFolder = controlFolder
     }
 
-    /// Starts sampling (once; the views that show the numbers call it).
-    public func start() {
+    /// A view that shows the numbers appeared: sampling runs while at least one is on screen.
+    public func attach() {
+        viewers += 1
+        start()
+    }
+
+    /// That view went away; the last one stops sampling (the history stays for when it returns).
+    public func detach() {
+        viewers = max(0, viewers - 1)
+        if viewers == 0 { stop() }
+    }
+
+    var isSampling: Bool { loop != nil }
+
+    /// Starts sampling (once).
+    func start() {
         guard loop == nil, startsSampling else { return }
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -131,6 +158,18 @@ public final class VMTelemetry: ObservableObject {
     func stop() {
         loop?.cancel()
         loop = nil
+        closeShared(Set(shared.keys))
+        // The next reading starts afresh: rates over the gap would be averages, not live numbers.
+        lastReading = nil
+        lastCounters = [:]
+    }
+
+    /// Closes the shared SSH connections of these VMs.
+    private func closeShared(_ ids: Set<UUID>) {
+        let paths = ids.compactMap { shared.removeValue(forKey: $0) }
+        guard !paths.isEmpty else { return }
+        let shell = shell
+        Task { for path in paths { await shell.closeShared(controlPath: path) } }
     }
 
     // MARK: SSH
@@ -139,17 +178,19 @@ public final class VMTelemetry: ObservableObject {
     public func endpoint(for id: UUID) -> Result<VMSSHEndpoint, VMGuestStateError> {
         guard let vm = machines().first(where: { $0.id == id }) else { return .failure(VMGuestStateError(state: .notRunning)) }
         let address = addresses()[id]
-        let key = sshKey()
         var keyProblem: String?
         if case .failure(let error) = key { keyProblem = error.message }
         if let blocker = VMGuestState.blocker(vm: vm, address: address, keyProblem: keyProblem) {
             return .failure(VMGuestStateError(state: blocker))
         }
+        // The key isn't loaded until the first reading.
+        guard let key else { return .failure(VMGuestStateError(state: .connecting)) }
         guard case .success(let paths) = key, let address, let access = vm.config?.guestAccess else {
             return .failure(VMGuestStateError(state: .notRunning))
         }
         let endpoint = VMSSHEndpoint(vmID: id, host: address, port: access.port, user: access.user,
-                                     privateKeyPath: paths.privateKey, knownHostsPath: paths.knownHosts)
+                                     privateKeyPath: paths.privateKey, knownHostsPath: paths.knownHosts,
+                                     controlPath: (controlFolderURL ?? nil).flatMap { VMSSHCommand.controlPath(in: $0, vmID: id) })
         if let problem = VMSSHCommand.problem(endpoint) { return .failure(VMGuestStateError(state: .setupProblem(problem))) }
         return .success(endpoint)
     }
@@ -164,15 +205,19 @@ public final class VMTelemetry: ObservableObject {
 
     /// Forgets the VM's stored host key and tries again at once.
     public func forgetHostKey(_ id: UUID) throws {
-        if case .success(let paths) = sshKey() {
+        if case .success(let paths) = key ?? sshKey() {
             try VMKnownHosts.forget(vmID: id, at: URL(fileURLWithPath: paths.knownHosts))
         }
+        // The shared connection still trusts the old key.
+        closeShared([id])
         retryAt[id] = nil
         guestStates[id] = .connecting
     }
 
     /// Tries the guest again on the next reading (after Configure → Guest Access changed).
     public func retryNow(_ id: UUID) {
+        if case .failure = key { key = nil }
+        closeShared([id])
         retryAt[id] = nil
         guestStates[id] = nil
     }
@@ -183,10 +228,18 @@ public final class VMTelemetry: ObservableObject {
     func tick(now: Date = Date()) async {
         let vms = machines()
         let active = vms.filter { $0.state.isActive }
-        for vm in active where since[vm.id] == nil { since[vm.id] = now }
+        // When the VM service started it (so VMs started before sampling began still pair up),
+        // else when it was first seen.
+        for vm in active { since[vm.id] = vm.startedAt ?? since[vm.id] ?? now }
         since = since.filter { id, _ in active.contains { $0.id == id } }
+        let running = vms.filter { $0.state == .running }
+        closeShared(Set(shared.keys).subtracting(running.map(\.id)))
+        if key == nil, running.contains(where: { !($0.config?.guestAccess?.user ?? "").isEmpty }) {
+            key = sshKey()
+        }
+        if controlFolderURL == nil { controlFolderURL = .some(controlFolder()) }
         readHost(active: active, now: now)
-        await readGuests(vms.filter { $0.state == .running }, now: now)
+        await readGuests(running, now: now)
         let activeIDs = Set(active.map(\.id))
         host = host.filter { activeIDs.contains($0.key) }
         guest = guest.filter { activeIDs.contains($0.key) }
@@ -198,7 +251,7 @@ public final class VMTelemetry: ObservableObject {
         ownershipKnown = reader.ownResponsiblePID() != nil
         let processes = reader.ownedProcesses()
         processCount = processes.count
-        map.update(processes: processes, running: active.map { VMProcessMap.RunningVM(id: $0.id, since: since[$0.id] ?? now) })
+        map.update(processes: processes, running: active.map { VMProcessMap.RunningVM(id: $0.id, since: since[$0.id] ?? now, exact: $0.startedAt != nil) })
         if unmatched != map.unmatched { unmatched = map.unmatched }
         var usage: [Int32: VMProcessUsage] = [:]
         for process in processes { usage[process.pid] = reader.usage(pid: process.pid) }
@@ -229,6 +282,7 @@ public final class VMTelemetry: ObservableObject {
         for vm in running where !guestInFlight.contains(vm.id) && (retryAt[vm.id].map { now >= $0 } ?? true) {
             if case .success(let endpoint) = endpoint(for: vm.id) {
                 endpoints.append((vm.id, endpoint))
+                if let control = endpoint.controlPath { shared[vm.id] = control }
                 if guestStates[vm.id] == nil { guestStates[vm.id] = .connecting }
             }
         }
@@ -239,7 +293,8 @@ public final class VMTelemetry: ObservableObject {
             for (id, endpoint) in endpoints {
                 group.addTask {
                     do {
-                        return (id, .success(try await shell.run(endpoint, VMGuestProc.command, timeoutSeconds: 10)))
+                        return (id, .success(try await shell.run(endpoint, VMGuestProc.command, timeoutSeconds: 10,
+                                                                         maxOutputBytes: VMGuestProc.maxOutputBytes)))
                     } catch {
                         return (id, .failure(error))
                     }

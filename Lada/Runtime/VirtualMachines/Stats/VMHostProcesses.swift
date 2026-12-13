@@ -91,7 +91,7 @@ public struct LiveVMProcessReader: VMProcessReading {
             pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
         }
         guard result == 0 else { return nil }
-        return VMProcessUsage(cpuNanoseconds: Self.nanoseconds(machTicks: info.ri_user_time + info.ri_system_time),
+        return VMProcessUsage(cpuNanoseconds: Self.nanoseconds(machTicks: [info.ri_user_time, info.ri_system_time].saturatingSum),
                               physFootprint: info.ri_phys_footprint,
                               diskReadBytes: info.ri_diskio_bytesread, diskWrittenBytes: info.ri_diskio_byteswritten)
     }
@@ -101,9 +101,10 @@ public struct LiveVMProcessReader: VMProcessReading {
     static func nanoseconds(machTicks: UInt64) -> UInt64 {
         var timebase = mach_timebase_info()
         guard mach_timebase_info(&timebase) == KERN_SUCCESS, timebase.denom != 0 else { return machTicks }
-        return machTicks.multipliedReportingOverflow(by: UInt64(timebase.numer)).overflow
-            ? machTicks / UInt64(timebase.denom) * UInt64(timebase.numer)
-            : machTicks * UInt64(timebase.numer) / UInt64(timebase.denom)
+        let product = machTicks.multipliedFullWidth(by: UInt64(timebase.numer))
+        // 128-bit product, then divide; a result past UInt64 saturates instead of trapping.
+        guard product.high < UInt64(timebase.denom) else { return .max }
+        return UInt64(timebase.denom).dividingFullWidth((product.high, product.low)).quotient
     }
 }
 

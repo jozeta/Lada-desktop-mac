@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Chart cards for VM numbers, in the container Overview's style (same card, same colors per
-/// measure: CPU accent, memory green, network cyan/amber, disk purple/amber).
+/// Chart cards for VM numbers, in the container Overview's style (same card). Colours: CPU in the
+/// accent; memory, and each two-series chart's first/second series, from the chart palette
+/// (`NordicTheme.chartSeries1-3`), never a status colour.
 enum VMCharts {
     static func cpu(_ samples: [VMHostSample], vCPUs: Int, accent: Color, scope: String) -> NordicPerformanceChartCard {
         let latest = samples.last
@@ -18,11 +19,11 @@ enum VMCharts {
         let latest = samples.last
         return NordicPerformanceChartCard(
             title: "Memory", iconName: "memorychip",
-            primaryMetricText: latest.map { NordicFormat.bytes(fromByteCount: Int64($0.memoryBytes), countStyle: .memory) } ?? "–",
+            primaryMetricText: latest.map { NordicFormat.bytes(fromByteCount: Int64(clamping: $0.memoryBytes), countStyle: .memory) } ?? "–",
             secondaryMetricText: latest.map {
-                String(format: "%.0f%% of %@ · ", $0.memoryPercent, NordicFormat.bytes(fromByteCount: Int64($0.memoryLimitBytes), countStyle: .memory)) + scope
+                String(format: "%.0f%% of %@ · ", $0.memoryPercent, NordicFormat.bytes(fromByteCount: Int64(clamping: $0.memoryLimitBytes), countStyle: .memory)) + scope
             } ?? scope,
-            primarySeries: samples.map(\.memoryPercent), fixedMaxY: 100, primaryColor: NordicTheme.statusGreen,
+            primarySeries: samples.map(\.memoryPercent), fixedMaxY: 100, primaryColor: NordicTheme.chartSeries3,
             timestamps: samples.map(\.timestamp), valueFormatter: NordicPerformanceChartCard.formatPercent)
     }
 
@@ -31,10 +32,10 @@ enum VMCharts {
             title: "Disk", iconName: "internaldrive",
             primaryMetricText: read.isEmpty ? "–" : "R \(NordicPerformanceChartCard.formatRate(read.last ?? 0))  W \(NordicPerformanceChartCard.formatRate(write.last ?? 0))",
             secondaryMetricText: totals.map {
-                "Total read \(NordicFormat.bytes(fromByteCount: Int64($0.0), countStyle: .file)) · written \(NordicFormat.bytes(fromByteCount: Int64($0.1), countStyle: .file)) · \(scope)"
+                "Total read \(NordicFormat.bytes(fromByteCount: Int64(clamping: $0.0), countStyle: .file)) · written \(NordicFormat.bytes(fromByteCount: Int64(clamping: $0.1), countStyle: .file)) · \(scope)"
             } ?? scope,
             primarySeries: read, secondarySeries: write, primaryLegend: "Read", secondaryLegend: "Write",
-            primaryColor: Color.purple, secondaryColor: NordicTheme.statusAmber,
+            primaryColor: NordicTheme.chartSeries1, secondaryColor: NordicTheme.chartSeries2,
             timestamps: timestamps, valueFormatter: NordicPerformanceChartCard.formatRate)
     }
 
@@ -44,10 +45,10 @@ enum VMCharts {
             title: "Network", iconName: "network",
             primaryMetricText: latest.map { "↓ \(NordicPerformanceChartCard.formatRate($0.rxBps))  ↑ \(NordicPerformanceChartCard.formatRate($0.txBps))" } ?? "–",
             secondaryMetricText: latest.map {
-                "Total RX \(NordicFormat.bytes(fromByteCount: Int64($0.totalRxBytes), countStyle: .file)) · TX \(NordicFormat.bytes(fromByteCount: Int64($0.totalTxBytes), countStyle: .file)) · \(scope)"
+                "Total RX \(NordicFormat.bytes(fromByteCount: Int64(clamping: $0.totalRxBytes), countStyle: .file)) · TX \(NordicFormat.bytes(fromByteCount: Int64(clamping: $0.totalTxBytes), countStyle: .file)) · \(scope)"
             } ?? scope,
             primarySeries: samples.map(\.rxBps), secondarySeries: samples.map(\.txBps), primaryLegend: "RX", secondaryLegend: "TX",
-            placeholder: placeholder, primaryColor: Color.cyan, secondaryColor: NordicTheme.statusAmber,
+            placeholder: placeholder, primaryColor: NordicTheme.chartSeries1, secondaryColor: NordicTheme.chartSeries2,
             timestamps: samples.map(\.timestamp), valueFormatter: NordicPerformanceChartCard.formatRate)
     }
 
@@ -57,11 +58,11 @@ enum VMCharts {
         return byTime.keys.sorted().compactMap { time in
             guard let group = byTime[time] else { return nil }
             return VMGuestSample(timestamp: time, cpuPercent: 0, cpuCount: group.reduce(0) { $0 + $1.cpuCount },
-                                 memoryUsedBytes: group.reduce(0) { $0 + $1.memoryUsedBytes },
-                                 memoryTotalBytes: group.reduce(0) { $0 + $1.memoryTotalBytes },
+                                 memoryUsedBytes: group.map(\.memoryUsedBytes).saturatingSum,
+                                 memoryTotalBytes: group.map(\.memoryTotalBytes).saturatingSum,
                                  rxBps: group.reduce(0) { $0 + $1.rxBps }, txBps: group.reduce(0) { $0 + $1.txBps },
                                  readBps: group.reduce(0) { $0 + $1.readBps }, writeBps: group.reduce(0) { $0 + $1.writeBps },
-                                 totalRxBytes: group.reduce(0) { $0 + $1.totalRxBytes }, totalTxBytes: group.reduce(0) { $0 + $1.totalTxBytes })
+                                 totalRxBytes: group.map(\.totalRxBytes).saturatingSum, totalTxBytes: group.map(\.totalTxBytes).saturatingSum)
         }
     }
 
@@ -138,11 +139,11 @@ struct VMOverviewTab: View {
                     timestamps: samples.map(\.timestamp), valueFormatter: NordicPerformanceChartCard.formatPercent)
                 let guestMemory = NordicPerformanceChartCard(
                     title: "Guest Memory", iconName: "memorychip",
-                    primaryMetricText: samples.last.map { NordicFormat.bytes(fromByteCount: Int64($0.memoryUsedBytes), countStyle: .memory) } ?? "–",
+                    primaryMetricText: samples.last.map { NordicFormat.bytes(fromByteCount: Int64(clamping: $0.memoryUsedBytes), countStyle: .memory) } ?? "–",
                     secondaryMetricText: samples.last.map {
-                        String(format: "%.0f%% of %@ in use (total − available)", $0.memoryPercent, NordicFormat.bytes(fromByteCount: Int64($0.memoryTotalBytes), countStyle: .memory))
+                        String(format: "%.0f%% of %@ in use (total − available)", $0.memoryPercent, NordicFormat.bytes(fromByteCount: Int64(clamping: $0.memoryTotalBytes), countStyle: .memory))
                     } ?? "in the guest",
-                    primarySeries: samples.map(\.memoryPercent), fixedMaxY: 100, primaryColor: NordicTheme.statusGreen,
+                    primarySeries: samples.map(\.memoryPercent), fixedMaxY: 100, primaryColor: NordicTheme.chartSeries3,
                     timestamps: samples.map(\.timestamp), valueFormatter: NordicPerformanceChartCard.formatPercent)
                 LazyVGrid(columns: VMCharts.grid, spacing: 12) {
                     guestCPU

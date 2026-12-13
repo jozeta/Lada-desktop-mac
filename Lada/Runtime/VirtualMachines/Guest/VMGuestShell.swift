@@ -2,24 +2,40 @@ import Foundation
 
 /// Runs commands in, and copies files to and from, a VM's guest over SSH.
 public protocol VMGuestShell: Sendable {
-    /// Runs `command` (argv; quoted for the guest's shell). A result with exit status 255 means
-    /// ssh itself failed (see `VMSSHFailure.classify`).
-    func run(_ endpoint: VMSSHEndpoint, _ command: [String], timeoutSeconds: TimeInterval) async throws -> CommandExecutionResult
+    /// Runs `command` (argv; quoted for the guest's `/bin/sh`). A result with exit status 255 means
+    /// ssh itself failed (see `VMSSHFailure.classify`). Output past `maxOutputBytes` stops the
+    /// command and throws: the guest is the untrusted side.
+    func run(_ endpoint: VMSSHEndpoint, _ command: [String], timeoutSeconds: TimeInterval,
+             maxOutputBytes: Int) async throws -> CommandExecutionResult
     func download(_ endpoint: VMSSHEndpoint, remotePath: String, to localPath: String) async throws
     func upload(_ endpoint: VMSSHEndpoint, localPath: String, to remotePath: String) async throws
+    /// Closes a VM's shared connection (the VM stopped, or nobody watches its numbers).
+    func closeShared(controlPath: String) async
 }
 
 /// `/usr/bin/ssh` and `/usr/bin/scp` through `CommandRunner` (argument arrays, no shell on the Mac).
 public struct LiveVMGuestShell: VMGuestShell {
     let executor: any CommandExecuting
+    /// Runners for `run`, by output cap (a fresh `CommandRunner` with that cap by default).
+    let cappedExecutor: @Sendable (Int) -> any CommandExecuting
 
-    public init(executor: any CommandExecuting = CommandRunner()) {
+    public init(executor: any CommandExecuting = CommandRunner(),
+                cappedExecutor: @escaping @Sendable (Int) -> any CommandExecuting = { CommandRunner(maxOutputBytes: $0) }) {
         self.executor = executor
+        self.cappedExecutor = cappedExecutor
     }
 
-    public func run(_ endpoint: VMSSHEndpoint, _ command: [String], timeoutSeconds: TimeInterval) async throws -> CommandExecutionResult {
-        try await executor.execute(executablePath: VMSSHCommand.sshPath, arguments: try VMSSHCommand.run(endpoint, command),
-                                   environment: nil, stdinData: nil, timeoutSeconds: timeoutSeconds)
+    public func run(_ endpoint: VMSSHEndpoint, _ command: [String], timeoutSeconds: TimeInterval,
+                    maxOutputBytes: Int) async throws -> CommandExecutionResult {
+        try await cappedExecutor(maxOutputBytes).execute(executablePath: VMSSHCommand.sshPath, arguments: try VMSSHCommand.run(endpoint),
+                                                         environment: nil, stdinData: VMSSHCommand.script(command),
+                                                         timeoutSeconds: timeoutSeconds)
+    }
+
+    public func closeShared(controlPath: String) async {
+        guard let arguments = try? VMSSHCommand.closeShared(controlPath: controlPath) else { return }
+        _ = try? await executor.execute(executablePath: VMSSHCommand.sshPath, arguments: arguments,
+                                        environment: nil, stdinData: nil, timeoutSeconds: 5)
     }
 
     public func download(_ endpoint: VMSSHEndpoint, remotePath: String, to localPath: String) async throws {
@@ -42,6 +58,8 @@ public struct LiveVMGuestShell: VMGuestShell {
 
 /// The Files tab over SSH: commands through `ssh`, copies through `scp`.
 public struct VMSSHFileTransport: FileTransport {
+    /// A listing of a very large folder still fits; a guest that streams more is cut off.
+    public static let maxOutputBytes = 16 * 1_048_576
     public let shell: any VMGuestShell
     public let endpoint: VMSSHEndpoint
 
@@ -51,7 +69,7 @@ public struct VMSSHFileTransport: FileTransport {
     }
 
     public func exec(_ command: [String]) async throws -> CommandExecutionResult {
-        let result = try await shell.run(endpoint, command, timeoutSeconds: 60)
+        let result = try await shell.run(endpoint, command, timeoutSeconds: 60, maxOutputBytes: Self.maxOutputBytes)
         if result.exitStatus == 255 {
             throw VMSSHError(message: VMSSHFailure.classify(exitStatus: result.exitStatus, stderr: result.stderr).message)
         }
@@ -80,9 +98,20 @@ public final class MockVMGuestShell: VMGuestShell, @unchecked Sendable {
 
     public init() {}
 
-    public func run(_ endpoint: VMSSHEndpoint, _ command: [String], timeoutSeconds: TimeInterval) async throws -> CommandExecutionResult {
+    /// Shared connections closed, by control path.
+    public private(set) var closed: [String] = []
+    /// The output cap of each `run`.
+    public private(set) var caps: [Int] = []
+
+    public func closeShared(controlPath: String) async {
+        lock.withLock { closed.append(controlPath) }
+    }
+
+    public func run(_ endpoint: VMSSHEndpoint, _ command: [String], timeoutSeconds: TimeInterval,
+                    maxOutputBytes: Int) async throws -> CommandExecutionResult {
         let (failure, reads) = lock.withLock { () -> (String?, Int) in
             commands.append(command)
+            caps.append(maxOutputBytes)
             if command == VMGuestProc.command { reads += 1 }
             return (self.failure, reads)
         }

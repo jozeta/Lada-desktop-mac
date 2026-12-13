@@ -6,6 +6,34 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.2] - 2026-12-13
+
+### Fixed
+
+- VM stats can't be crashed by a guest: every number read from the guest's /proc (and every sum
+  of them) is checked for overflow, and a value too large to count makes that reading unusable
+  instead of stopping Låda (and with it every running VM)
+- Guest output is capped: the /proc read stops at 1 MiB and a Files command at 16 MiB, and the
+  ssh process is killed past the cap
+- VM numbers are read only while VM Overview or a VM page is on screen, and each VM's reads share
+  one SSH connection (closed 30 seconds after the last read, or when the VM stops) instead of
+  logging in every 2 seconds for as long as Låda runs
+- VMs that were already running when you opened VM Overview get their own Mac-side numbers: the
+  VM service records when it started each VM, and a process older than a VM is never shown as
+  that VM's
+- Commands in the guest no longer depend on the login shell's quoting (fish, csh): ssh only starts
+  `/bin/sh -s` and the command goes in on stdin; the /proc read runs `head` with a fixed PATH
+- Låda's SSH key is loaded (or made) by the stats reading, not while drawing a VM page, and a
+  key that can't be loaded is retried only on Retry
+- Låda's SSH key files and known_hosts get their private mode before anything is written to them;
+  known_hosts is replaced through a private temporary file; deleting a VM forgets its host key
+  even when the key wasn't loaded yet
+- A /proc/stat line with a non-number field is refused instead of reading idle time from the
+  wrong column
+- Copying files to a guest without an SFTP server says so and how to install it
+- VM charts use the chart palette (blue, orange, aqua) instead of the warning colour; two-series
+  charts label their peak/average with the series they describe
+
 ## [1.34.1] - 2026-12-13
 
 ### Fixed

@@ -66,9 +66,14 @@ Xcode project) for a release. `Scripts/generate-app-icon.swift` regenerates `App
   numbers come from libproc on each VM's `com.apple.Virtualization.VirtualMachine` process
   (`VMProcessMap` pairs processes with VMs; ambiguous ones stay unmatched); guest access goes
   through `/usr/bin/ssh`/`scp` argument arrays from `VMSSHCommand` (Låda's key only, BatchMode,
-  per-VM `HostKeyAlias` in Låda's own known_hosts); the remote command is quoted with
-  `ShellWords.join` because the guest's shell reads it. Tests use `MockVMProcessReader` and
-  `MockVMGuestShell`; never connect to a real guest in tests.
+  per-VM `HostKeyAlias` in Låda's own known_hosts); the remote command line is only
+  `/bin/sh -s` and the real command goes in on stdin, POSIX-quoted with `ShellWords.join`, so the
+  user's login shell (fish, csh) never parses it. Guest output is capped (`maxOutputBytes`, the
+  process is killed past it) and every guest number is parsed with overflow checks (never `+`/`*`
+  on guest values). One shared connection per VM (`ControlMaster`, sockets in
+  `Application Support/Lada/SSH/c`, 0700) closes when the VM stops; sampling runs only while a VM
+  view is on screen (`attach`/`detach`), and VMs pair with processes by the service's `startedAt`.
+  Tests use `MockVMProcessReader` and `MockVMGuestShell`; never connect to a real guest in tests.
 - **Exception: Terminal scripts.** For commands that need an administrator
   (`container system dns create|delete`), `PrivilegedCommandScript` writes a `sudo` `.command`
   script (mode 0700, in a private 0700 temp folder) and `AppState.privilegedScriptLauncher` hands

@@ -76,8 +76,9 @@ struct VMOverviewView: View {
         .accessibilityIdentifier(AccessibilityID.vmOverviewPage)
         .vmConfigureSheet(appState: appState, id: $configureID)
         .vmDuplicatePrompt(appState: appState, id: $duplicateID)
+        .onAppear { telemetry.attach() }
+        .onDisappear { telemetry.detach() }
         .task {
-            telemetry.start()
             service.refresh()
             appState.refreshHostCapabilities()
             await appState.refreshVMDiskUsage()
@@ -241,7 +242,7 @@ struct VMOverviewView: View {
             column(live.map { NordicPerformanceChartCard.formatPercent($0.cpuPercent) + " of " } .map { $0 + (row.cpus.map { "\($0) vCPU" } ?? "") }
                    ?? row.cpus.map { "\($0) vCPU" } ?? "–", width: 96)
                 .help(live == nil ? "vCPUs set" : "CPU use of its process on this Mac, of the vCPUs set")
-            column(live.map { NordicFormat.bytes(fromByteCount: Int64($0.memoryBytes), countStyle: .memory) + " / " }
+            column(live.map { NordicFormat.bytes(fromByteCount: Int64(clamping: $0.memoryBytes), countStyle: .memory) + " / " }
                 .map { $0 + (row.memory ?? "") } ?? row.memory ?? "–", width: 112)
                 .help(live == nil ? "Memory set" : "Memory its process holds on this Mac / memory set")
             column(row.address ?? "–", width: 110)

@@ -173,17 +173,30 @@ struct LadaSSHKey: Equatable {
     }
 
     /// `O_CREAT | O_EXCL | O_NOFOLLOW`: fails when anything (a file or a link) is already there.
-    private static func writeExclusively(_ data: Data, to url: URL, mode: mode_t) throws {
+    /// The mode is set on the open file before anything is written, so no byte is ever readable
+    /// with a wider mode (and nothing can swap the path in between).
+    static func writeExclusively(_ data: Data, to url: URL, mode: mode_t) throws {
         let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard fchmod(fd, mode) == 0 else {
+            try? handle.close()
+            throw KeyProblem(errorDescription: "Låda couldn't set the mode of \(url.path).")
+        }
         try handle.write(contentsOf: data)
         try handle.close()
-        guard fchmodSafe(url, mode) else { throw KeyProblem(errorDescription: "Låda couldn't set the mode of \(url.path).") }
     }
 
-    private static func fchmodSafe(_ url: URL, _ mode: mode_t) -> Bool {
-        (try? FileManager.default.setAttributes([.posixPermissions: Int(mode)], ofItemAtPath: url.path)) != nil
+    /// Replaces `url` with `data` through a private temporary file in the same folder and a
+    /// rename, so the file is never briefly readable by others or half written.
+    static func replacePrivately(_ data: Data, at url: URL) throws {
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        try writeExclusively(data, to: temporary, mode: 0o600)
+        guard rename(temporary.path, url.path) == 0 else {
+            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            unlink(temporary.path)
+            throw error
+        }
     }
 
     // MARK: OpenSSH encoding (PROTOCOL.key, RFC 8709)

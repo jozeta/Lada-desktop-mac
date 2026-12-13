@@ -47,7 +47,9 @@ struct VMDetailView: View {
                 Spacer(minLength: 0)
             }
         }
-        .task { appState.vmTelemetry.start() }
+        // Numbers are read only while a VM page or VM Overview is on screen.
+        .onAppear { appState.vmTelemetry.attach() }
+        .onDisappear { appState.vmTelemetry.detach() }
         .onChange(of: vm.state) { _, _ in appState.vmWorkspaces.reconcile(with: service.machines) }
         .accessibilityIdentifier(AccessibilityID.vmDetail)
         .confirmationDialog("Move “\(vm.name)” to the Trash?", isPresented: $showDeleteConfirm) {

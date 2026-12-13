@@ -237,7 +237,8 @@ public final class AppState: ObservableObject {
             } catch {
                 return .failure(VMSSHError(message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
             }
-        })
+        },
+        controlFolder: { [unowned self] in self.vmGuestShell is LiveVMGuestShell ? VMSSHCommand.controlFolder() : nil })
     /// This Mac's time zone, locale and keyboard for Quick Install profiles that leave them empty
     /// (a fixed sample under the mock runtime).
     let quickInstallHostDefaults: @MainActor () -> QuickInstallHostDefaults
@@ -839,9 +840,6 @@ public final class AppState: ObservableObject {
         cachedSSHKey = key
         return key
     }
-
-    /// The key only if Låda has made or loaded it already.
-    func existingSSHKey() throws -> LadaSSHKey? { cachedSSHKey }
 
     /// Låda's SSH public key line (Quick Install, Configure → Guest Access).
     func quickInstallPublicKey() throws -> String {

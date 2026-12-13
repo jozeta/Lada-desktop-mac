@@ -116,6 +116,19 @@ public enum NordicTheme {
         })
     }
 
+    // Chart series: the first three slots of the data-visualisation reference palette (validated
+    // all-pairs for colour-vision deficiency in light and dark). Status hues stay for status.
+    public static var chartSeries1: Color { chartColor(light: (0x25, 0x7d, 0xe0), dark: (0x33, 0x8c, 0xed)) } // blue
+    public static var chartSeries2: Color { chartColor(light: (0xf4, 0x72, 0x30), dark: (0xe7, 0x66, 0x24)) } // orange
+    public static var chartSeries3: Color { chartColor(light: (0x00, 0xb8, 0x94), dark: (0x00, 0xa8, 0x88)) } // aqua
+
+    private static func chartColor(light: (Int, Int, Int), dark: (Int, Int, Int)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let rgb = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat(rgb.0) / 255, green: CGFloat(rgb.1) / 255, blue: CGFloat(rgb.2) / 255, alpha: 1)
+        })
+    }
+
     public static var statusRed: Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua

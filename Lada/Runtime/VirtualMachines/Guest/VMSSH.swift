@@ -35,14 +35,18 @@ public struct VMSSHEndpoint: Equatable, Sendable {
     public let user: String
     public let privateKeyPath: String
     public let knownHostsPath: String
+    /// The socket that lets repeated commands share one connection (`ControlMaster`), or nil.
+    public let controlPath: String?
 
-    public init(vmID: UUID, host: String, port: Int, user: String, privateKeyPath: String, knownHostsPath: String) {
+    public init(vmID: UUID, host: String, port: Int, user: String, privateKeyPath: String, knownHostsPath: String,
+                controlPath: String? = nil) {
         self.vmID = vmID
         self.host = host
         self.port = port
         self.user = user
         self.privateKeyPath = privateKeyPath
         self.knownHostsPath = knownHostsPath
+        self.controlPath = controlPath
     }
 }
 
@@ -56,6 +60,22 @@ public enum VMSSHCommand {
     public static let sshPath = "/usr/bin/ssh"
     public static let scpPath = "/usr/bin/scp"
     public static let connectTimeoutSeconds = 5
+    /// How long a shared connection stays open after its last command.
+    public static let controlPersistSeconds = 30
+    /// Unix socket paths are limited to 104 bytes, and ssh adds `.` and 16 characters while it
+    /// sets the socket up.
+    static let maxControlPathLength = 104 - 18
+    /// The remote command line: the guest's login shell only starts `/bin/sh -s`, and the real
+    /// command goes in on stdin, so a login shell with other quoting rules (fish, csh) never reads it.
+    public static let remoteShell = "/bin/sh -s"
+
+    /// The `ControlPath` for a VM in `folder` (short: socket paths are limited), or nil when even
+    /// that is too long or the folder can't be put on an ssh command line.
+    public static func controlPath(in folder: URL, vmID: UUID) -> String? {
+        let path = folder.appendingPathComponent(String(vmID.uuidString.lowercased().prefix(8))).path
+        guard path.utf8.count <= maxControlPathLength, safePath(path) else { return nil }
+        return path
+    }
 
     public static func hostKeyAlias(_ id: UUID) -> String { "lada-vm-\(id.uuidString.lowercased())" }
 
@@ -67,11 +87,42 @@ public enum VMSSHCommand {
         if endpoint.host.isEmpty || !endpoint.host.unicodeScalars.allSatisfy(hostCharacters.contains) {
             return "The VM's address “\(endpoint.host)” isn't an IP address."
         }
-        for path in [endpoint.privateKeyPath, endpoint.knownHostsPath]
-        where !path.hasPrefix("/") || path.contains("\"") || path.contains("%") || path.contains("\n") {
+        for path in [endpoint.privateKeyPath, endpoint.knownHostsPath] + [endpoint.controlPath].compactMap({ $0 })
+        where !safePath(path) {
             return "Låda's SSH folder \(path) has characters ssh can't take."
         }
+        if let control = endpoint.controlPath, control.utf8.count > maxControlPathLength {
+            return "Låda's SSH folder path is too long for a shared connection."
+        }
         return nil
+    }
+
+    private static func safePath(_ path: String) -> Bool {
+        path.hasPrefix("/") && !path.contains("\"") && !path.contains("%") && !path.contains("\n")
+    }
+
+    /// Shares one connection per VM: the first command opens it, later ones reuse it, and it
+    /// closes `controlPersistSeconds` after the last one (or when the VM stops).
+    static func sharing(_ endpoint: VMSSHEndpoint) -> [String] {
+        guard let control = endpoint.controlPath else { return [] }
+        return ["-o", "ControlMaster=auto", "-o", "ControlPath=\"\(control)\"", "-o", "ControlPersist=\(controlPersistSeconds)"]
+    }
+
+    /// The folder for shared-connection sockets (`c` in Låda's SSH folder), made 0700; nil when
+    /// it can't be made, or is there but not a private folder of this user's.
+    static func controlFolder(in sshFolder: URL = LadaSSHKey.defaultFolder) -> URL? {
+        let folder = sshFolder.appendingPathComponent("c", isDirectory: true)
+        if mkdir(folder.path, 0o700) != 0, errno != EEXIST { return nil }
+        var info = stat()
+        guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
+              info.st_mode & 0o077 == 0 else { return nil }
+        return folder
+    }
+
+    /// `ssh -O exit`: closes a VM's shared connection.
+    public static func closeShared(controlPath: String) throws -> [String] {
+        guard safePath(controlPath) else { throw VMSSHError(message: "Låda's SSH folder \(controlPath) has characters ssh can't take.") }
+        return ["-F", "/dev/null", "-o", "ControlPath=\"\(controlPath)\"", "-O", "exit", "lada-vm"]
     }
 
     static func options(_ endpoint: VMSSHEndpoint) -> [String] {
@@ -92,11 +143,17 @@ public enum VMSSHCommand {
         ]
     }
 
-    /// `ssh … user@host -- <command>`: the guest's shell reads the command line, so every word is
-    /// quoted (`ShellWords.join`) and arrives as one argument.
-    public static func run(_ endpoint: VMSSHEndpoint, _ command: [String]) throws -> [String] {
+    /// `ssh … user@host -- /bin/sh -s`; send `script(command)` on stdin.
+    public static func run(_ endpoint: VMSSHEndpoint) throws -> [String] {
         try check(endpoint)
-        return options(endpoint) + ["-p", String(endpoint.port), "-T", "\(endpoint.user)@\(endpoint.host)", "--", ShellWords.join(command)]
+        return options(endpoint) + sharing(endpoint)
+            + ["-p", String(endpoint.port), "-T", "\(endpoint.user)@\(endpoint.host)", "--", remoteShell]
+    }
+
+    /// What `/bin/sh -s` in the guest reads: the command with every word POSIX-quoted, its stdin
+    /// closed (so it can't read the rest of the script), and nothing after it.
+    public static func script(_ command: [String]) -> Data {
+        Data("exec \(ShellWords.join(command)) </dev/null\n".utf8)
     }
 
     /// The Terminal tab: an interactive login shell (`-t`).
@@ -146,7 +203,7 @@ public struct VMSSHError: LocalizedError, Equatable {
 /// Why an SSH connection failed, in plain words with what to do.
 public struct VMSSHFailure: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
-        case keyRefused, refused, unreachable, hostKeyChanged, other
+        case keyRefused, refused, unreachable, hostKeyChanged, noFileTransfer, other
     }
 
     public let kind: Kind
@@ -170,6 +227,10 @@ public struct VMSSHFailure: Equatable, Sendable {
         if text.contains("timed out") || text.contains("no route to host") || text.contains("host is down") || text.contains("network is unreachable") {
             return VMSSHFailure(kind: .unreachable,
                                 message: "The VM doesn't answer at its address. It may still be booting, or a firewall in the guest blocks SSH.")
+        }
+        if text.contains("subsystem request failed") || text.contains("sftp-server") {
+            return VMSSHFailure(kind: .noFileTransfer,
+                                message: "The guest's SSH server can't copy files: it has no SFTP server. Install it in the guest (for example: sudo apk add openssh-sftp-server, or sudo apt install openssh-sftp-server).")
         }
         let line = stderr.split(whereSeparator: \.isNewline).last.map(String.init) ?? "exit status \(exitStatus)"
         return VMSSHFailure(kind: .other, message: "SSH failed: \(SecretRedactor.redact(line))")
@@ -201,7 +262,6 @@ public enum VMKnownHosts {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
         let updated = removing(vmID: vmID, from: text)
         guard updated != text else { return }
-        try Data(updated.utf8).write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try LadaSSHKey.replacePrivately(Data(updated.utf8), at: url)
     }
 }

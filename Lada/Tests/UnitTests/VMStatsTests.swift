@@ -70,6 +70,23 @@ final class VMProcessMapTests: XCTestCase {
         XCTAssertEqual(map.unmatched, [a])
     }
 
+    func testWithRealStartTimesAnOlderProcessIsNeverAVMs() {
+        func exact(_ id: UUID, _ seconds: TimeInterval) -> VMProcessMap.RunningVM {
+            VMProcessMap.RunningVM(id: id, since: Date(timeIntervalSince1970: seconds), exact: true)
+        }
+        // a was never matched (it started together with b), then stopped; its process is still exiting when c starts.
+        var map = VMProcessMap()
+        map.update(processes: [process(100, at: 11)], running: [exact(c, 40)])
+        XCTAssertNil(map.pids[c], "a process from before c started isn't c's")
+        map.update(processes: [process(100, at: 11), process(400, at: 41)], running: [exact(c, 40)])
+        XCTAssertEqual(map.pids, [c: 400])
+
+        // Two VMs started before anyone looked: their start times still tell them apart.
+        var early = VMProcessMap()
+        early.update(processes: [process(200, at: 21), process(300, at: 31)], running: [exact(a, 20), exact(b, 30)])
+        XCTAssertEqual(early.pids, [a: 200, b: 300])
+    }
+
     func testOnlyLadasOwnProcessesCount() {
         let reader = MockVMProcessReader()
         reader.set([process(100, at: 1, responsible: 1), process(200, at: 2, responsible: 999)], usages: [:])
@@ -252,6 +269,42 @@ final class VMGuestProcTests: XCTestCase {
         XCTAssertNil(VMGuestProc.parse(""))
     }
 
+    func testHugeValuesFromAGuestNeverTrap() throws {
+        let max = UInt64.max
+        let half = max / 2 + 1
+        func withLine(_ find: String, _ replace: String) -> String {
+            let text = Self.realSample.replacingOccurrences(of: find, with: replace)
+            XCTAssertNotEqual(text, Self.realSample, find)
+            return text
+        }
+        // Every way a guest can overflow: kB * 1024, sectors * 512, sums of interfaces, disks and jiffies.
+        XCTAssertNil(VMGuestProc.parse(withLine("MemTotal:        1127716 kB", "MemTotal: \(max) kB")))
+        XCTAssertNil(VMGuestProc.parse(Self.realSample + "\n 254 2 vdc 1 0 \(max) 0 1 0 0 0 0 0 0"))
+        XCTAssertNil(VMGuestProc.parse(Self.realSample + "\n 254 2 vdc 1 0 0 0 1 0 \(max) 0 0 0 0"))
+        XCTAssertNil(VMGuestProc.parse(Self.realSample + "\n 254 2 vdc 1 0 \(half / 512) 0 1 0 0 0 0 0 0"
+                                       + "\n 254 3 vdd 1 0 \(half / 512) 0 1 0 0 0 0 0 0"))
+        let net = Self.realSample.replacingOccurrences(of: "==> /proc/diskstats <==",
+                                                       with: "  ext0: \(max) 0 0 0 0 0 0 0 \(max) 0 0 0 0 0 0 0\n==> /proc/diskstats <==")
+        XCTAssertNotEqual(net, Self.realSample)
+        XCTAssertNil(VMGuestProc.parse(net))
+        XCTAssertNil(VMGuestProc.parse("==> /proc/stat <==\ncpu  \(max) \(max) 1 1\n==> /proc/meminfo <==\nMemTotal: 1 kB\n"))
+        // A non-numeric field rejects the line instead of shifting idle into another column.
+        XCTAssertNil(VMGuestProc.parse("==> /proc/stat <==\ncpu  1 x 2 3 4\n==> /proc/meminfo <==\nMemTotal: 1 kB\n"))
+        // Sums over several VMs and Mac-side counters saturate.
+        XCTAssertEqual([max, 1, 2].saturatingSum, max)
+        let big = VMGuestSample(timestamp: Date(), cpuPercent: 0, cpuCount: 1, memoryUsedBytes: max, memoryTotalBytes: max,
+                                rxBps: 0, txBps: 0, readBps: 0, writeBps: 0, totalRxBytes: max, totalTxBytes: max)
+        let summed = VMCharts.summed([[big], [big]])
+        XCTAssertEqual(summed.first?.memoryUsedBytes, max)
+        XCTAssertEqual(summed.first?.totalRxBytes, max)
+        let full = VMProcessUsage(cpuNanoseconds: max, physFootprint: max, diskReadBytes: max, diskWrittenBytes: max)
+        let host = VMHostRates.sample(previous: [full, full], at: Date(timeIntervalSince1970: 0),
+                                      current: [full, full], at: Date(timeIntervalSince1970: 1), vCPUs: 1, memoryLimitBytes: max)
+        XCTAssertEqual(host?.memoryBytes, max)
+        XCTAssertEqual(host?.totalReadBytes, max)
+        XCTAssertGreaterThan(LiveVMProcessReader.nanoseconds(machTicks: max), 0)
+    }
+
     func testRatesBetweenTwoGuestReadings() throws {
         let first = try XCTUnwrap(VMGuestProc.parse(MockVMGuestShell.procText(1)))
         let second = try XCTUnwrap(VMGuestProc.parse(MockVMGuestShell.procText(2)))
@@ -283,10 +336,17 @@ final class VMSSHCommandTests: XCTestCase {
                       knownHostsPath: "/Users/me/Library/Application Support/Lada/SSH/known_hosts")
     }
 
-    func testRunQuotesTheRemoteCommandAsOneArgument() throws {
-        let args = try VMSSHCommand.run(endpoint, ["ls", "-la", "/home/lada/my files/it's;rm -rf ~"])
-        XCTAssertEqual(args.suffix(4), ["-T", "lada@192.168.64.7", "--", "ls -la '/home/lada/my files/it'\\''s;rm -rf ~'"])
-        XCTAssertEqual(ShellWords.split(args.last!), ["ls", "-la", "/home/lada/my files/it's;rm -rf ~"])
+    func testTheCommandGoesToShOnStdinNotThroughTheLoginShell() async throws {
+        let args = try VMSSHCommand.run(endpoint)
+        XCTAssertEqual(args.suffix(4), ["-T", "lada@192.168.64.7", "--", "/bin/sh -s"])
+        // A name that breaks fish's quoting (backslash before a quote) and shell syntax.
+        let weird = "/home/lada/my files/it's\\';rm -rf ~ $(id) `id`\nline"
+        let script = VMSSHCommand.script(["printf", "%s|", "-la", weird])
+        XCTAssertEqual(String(decoding: script, as: UTF8.self).suffix(12), " </dev/null\n")
+        // POSIX sh reads it back word for word (here the Mac's /bin/sh stands in for the guest's).
+        let result = try await CommandRunner().execute(executablePath: "/bin/sh", arguments: ["-s"], environment: nil,
+                                                       stdinData: script, timeoutSeconds: 10)
+        XCTAssertEqual(result.stdout, "-la|\(weird)|")
         // Låda's key only, no agent or user config, never a password prompt, Låda's known_hosts by VM id.
         for option in ["IdentitiesOnly=yes", "IdentityAgent=none", "BatchMode=yes", "StrictHostKeyChecking=accept-new",
                        "UserKnownHostsFile=\"/Users/me/Library/Application Support/Lada/SSH/known_hosts\"",
@@ -295,6 +355,37 @@ final class VMSSHCommandTests: XCTestCase {
             XCTAssertTrue(zip(args, args.dropFirst()).contains { $0 == "-o" && $1 == option }, option)
         }
         XCTAssertEqual(Array(args.prefix(4)), ["-F", "/dev/null", "-i", endpoint.privateKeyPath])
+        XCTAssertFalse(args.contains { $0.hasPrefix("ControlMaster") }, "no shared connection without a control path")
+    }
+
+    func testOneSharedConnectionPerVM() throws {
+        let folder = URL(fileURLWithPath: "/Users/me/Library/Application Support/Lada/SSH/c")
+        let control = try XCTUnwrap(VMSSHCommand.controlPath(in: folder, vmID: id))
+        XCTAssertEqual(control, "/Users/me/Library/Application Support/Lada/SSH/c/6c1b7e2a")
+        XCTAssertNil(VMSSHCommand.controlPath(in: URL(fileURLWithPath: "/" + String(repeating: "x", count: 90)), vmID: id),
+                     "socket paths are limited to 104 bytes")
+        let shared = VMSSHEndpoint(vmID: id, host: "192.168.64.7", port: 22, user: "lada", privateKeyPath: endpoint.privateKeyPath,
+                                   knownHostsPath: endpoint.knownHostsPath, controlPath: control)
+        let args = try VMSSHCommand.run(shared)
+        for option in ["ControlMaster=auto", "ControlPath=\"\(control)\"", "ControlPersist=30"] {
+            XCTAssertTrue(zip(args, args.dropFirst()).contains { $0 == "-o" && $1 == option }, option)
+        }
+        XCTAssertFalse(try VMSSHCommand.terminal(shared).contains("ControlMaster=auto"), "the Terminal tab has its own connection")
+        XCTAssertEqual(try VMSSHCommand.closeShared(controlPath: control),
+                       ["-F", "/dev/null", "-o", "ControlPath=\"\(control)\"", "-O", "exit", "lada-vm"])
+        XCTAssertThrowsError(try VMSSHCommand.closeShared(controlPath: "/a%h"))
+    }
+
+    func testTheControlFolderIsPrivate() throws {
+        let ssh = FileManager.default.temporaryDirectory.appendingPathComponent("lada-c-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: ssh, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: ssh) }
+        let folder = try XCTUnwrap(VMSSHCommand.controlFolder(in: ssh))
+        let mode = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o700)
+        XCTAssertNotNil(VMSSHCommand.controlFolder(in: ssh), "there already")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        XCTAssertNil(VMSSHCommand.controlFolder(in: ssh), "readable by others: not used")
     }
 
     func testTerminalAndCopies() throws {
@@ -318,7 +409,7 @@ final class VMSSHCommandTests: XCTestCase {
         XCTAssertNotNil(VMSSHCommand.problem(with(port: 0)))
         XCTAssertNotNil(VMSSHCommand.problem(with(key: "/a\"b")))
         XCTAssertNotNil(VMSSHCommand.problem(with(key: "/a%d")))
-        XCTAssertThrowsError(try VMSSHCommand.run(with(user: "Root User"), ["true"]))
+        XCTAssertThrowsError(try VMSSHCommand.run(with(user: "Root User")))
         XCTAssertThrowsError(try VMSSHCommand.download(endpoint, remotePath: "/home/*", to: "/tmp/x"))
         XCTAssertThrowsError(try VMSSHCommand.download(endpoint, remotePath: "relative", to: "/tmp/x"))
     }
@@ -326,7 +417,10 @@ final class VMSSHCommandTests: XCTestCase {
     /// OpenSSH itself reads the options as meant (`ssh -G` prints the resulting configuration).
     func testOpenSSHAcceptsTheOptions() throws {
         guard FileManager.default.isExecutableFile(atPath: VMSSHCommand.sshPath) else { throw XCTSkip("no ssh") }
-        var args = try VMSSHCommand.terminal(endpoint)
+        let shared = VMSSHEndpoint(vmID: id, host: "192.168.64.7", port: 22, user: "lada", privateKeyPath: endpoint.privateKeyPath,
+                                   knownHostsPath: endpoint.knownHostsPath,
+                                   controlPath: "/Users/me/Library/Application Support/Lada/SSH/c/6c1b7e2a")
+        var args = try VMSSHCommand.run(shared)
         args.insert("-G", at: 0)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: VMSSHCommand.sshPath)
@@ -342,6 +436,9 @@ final class VMSSHCommandTests: XCTestCase {
         XCTAssertTrue(config.contains("hostkeyalias lada-vm-6c1b7e2a-0000-4000-8000-00000000beef\n"))
         XCTAssertTrue(config.contains("batchmode yes\n"))
         XCTAssertTrue(config.contains("user lada\n"))
+        XCTAssertTrue(config.contains("controlpath /Users/me/Library/Application Support/Lada/SSH/c/6c1b7e2a\n"), config)
+        XCTAssertTrue(config.contains("controlmaster auto\n"))
+        XCTAssertTrue(config.contains("controlpersist 30\n"))
     }
 
     func testFailuresInPlainWords() {
@@ -353,9 +450,61 @@ final class VMSSHCommandTests: XCTestCase {
         @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
         Host key verification failed.
         """).kind, .hostKeyChanged)
+        XCTAssertEqual(VMSSHFailure.classify(exitStatus: 255, stderr: "scp: Connection closed\nsubsystem request failed on channel 0").kind,
+                       .noFileTransfer)
         let other = VMSSHFailure.classify(exitStatus: 255, stderr: "kex_exchange_identification: read: Connection reset by peer")
         XCTAssertEqual(other.kind, .other)
         XCTAssertTrue(other.message.contains("Connection reset by peer"))
+    }
+}
+
+private final class LockedCaps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var caps: [Int] = []
+    func append(_ cap: Int) { lock.withLock { caps.append(cap) } }
+    var values: [Int] { lock.withLock { caps } }
+}
+
+final class GuestOutputCapTests: XCTestCase {
+    /// A command that writes without end is stopped at the cap instead of filling memory.
+    func testOutputPastTheCapStopsTheCommand() async throws {
+        let start = Date()
+        do {
+            _ = try await CommandRunner(maxOutputBytes: 65_536).execute(executablePath: "/usr/bin/yes", arguments: [], environment: nil,
+                                                                        stdinData: nil, timeoutSeconds: 20)
+            XCTFail("expected the cap to stop it")
+        } catch let error as LadaError {
+            XCTAssertTrue(error.explanation.contains("65536 bytes"), error.explanation)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10, "killed at the cap, not at the timeout")
+        let small = try await CommandRunner(maxOutputBytes: 65_536).execute(executablePath: "/bin/echo", arguments: ["ok"], environment: nil,
+                                                                            stdinData: nil, timeoutSeconds: 10)
+        XCTAssertEqual(small.stdout, "ok\n")
+    }
+
+    func testTheLiveShellCapsAndFeedsTheScript() async throws {
+        final class Recorder: CommandExecuting, @unchecked Sendable {
+            var calls: [(String, [String], Data?)] = []
+            func execute(executablePath: String, arguments: [String], environment: [String: String]?, stdinData: Data?,
+                         timeoutSeconds: TimeInterval?) async throws -> CommandExecutionResult {
+                calls.append((executablePath, arguments, stdinData))
+                return CommandExecutionResult(executablePath: executablePath, redactedCommand: "", exitStatus: 0, stdout: "", stderr: "", durationMs: 0)
+            }
+            func stream(executablePath: String, arguments: [String], environment: [String: String]?,
+                        onStdoutLine: @escaping @Sendable (String) -> Void, onStderrLine: @escaping @Sendable (String) -> Void) async throws -> CommandExecutionResult {
+                fatalError("unused")
+            }
+        }
+        let recorder = Recorder()
+        let caps = LockedCaps()
+        let shell = LiveVMGuestShell(executor: recorder, cappedExecutor: { caps.append($0); return recorder })
+        let endpoint = VMSSHEndpoint(vmID: UUID(), host: "192.168.64.7", port: 22, user: "lada", privateKeyPath: "/k/id", knownHostsPath: "/k/kh")
+        _ = try await shell.run(endpoint, ["ls", "/"], timeoutSeconds: 5, maxOutputBytes: 1234)
+        XCTAssertEqual(caps.values, [1234])
+        XCTAssertEqual(recorder.calls.first?.1.last, "/bin/sh -s")
+        XCTAssertEqual(recorder.calls.first?.2, VMSSHCommand.script(["ls", "/"]))
+        await shell.closeShared(controlPath: "/k/c/abc")
+        XCTAssertEqual(recorder.calls.last?.1.suffix(3), ["-O", "exit", "lada-vm"])
     }
 }
 
@@ -418,7 +567,10 @@ final class VMGuestAccessTests: XCTestCase {
         var config = try XCTUnwrap(vm.config)
         config.installerPath = "/tmp/installer.iso"
         try await service.create(config)
+        XCTAssertNil(service.machine(vm.id)?.startedAt)
+        let before = Date()
         try await service.start(id: vm.id)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(service.machine(vm.id)?.startedAt), before, "the service records when it started the VM")
         try await service.updateGuestAccess(id: vm.id, access: VMGuestAccess(user: "ubuntu", port: 22))
         XCTAssertEqual(service.machine(vm.id)?.config?.guestAccess?.user, "ubuntu")
         do {
@@ -540,11 +692,80 @@ final class VMTelemetryTests: XCTestCase {
         XCTAssertTrue(telemetry.guestState(for: vm.id).isConnected)
     }
 
-    func testAnUnusableKeyIsShown() {
+    func testTheKeyIsLoadedBySamplingNotByViewsAndAFailureWaitsForRetry() async {
+        let vm = makeVM(1)
+        vms = [vm]
+        addresses = [vm.id: "192.168.64.9"]
+        var loads = 0
+        var key: Result<(privateKey: String, knownHosts: String), VMSSHError> = .failure(VMSSHError(message: "Låda's SSH private key is damaged"))
+        let telemetry = VMTelemetry(reader: reader, shell: shell, machines: { [unowned self] in self.vms },
+                                    addresses: { [unowned self] in self.addresses }, sshKey: { loads += 1; return key })
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .connecting)
+        _ = telemetry.endpoint(for: vm.id)
+        XCTAssertEqual(loads, 0, "showing the state doesn't load or make the key")
+        await telemetry.tick(now: Date(timeIntervalSince1970: 0))
+        await telemetry.tick(now: Date(timeIntervalSince1970: 2))
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .keyProblem("Låda's SSH private key is damaged"))
+        XCTAssertEqual(loads, 1, "a failure isn't retried every reading")
+        key = .success(("/k/id_ed25519", "/k/known_hosts"))
+        telemetry.retryNow(vm.id)
+        await telemetry.tick(now: Date(timeIntervalSince1970: 4))
+        XCTAssertEqual(loads, 2)
+        XCTAssertEqual(telemetry.guestState(for: vm.id), .connected)
+    }
+
+    func testSamplingRunsOnlyWhileAViewShowsIt() {
+        let telemetry = makeTelemetry()
+        XCTAssertFalse(telemetry.isSampling)
+        telemetry.attach()
+        telemetry.attach()
+        XCTAssertTrue(telemetry.isSampling)
+        telemetry.detach()
+        XCTAssertTrue(telemetry.isSampling, "another view still shows the numbers")
+        telemetry.detach()
+        XCTAssertFalse(telemetry.isSampling)
+        telemetry.detach()
+        telemetry.attach()
+        XCTAssertTrue(telemetry.isSampling, "an extra detach doesn't go below zero")
+        telemetry.detach()
+    }
+
+    func testTheGuestReadIsCappedAndSharesOneConnectionUntilTheVMStops() async throws {
+        let vm = makeVM(1)
+        vms = [vm]
+        addresses = [vm.id: "192.168.64.9"]
+        let telemetry = VMTelemetry(reader: reader, shell: shell, machines: { [unowned self] in self.vms },
+                                    addresses: { [unowned self] in self.addresses }, sshKey: { .success(("/k/id_ed25519", "/k/known_hosts")) },
+                                    controlFolder: { URL(fileURLWithPath: "/k/c") })
+        await telemetry.tick(now: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(shell.caps, [VMGuestProc.maxOutputBytes])
+        XCTAssertEqual(VMGuestProc.maxOutputBytes, 1_048_576)
+        guard case .success(let endpoint) = telemetry.endpoint(for: vm.id) else { return XCTFail("endpoint") }
+        XCTAssertEqual(endpoint.controlPath, "/k/c/00000000")
+        vms = [makeVM(1, state: .stopped)]
+        await telemetry.tick(now: Date(timeIntervalSince1970: 2))
+        for _ in 0..<50 where shell.closed.isEmpty { await Task.yield() }
+        XCTAssertEqual(shell.closed, ["/k/c/00000000"], "the VM stopped: its connection closes")
+    }
+
+    func testVMsAlreadyRunningArePairedByTheirStartTimes() async {
+        var one = makeVM(1), two = makeVM(2)
+        one.startedAt = Date(timeIntervalSince1970: 100)
+        two.startedAt = Date(timeIntervalSince1970: 200)
+        vms = [one, two]
+        reader.set([process(10, at: 101), process(20, at: 201)], usages: [10: usage(1, footprint: 1), 20: usage(1, footprint: 2)])
+        let telemetry = makeTelemetry()
+        // Sampling begins long after both started.
+        await telemetry.tick(now: Date(timeIntervalSince1970: 1000))
+        XCTAssertTrue(telemetry.unmatched.isEmpty)
+    }
+
+    func testAnUnusableKeyIsShown() async {
         let vm = makeVM(1)
         vms = [vm]
         addresses = [vm.id: "192.168.64.9"]
         let telemetry = makeTelemetry(key: .failure(VMSSHError(message: "Låda's SSH private key is damaged")))
+        await telemetry.tick(now: Date(timeIntervalSince1970: 0))
         XCTAssertEqual(telemetry.guestState(for: vm.id), .keyProblem("Låda's SSH private key is damaged"))
     }
 }

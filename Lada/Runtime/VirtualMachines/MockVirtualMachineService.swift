@@ -112,6 +112,7 @@ public final class MockVirtualMachineService: VirtualMachineService {
             if machines.filter({ $0.kind == .macOS && $0.state.isActive }).count >= VMLimits.runningMacOS { throw VMErrors.limitExceeded }
         }
         let restored = vm.hasSavedState
+        update(id) { $0.startedAt = Date() }
         if startDuration > .zero {
             update(id) { $0.state = .starting }
             try await Task.sleep(for: startDuration)

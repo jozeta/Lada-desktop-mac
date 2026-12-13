@@ -917,7 +917,9 @@ public struct NordicPerformanceChartCard: View {
         guard primarySeries.count >= 2 else { return nil }
         let peak = primarySeries.max() ?? 0
         let avg = primarySeries.reduce(0, +) / Double(primarySeries.count)
-        return "peak \(valueFormatter(peak)) · avg \(valueFormatter(avg))"
+        // With two series the numbers describe the first one only: say which.
+        let prefix = secondarySeries == nil ? "" : (primaryLegend.map { "\($0) " } ?? "")
+        return "\(prefix)peak \(valueFormatter(peak)) · avg \(valueFormatter(avg))"
     }
 
     private var computedMaxY: Double {

@@ -354,6 +354,9 @@ public struct VMSummary: Identifiable, Equatable, Sendable {
     public var usbDrives: [VMUSBDrive] = []
     /// Running, but resumed from a state saved without a USB controller: no drives until a cold boot.
     public var usbRestartNeeded = false
+    /// When Låda last started (or began installing) this VM: when its Virtualization process
+    /// appeared, so VM stats can tell the processes of VMs started earlier apart.
+    public var startedAt: Date?
 
     /// The VM's name, or its bundle folder's name when the settings can't be used.
     public var name: String { config?.name ?? bundleURL.deletingPathExtension().lastPathComponent }

@@ -124,7 +124,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         guard config.kind == .macOS else { throw VMErrors.failure("Only macOS virtual machines install from a restore image.") }
         guard vm.state == .stopped else { throw VMErrors.invalidState(vm.name, "install macOS on", vm.state) }
         let bundle = bundle(id)
-        update(id) { $0.state = .installing; $0.progress = 0; $0.note = nil }
+        update(id) { $0.state = .installing; $0.progress = 0; $0.note = nil; $0.startedAt = Date() }
         var observation: NSKeyValueObservation?
         defer {
             observation?.invalidate()
@@ -230,7 +230,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         if config.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.needsInstall { throw VMErrors.failure("macOS isn't installed in “\(vm.name)” yet.", remedy: "Install macOS first.") }
         let bundle = bundle(id)
-        update(id) { $0.state = .starting; $0.note = nil }
+        update(id) { $0.state = .starting; $0.note = nil; $0.startedAt = Date() }
         do {
             var note: String?
             var withoutUSB = false
