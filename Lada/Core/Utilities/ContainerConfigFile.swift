@@ -111,7 +111,9 @@ public enum ContainerConfigFile {
             trimmed = String(trimmed[..<hash]).trimmingCharacters(in: .whitespaces)
         }
         guard trimmed.hasPrefix("["), trimmed.hasSuffix("]"), !trimmed.hasPrefix("[[") else { return nil }
+        // `[ container . dns ]` is the same table as `[container.dns]`.
         return String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+            .replacing(/\s*\.\s*/, with: ".")
     }
 
     private static func isDomainKey(_ line: String) -> Bool {

@@ -21,15 +21,12 @@ struct ContainerDNSDefaultsCard: View {
         return nil
     }
 
-    private var configPathForDisplay: String {
-        appState.containerConfigURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             NordicSectionHeader(
                 "Default DNS for Containers",
-                info: "The nameservers, search domains and resolver options containers get when they are created without --dns, --dns-search or --dns-option (container run, container build and the builder). Saved in [container.dns] of \(configPathForDisplay); the domain key there is left as it is. A container's own DNS flags win."
+                info: "The nameservers, search domains and resolver options containers get when they are created without --dns, --dns-search or --dns-option (container run, container build and the builder). Saved in [container.dns] of \(appState.containerConfigPathForDisplay); the domain key there is left as it is. A container's own DNS flags win."
             )
             if let unsupportedReason {
                 Label(unsupportedReason, systemImage: "info.circle")
@@ -89,27 +86,7 @@ struct ContainerDNSDefaultsCard: View {
                 }
                 .controlSize(.small)
 
-                if appState.dnsDefaultNeedsRestart {
-                    HStack(spacing: 10) {
-                        Label("Saved to \(configPathForDisplay). The container services read it when they start.", systemImage: "info.circle")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(NordicTheme.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button("Restart Runtime Services") {
-                            Task {
-                                let errorBefore = appState.activeError?.id
-                                await appState.restartContainerServices()
-                                if appState.activeError == nil || appState.activeError?.id == errorBefore {
-                                    appState.dnsDefaultNeedsRestart = false
-                                }
-                            }
-                        }
-                        .controlSize(.small)
-                        .help("container system stop, then container system start. Running containers stop.")
-                        .accessibilityIdentifier(AccessibilityID.containerDNSRestart)
-                    }
-                }
+                ConfigRestartBanner(appState: appState, identifier: AccessibilityID.containerDNSRestart)
             }
             .disabled(unsupportedReason != nil)
             .opacity(unsupportedReason != nil ? 0.5 : 1)

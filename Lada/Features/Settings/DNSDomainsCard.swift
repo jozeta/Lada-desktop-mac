@@ -17,7 +17,7 @@ struct DNSDomainsCard: View {
             HStack {
                 NordicSectionHeader(
                     "DNS Domains",
-                    info: "Local DNS domains let containers be reached by name, such as db.test, from this Mac and from other containers. Creating or deleting one needs your Mac password: Låda opens Terminal, which runs the command with sudo. The default domain is added to single-word names such as db; it lives in [dns] domain of \(configPathForDisplay). Låda uses XDG_CONFIG_HOME only when it is set for Låda itself; a value set only in your shell profile doesn't reach an app opened from the Dock."
+                    info: "Local DNS domains let containers be reached by name, such as db.test, from this Mac and from other containers. Creating or deleting one needs your Mac password: Låda opens Terminal, which runs the command with sudo. The default domain is added to single-word names such as db; it lives in [dns] domain of \(appState.containerConfigPathForDisplay). Låda uses XDG_CONFIG_HOME only when it is set for Låda itself; a value set only in your shell profile doesn't reach an app opened from the Dock."
                 )
                 Spacer()
                 Button {
@@ -59,28 +59,7 @@ struct DNSDomainsCard: View {
                 Spacer()
             }
 
-            if appState.dnsDefaultNeedsRestart {
-                HStack(spacing: 10) {
-                    Label("Saved to \(configPathForDisplay). The container services read it when they start.", systemImage: "info.circle")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(NordicTheme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button("Restart Runtime Services") {
-                        Task {
-                            let errorBefore = appState.activeError?.id
-                            await appState.restartContainerServices()
-                            // Only the restart's own failure keeps the note up.
-                            if appState.activeError == nil || appState.activeError?.id == errorBefore {
-                                appState.dnsDefaultNeedsRestart = false
-                            }
-                        }
-                    }
-                    .controlSize(.small)
-                    .help("container system stop, then container system start. Running containers stop.")
-                    .accessibilityIdentifier(AccessibilityID.dnsRestartServices)
-                }
-            }
+            ConfigRestartBanner(appState: appState, identifier: AccessibilityID.dnsRestartServices)
         }
         .padding(14)
         .nordicSurface()
@@ -101,9 +80,6 @@ struct DNSDomainsCard: View {
         }
     }
 
-    private var configPathForDisplay: String {
-        appState.containerConfigURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-    }
 
     private func row(_ domain: String) -> some View {
         HStack(spacing: 10) {

@@ -6,6 +6,20 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.28.1] - 2026-12-13
+
+### Fixed
+
+- Activity log: a line cut off by a crash or a full disk no longer swallows the next entry: a
+  line feed is added first, the chain continues from the last readable entry, and Verify reports
+  the cut-off line as damaged instead of saying the log was changed. Verify reads under a shared
+  lock, so another Låda's write can't land half-way through a check
+- Default DNS for Containers: `[ container . dns ]` and quoted keys (`'nameservers'`) are edited
+  in place instead of getting a second table or key; values with control characters are refused;
+  a replaced line keeps its trailing `# comment`
+- The DNS Domains and Default DNS cards share one restart note and one config.toml writer
+  (symlink followed, permissions kept, atomic write)
+
 ## [1.28.0] - 2026-12-13
 
 ### Added

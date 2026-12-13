@@ -122,6 +122,9 @@ public enum ActivityLogVerification: Equatable, Sendable {
     case empty
     case intact(entries: Int)
     case broken(file: String, line: Int, reason: String)
+    /// Every entry follows the one before, but `count` lines can't be read (the first in `file`
+    /// at `line`): usually a write cut off by a crash or a full disk.
+    case damaged(file: String, line: Int, count: Int, entries: Int)
     /// A file or the folder couldn't be read, so the log can't be checked.
     case unreadable(file: String, reason: String)
 
@@ -130,6 +133,8 @@ public enum ActivityLogVerification: Equatable, Sendable {
         case .empty: return "The log is empty: nothing to verify."
         case .intact(let count): return "The log is intact: all \(count) entr\(count == 1 ? "y follows" : "ies follow") the one before, and nothing is missing at the end."
         case .broken(let file, let line, let reason): return "The log was changed: \(file), line \(line): \(reason)"
+        case .damaged(let file, let line, let count, _):
+            return "The log has \(count) damaged line\(count == 1 ? "" : "s") that can't be read (the first is \(file), line \(line)), usually a write cut off when Låda stopped or the disk was full. Every readable entry follows the one before it."
         case .unreadable(let file, let reason): return "The log can't be checked: \(file) couldn't be read (\(reason))."
         }
     }
@@ -137,7 +142,7 @@ public enum ActivityLogVerification: Equatable, Sendable {
     public var isIntact: Bool {
         switch self {
         case .empty, .intact: return true
-        case .broken, .unreadable: return false
+        case .broken, .damaged, .unreadable: return false
         }
     }
 }
@@ -162,6 +167,9 @@ public protocol ActivityLogStorage: AnyObject {
     func append(line: String, month: String) throws
     /// Runs `body` holding the log's lock, which other Låda processes on the same folder respect.
     func withLock<T>(_ body: () throws -> T) throws -> T
+    /// The same lock shared with other readers (Verify), so no write lands half-way through.
+    /// Runs unlocked when the lock can't be taken (an unreadable folder is then reported).
+    func withSharedLock<T>(_ body: () -> T) -> T
     func deleteMonth(_ month: String) throws
     /// The hash of the last line written, kept apart so a cut-off end shows.
     func readHead() -> String?
@@ -255,14 +263,21 @@ public final class FileActivityLogStorage: ActivityLogStorage {
 
     private static func posixError() -> Error { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
-    /// `O_APPEND`, so a write from another process can't land on top of this one.
+    /// `O_APPEND`, so a write from another process can't land on top of this one. A file that
+    /// doesn't end in a line feed (a write cut off by a crash or a full disk) gets one first, so
+    /// the cut-off part stays one damaged line instead of swallowing this entry.
     public func append(line: String, month: String) throws {
         try ensureFolder()
-        let fd = open(url(month).path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+        let fd = open(url(month).path, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Self.posixError() }
         defer { close(fd) }
         fchmod(fd, 0o600)
-        let bytes = Array((line + "\n").utf8)
+        var bytes = Array((line + "\n").utf8)
+        var info = stat()
+        if fstat(fd, &info) == 0, info.st_size > 0 {
+            var last: UInt8 = 0
+            if pread(fd, &last, 1, info.st_size - 1) == 1, last != 0x0A { bytes.insert(0x0A, at: 0) }
+        }
         var written = 0
         while written < bytes.count {
             let count = bytes[written...].withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
@@ -272,6 +287,16 @@ public final class FileActivityLogStorage: ActivityLogStorage {
             }
             written += count
         }
+    }
+
+    public func withSharedLock<T>(_ body: () -> T) -> T {
+        let fd = open(folder.appendingPathComponent(".lock").path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return body() }
+        defer { close(fd) }
+        var locked = flock(fd, LOCK_SH) == 0
+        while !locked && errno == EINTR { locked = flock(fd, LOCK_SH) == 0 }
+        defer { if locked { flock(fd, LOCK_UN) } }
+        return body()
     }
 
     public func withLock<T>(_ body: () throws -> T) throws -> T {
@@ -329,6 +354,7 @@ public final class MemoryActivityLogStorage: ActivityLogStorage {
     public func lines(month: String) throws -> [Data] { (files[month] ?? []).map { Data($0.utf8) } }
     public func append(line: String, month: String) throws { files[month, default: []].append(line) }
     public func withLock<T>(_ body: () throws -> T) throws -> T { try body() }
+    public func withSharedLock<T>(_ body: () -> T) -> T { body() }
     public func deleteMonth(_ month: String) throws { files[month] = nil }
     public func readHead() -> String? { head }
     public func writeHead(_ hash: String) throws { head = hash }
@@ -432,11 +458,25 @@ public final class ActivityAuditLog: @unchecked Sendable {
     /// other reason (entries cut off the end) is kept, so the next entry shows the break.
     private func chainTip() throws -> String {
         let head = storage.readHead().flatMap { $0.isEmpty ? nil : $0 }
-        guard let last = try storage.lastLine() else { return head ?? "" }
+        guard let last = try lastReadableLine() else { return head ?? "" }
         let lastHash = Self.hash(last)
         guard let head, head != lastHash else { return lastHash }
         let lastPrev = (try? Self.decoder().decode(ActivityLogEntry.self, from: last))?.prev
         return lastPrev == head ? lastHash : head
+    }
+
+    /// The last stored line that is an entry: a damaged last line (cut off by a crash) is skipped,
+    /// so the chain continues from the entry before it.
+    private func lastReadableLine() throws -> Data? {
+        let decoder = Self.decoder()
+        guard let last = try storage.lastLine() else { return nil }
+        if (try? decoder.decode(ActivityLogEntry.self, from: last)) != nil { return last }
+        for month in try storage.months().reversed() {
+            if let line = try storage.lines(month: month).last(where: {
+                (try? decoder.decode(ActivityLogEntry.self, from: $0)) != nil
+            }) { return line }
+        }
+        return nil
     }
 
     private func write(_ event: ActivityEvent) {
@@ -538,7 +578,7 @@ public final class ActivityAuditLog: @unchecked Sendable {
     /// before the head was updated; the next entry repairs it). The oldest line kept may point at
     /// a month that retention deleted.
     public func verify() async -> ActivityLogVerification {
-        await run { self.verifyNow() }
+        await run { self.storage.withSharedLock { self.verifyNow() } }
     }
 
     private func verifyNow() -> ActivityLogVerification {
@@ -548,6 +588,8 @@ public final class ActivityAuditLog: @unchecked Sendable {
         var lastFile = ""
         var lastLine = 0
         var lastPrev: String?
+        var damaged: (file: String, line: Int)?
+        var damagedCount = 0
         let months: [String]
         do {
             months = try storage.months()
@@ -563,8 +605,12 @@ public final class ActivityAuditLog: @unchecked Sendable {
                 return .unreadable(file: file, reason: error.localizedDescription)
             }
             for (index, line) in lines.enumerated() {
+                // A damaged line isn't an entry: it is reported, and the chain is checked across it
+                // (a line edited into garbage still breaks the chain at the next entry).
                 guard let entry = try? decoder.decode(ActivityLogEntry.self, from: line) else {
-                    return .broken(file: file, line: index + 1, reason: "it isn't a readable entry (edited or damaged).")
+                    if damaged == nil { damaged = (file, index + 1) }
+                    damagedCount += 1
+                    continue
                 }
                 if let previous, entry.prev != previous {
                     return .broken(file: file, line: index + 1,
@@ -578,6 +624,9 @@ public final class ActivityAuditLog: @unchecked Sendable {
             }
         }
         guard count > 0 else {
+            if let damaged {
+                return .damaged(file: damaged.file, line: damaged.line, count: damagedCount, entries: 0)
+            }
             if let head = storage.readHead(), !head.isEmpty {
                 return .broken(file: "activity log", line: 1, reason: "every entry is missing, but entries were written.")
             }
@@ -586,6 +635,9 @@ public final class ActivityAuditLog: @unchecked Sendable {
         if let head = storage.readHead(), !head.isEmpty, head != previous, head != lastPrev {
             return .broken(file: lastFile, line: lastLine,
                            reason: "it isn't the last entry written: it was changed, or entries after it were removed.")
+        }
+        if let damaged {
+            return .damaged(file: damaged.file, line: damaged.line, count: damagedCount, entries: count)
         }
         return .intact(entries: count)
     }

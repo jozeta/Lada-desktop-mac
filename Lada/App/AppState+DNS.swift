@@ -112,45 +112,53 @@ extension AppState {
             )
             return false
         }
-        let url = containerConfigURL
-        let displayPath = url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+        let manual = ContainerConfigFile.manualInstruction(domain: name) + "\nThen restart the container services."
+        guard editContainerConfig(unsupported: ContainerConfigFile.unsupportedDNSLayout(in:),
+                                  edit: { ContainerConfigFile.setDNSDomain(name, in: $0) },
+                                  manual: { _ in manual }) else { return false }
+        recordActivity(category: "Runtime",
+                       title: name.map { "Default DNS Domain '\($0)'" } ?? "Removed Default DNS Domain",
+                       detail: "Updated [dns] domain in \(containerConfigPathForDisplay). Restart the container services to apply it.")
+        return true
+    }
+
+    /// The config path with the home folder as `~`.
+    var containerConfigPathForDisplay: String {
+        containerConfigURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+    }
+
+    /// The one way Låda changes the user's config.toml: reads it (a symlink is followed and
+    /// edited at its target), refuses layouts `unsupported` names (with `manual` lines to add by
+    /// hand), writes `edit`'s result atomically, keeps the file's permissions and sets
+    /// `dnsDefaultNeedsRestart`. Nothing is written when the text doesn't change.
+    func editContainerConfig(unsupported: (String) -> String?, edit: (String) -> String,
+                             manual: (String) -> String) -> Bool {
+        let displayPath = containerConfigPathForDisplay
         let fm = FileManager.default
-        // A symlinked config.toml (dotfile managers) is edited in place at its target, keeping
-        // the link and the file's permissions.
-        let target = url.resolvingSymlinksInPath()
+        let target = containerConfigURL.resolvingSymlinksInPath()
         do {
             let exists = fm.fileExists(atPath: target.path)
             let existing = exists ? try String(contentsOf: target, encoding: .utf8) : ""
-            if let reason = ContainerConfigFile.unsupportedDNSLayout(in: existing) {
+            if let reason = unsupported(existing) {
                 activeError = LadaError(
                     category: .invalidConfiguration,
                     explanation: "Låda didn't change \(displayPath): \(reason), so an automatic edit could leave the runtime unable to read it.",
-                    suggestedRemediation: ContainerConfigFile.manualInstruction(domain: name) + "\nThen restart the container services.",
-                    isRetryable: false
-                )
+                    suggestedRemediation: manual(displayPath), isRetryable: false)
                 return false
             }
-            let updated = ContainerConfigFile.setDNSDomain(name, in: existing)
+            let updated = edit(existing)
             if updated != existing {
                 let mode = exists ? (try fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int) : nil
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try updated.write(to: target, atomically: true, encoding: .utf8)
-                if let mode {
-                    try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path)
-                }
+                if let mode { try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path) }
             }
             dnsDefaultNeedsRestart = true
-            recordActivity(category: "Runtime",
-                           title: name.map { "Default DNS Domain '\($0)'" } ?? "Removed Default DNS Domain",
-                           detail: "Updated [dns] domain in \(displayPath). Restart the container services to apply it.")
             return true
         } catch {
-            activeError = LadaError(
-                category: .permissionError,
-                explanation: "Couldn't update \(displayPath): \(error.localizedDescription)",
-                suggestedRemediation: ContainerConfigFile.manualInstruction(domain: name) + "\nThen restart the container services.",
-                isRetryable: true
-            )
+            activeError = LadaError(category: .permissionError,
+                                    explanation: "Couldn't update \(displayPath): \(error.localizedDescription)",
+                                    suggestedRemediation: manual(displayPath), isRetryable: true)
             return false
         }
     }
@@ -172,41 +180,16 @@ extension AppState {
                                     suggestedRemediation: "Correct the value, then save again.", isRetryable: false)
             return false
         }
-        let url = containerConfigURL
-        let displayPath = url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-        let manual = "Put this in \(displayPath) by hand:\n" + ContainerConfigFile.containerDNSSnippet(defaults)
-            + "\nThen restart the container services."
-        let fm = FileManager.default
-        let target = url.resolvingSymlinksInPath()
-        do {
-            let exists = fm.fileExists(atPath: target.path)
-            let existing = exists ? try String(contentsOf: target, encoding: .utf8) : ""
-            if let reason = ContainerConfigFile.unsupportedContainerDNSLayout(in: existing) {
-                activeError = LadaError(
-                    category: .invalidConfiguration,
-                    explanation: "Låda didn't change \(displayPath): \(reason), so an automatic edit could leave the runtime unable to read it.",
-                    suggestedRemediation: manual, isRetryable: false)
-                return false
-            }
-            let updated = ContainerConfigFile.setContainerDNSDefaults(defaults, in: existing)
-            if updated != existing {
-                let mode = exists ? (try fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int) : nil
-                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try updated.write(to: target, atomically: true, encoding: .utf8)
-                if let mode { try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path) }
-            }
-            dnsDefaultNeedsRestart = true
-            recordActivity(category: "Runtime", title: "Default DNS for Containers Saved",
-                           detail: (defaults.isEmpty ? "Removed the default DNS for containers" : "Updated [container.dns]")
-                               + " in \(displayPath). Restart the container services; containers created afterwards use it.",
-                           redactedCommand: ContainerConfigFile.containerDNSSnippet(defaults))
-            return true
-        } catch {
-            activeError = LadaError(category: .permissionError,
-                                    explanation: "Couldn't update \(displayPath): \(error.localizedDescription)",
-                                    suggestedRemediation: manual, isRetryable: true)
-            return false
-        }
+        let snippet = ContainerConfigFile.containerDNSSnippet(defaults)
+        guard editContainerConfig(unsupported: ContainerConfigFile.unsupportedContainerDNSLayout(in:),
+                                  edit: { ContainerConfigFile.setContainerDNSDefaults(defaults, in: $0) },
+                                  manual: { "Put this in \($0) by hand:\n\(snippet)\nThen restart the container services." })
+        else { return false }
+        recordActivity(category: "Runtime", title: "Default DNS for Containers Saved",
+                       detail: (defaults.isEmpty ? "Removed the default DNS for containers" : "Updated [container.dns]")
+                           + " in \(containerConfigPathForDisplay). Restart the container services; containers created afterwards use it.",
+                       redactedCommand: snippet)
+        return true
     }
 
     public func presentCreateDNSDomain(suggested: String = "") {

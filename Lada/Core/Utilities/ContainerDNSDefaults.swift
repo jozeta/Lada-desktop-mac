@@ -25,6 +25,9 @@ public struct ContainerDNSDefaults: Equatable, Sendable {
 
     /// The first value that isn't valid, in plain words; nil when every value is.
     public var problem: String? {
+        if let bad = (nameservers + searchDomains + options).first(where: ValidationUtils.containsControlCharacters) {
+            return "'\(bad.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })' contains a control character."
+        }
         if let bad = nameservers.first(where: { !ValidationUtils.isValidIPAddress($0) }) {
             return "Nameserver '\(bad)' isn't an IPv4 or IPv6 address."
         }
@@ -41,10 +44,15 @@ public struct ContainerDNSDefaults: Equatable, Sendable {
 public extension ValidationUtils {
     /// A plain IPv4 or IPv6 address (no prefix length, zone or port).
     static func isValidIPAddress(_ text: String) -> Bool {
-        guard !text.isEmpty, !text.contains("%") else { return false }
+        // inet_pton stops at a NUL, so "1.1.1.1\0…" would pass without this.
+        guard !text.isEmpty, !text.contains("%"), !containsControlCharacters(text) else { return false }
         var v4 = in_addr()
         var v6 = in6_addr()
         return inet_pton(AF_INET, text, &v4) == 1 || inet_pton(AF_INET6, text, &v6) == 1
+    }
+
+    static func containsControlCharacters(_ text: String) -> Bool {
+        text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
     }
 
     /// A resolver search domain: dot-separated labels of letters, digits and hyphens.
@@ -77,10 +85,38 @@ public extension ContainerConfigFile {
             .joined(separator: "\n")
     }
 
-    /// The key a line inside a table sets (`nameservers = …` → nameservers).
+    /// The key a line inside a table sets, quotes and spaces around dots removed
+    /// (`'nameservers' = …` → nameservers, `"dns" . options = …` → dns.options).
     private static func key(of line: String) -> String? {
-        guard let match = line.firstMatch(of: /^\s*"?([A-Za-z0-9_.-]+)"?\s*=/) else { return nil }
-        return String(match.1)
+        let part = #"(?:"[^"]*"|'[^']*'|[A-Za-z0-9_-]+)"#
+        guard let range = line.range(of: #"^\s*"# + part + #"(?:\s*\.\s*"# + part + #")*\s*="#,
+                                     options: .regularExpression) else { return nil }
+        let raw = line[range].dropLast().trimmingCharacters(in: .whitespaces)
+        return raw.matches(of: /"([^"]*)"|'([^']*)'|([A-Za-z0-9_-]+)/)
+            .map { String($0.1 ?? $0.2 ?? $0.3 ?? "") }
+            .joined(separator: ".")
+    }
+
+    /// A `# comment` after a key's value, with the spaces before it; "" when there is none.
+    /// `#` inside a quoted string isn't a comment.
+    private static func trailingComment(of line: String) -> String {
+        guard let equals = line.firstIndex(of: "=") else { return "" }
+        var quote: Character?
+        var index = line.index(after: equals)
+        while index < line.endIndex {
+            let char = line[index]
+            if let open = quote {
+                if char == open { quote = nil }
+            } else if char == "\"" || char == "'" {
+                quote = char
+            } else if char == "#" {
+                var start = index
+                while start > equals, line[line.index(before: start)].isWhitespace { start = line.index(before: start) }
+                return String(line[start...])
+            }
+            index = line.index(after: index)
+        }
+        return ""
     }
 
     /// Why Låda won't edit `[container.dns]` in this file, or nil when it can. Like
@@ -158,7 +194,7 @@ public extension ContainerConfigFile {
             let end = lines[(header + 1)...].firstIndex(where: { tableName($0) != nil }) ?? lines.count
             let index = lines[(header + 1)..<end].firstIndex(where: { self.key(of: $0) == key })
             switch (index, values.isEmpty) {
-            case let (index?, false): lines[index] = line(key, values)
+            case let (index?, false): lines[index] = line(key, values) + trailingComment(of: lines[index])
             case let (index?, true): lines.remove(at: index)
             case (nil, false): missing.append(line(key, values))
             case (nil, true): break

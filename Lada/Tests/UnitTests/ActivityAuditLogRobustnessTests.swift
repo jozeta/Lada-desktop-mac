@@ -70,6 +70,45 @@ final class ActivityAuditLogRobustnessTests: XCTestCase {
         XCTAssertFalse(result.isIntact, "removing the last line must not be hidden by the next entry")
     }
 
+    func testALineCutOffByACrashStaysOneDamagedLineAndTheNextEntryIsKept() async throws {
+        let log = makeLog()
+        log.append(event("one"))
+        log.append(event("two"))
+        await log.flush()
+        // Power lost half-way through writing "two": the file ends without its line feed.
+        var data = try Data(contentsOf: monthFile)
+        data.removeLast(data.count - (data.firstIndex(of: 0x0A)! + 1) - 20)
+        try data.write(to: monthFile)
+        try Data(ActivityAuditLog.hash(String(decoding: data.prefix(upTo: data.firstIndex(of: 0x0A)!), as: UTF8.self)).utf8)
+            .write(to: headFile)
+
+        let later = makeLog()
+        later.append(event("three"))
+        await later.flush()
+        let page = await later.page(filter: ActivityLogFilter())
+        XCTAssertEqual(page.entries.map(\.title), ["three", "one"])
+        let result = await later.verify()
+        XCTAssertEqual(result, .damaged(file: monthFile.lastPathComponent, line: 2, count: 1, entries: 2))
+        XCTAssertFalse(result.isIntact)
+        XCTAssertFalse(result.message.contains("was changed"), result.message)
+    }
+
+    func testWithoutAHeadTheChainContinuesFromTheLastReadableEntry() async throws {
+        let log = makeLog()
+        log.append(event("one"))
+        await log.flush()
+        var data = try Data(contentsOf: monthFile)
+        data.append(Data("{\"cut off".utf8))
+        try data.write(to: monthFile)
+        try FileManager.default.removeItem(at: headFile)
+
+        let later = makeLog()
+        later.append(event("two"))
+        await later.flush()
+        let result = await later.verify()
+        XCTAssertEqual(result, .damaged(file: monthFile.lastPathComponent, line: 2, count: 1, entries: 2))
+    }
+
     func testTwoLadaProcessesOnOneFolderKeepOneChain() async {
         let first = makeLog()
         let second = makeLog()
@@ -98,8 +137,7 @@ final class ActivityAuditLogRobustnessTests: XCTestCase {
         let problem = await log.readProblem()
         XCTAssertEqual(problem?.contains(monthFile.lastPathComponent), true, problem ?? "no problem reported")
         let result = await log.verify()
-        XCTAssertEqual(result, .broken(file: monthFile.lastPathComponent, line: 2,
-                                       reason: "it isn't a readable entry (edited or damaged)."))
+        XCTAssertEqual(result, .damaged(file: monthFile.lastPathComponent, line: 2, count: 1, entries: 2))
     }
 
     func testAnUnreadableFileOrFolderIsNeverReportedAsEmptyOrFine() async throws {

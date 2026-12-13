@@ -110,6 +110,42 @@ final class ContainerDNSDefaultsTests: XCTestCase {
         XCTAssertTrue(cleared.contains("[dns]\ndomain = \"test\""))
     }
 
+    func testSpacedAndQuotedSpellingsAreEditedInPlaceNeverDuplicated() {
+        let spaced = "[ container . dns ]\nnameservers = [\"8.8.8.8\"]\n"
+        let defaults = ContainerDNSDefaults(nameservers: ["1.1.1.1"])
+        XCTAssertNil(ContainerConfigFile.unsupportedContainerDNSLayout(in: spaced))
+        XCTAssertEqual(ContainerConfigFile.setContainerDNSDefaults(defaults, in: spaced),
+                       "[ container . dns ]\nnameservers = [\"1.1.1.1\"]\n")
+        XCTAssertEqual(ContainerConfigFile.containerDNSDefaults(in: spaced).nameservers, ["8.8.8.8"])
+
+        let literalKey = "[container.dns]\n'nameservers' = ['8.8.8.8']\n\"options\" = [\"rotate\"]\n"
+        XCTAssertEqual(ContainerConfigFile.setContainerDNSDefaults(defaults, in: literalKey),
+                       "[container.dns]\nnameservers = [\"1.1.1.1\"]\n")
+        XCTAssertEqual(ContainerConfigFile.containerDNSDefaults(in: literalKey),
+                       ContainerDNSDefaults(nameservers: ["8.8.8.8"], options: ["rotate"]))
+
+        for toml in ["'container'.dns.nameservers = [\"8.8.8.8\"]\n",
+                     "[container]\n\"dns\" . nameservers = [\"8.8.8.8\"]\n",
+                     "[container.dns]\nnameservers = []\n[ container.dns ]\n"] {
+            XCTAssertNotNil(ContainerConfigFile.unsupportedContainerDNSLayout(in: toml), toml)
+        }
+    }
+
+    func testAReplacedLineKeepsItsTrailingComment() {
+        let toml = "[container.dns]\nnameservers = [\"8.8.8.8\"]  # office [main] resolver\noptions = [\"a#b\"]\n"
+        let updated = ContainerConfigFile.setContainerDNSDefaults(
+            ContainerDNSDefaults(nameservers: ["1.1.1.1"], options: ["rotate"]), in: toml)
+        XCTAssertEqual(updated, "[container.dns]\nnameservers = [\"1.1.1.1\"]  # office [main] resolver\noptions = [\"rotate\"]\n")
+    }
+
+    func testControlCharactersAreNeverAccepted() {
+        XCTAssertFalse(ValidationUtils.isValidIPAddress("1.1.1.1\u{0}\"]\n[x]"))
+        XCTAssertFalse(ValidationUtils.isValidIPAddress("1.1.1.1\u{7}"))
+        XCTAssertNotNil(ContainerDNSDefaults(nameservers: ["1.1.1.1\u{0}x"]).problem)
+        XCTAssertNotNil(ContainerDNSDefaults(searchDomains: ["corp\u{0}.example"]).problem)
+        XCTAssertNotNil(ContainerDNSDefaults(options: ["ndots:2\u{0}"]).problem)
+    }
+
     func testKeepsCRLFLineEndings() {
         let input = "[container.dns]\r\ndomain = \"x\"\r\n"
         let out = ContainerConfigFile.setContainerDNSDefaults(ContainerDNSDefaults(nameservers: ["1.1.1.1"]), in: input)
@@ -187,6 +223,24 @@ final class ContainerDNSDefaultsAppStateTests: XCTestCase {
         XCTAssertTrue(state.dnsDefaultNeedsRestart)
         XCTAssertEqual(state.loadContainerDNSDefaults(), defaults)
         XCTAssertEqual(state.activityEvents.first?.title, "Default DNS for Containers Saved")
+    }
+
+    func testSaveFollowsASymlinkAndKeepsTheFileMode() throws {
+        let (dir, url) = try tempConfig(nil)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let real = dir.appendingPathComponent("dotfiles/config.toml")
+        try FileManager.default.createDirectory(at: real.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "[dns]\ndomain = \"test\"\n".write(to: real, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: real.path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: real)
+        let state = makeState()
+        state.containerConfigURL = url
+        XCTAssertTrue(state.saveContainerDNSDefaults(ContainerDNSDefaults(nameservers: ["1.1.1.1"])))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: url.path), real.path)
+        XCTAssertEqual(try String(contentsOf: real, encoding: .utf8),
+                       "[dns]\ndomain = \"test\"\n\n[container.dns]\nnameservers = [\"1.1.1.1\"]\n")
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: real.path)[.posixPermissions] as? Int, 0o640)
     }
 
     func testInvalidValuesAndRefusedLayoutsAreNotWritten() throws {

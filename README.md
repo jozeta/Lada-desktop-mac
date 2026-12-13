@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.28.0** · [Changelog](CHANGELOG.md)
+**Version: 1.28.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.28.0
+## What's new in 1.28.1
 
-This section covers 1.17.0 to 1.28.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.28.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Fixes (1.28.1):** the Activity log recovers from a line cut off by a crash or a full disk (the line is reported as damaged, nothing else is lost), and the DNS settings share one safe config.toml writer that keeps comments and never duplicates a table or key.
 - **VM snapshots, engine (1.28.0):** snapshots of stopped, running or paused VMs as APFS clones (with the memory state when running), revert (keeping the current state as a snapshot first, or discarding it), delete with children kept, rename and notes, and clones of a snapshot into a new VM that share its disk blocks; sizes are measured. The Snapshot Manager comes next.
 - **Fixes (1.27.1):** the Activity log survives a crash between saving an entry and its head, two Låda instances writing at once and damaged lines (only that line is lost, and unreadable files are named), and entries keep their start time; restart policies resume when the container system is started during a slow refresh.
 - **Default DNS for containers (1.27.0):** Settings → System & Runtime sets the nameservers, search domains and resolver options new containers get (`[container.dns]` in config.toml, container 1.7.1+), with a preview and a Restart Runtime Services button. Låda is now tested on container 1.7.1, and all 35 Image Library presets start on it.
@@ -151,7 +152,7 @@ Låda runs full Linux (ARM64, from an installer ISO) and macOS (from Apple's res
 ### 6. Docker Hub Image Library
 
 - **Search & Curated Catalog**: Search Docker Hub or browse 35 curated presets across web servers, databases, caching & queues, languages & runtimes, base OS images and DevOps tools.
-- **Tuned for Apple `container`**: Database presets use a data subdirectory so the volume's `lost+found` never blocks initialisation, and database passwords are generated at deploy time. Presets start detached without `-i` (which `container run -d -i -t` rejects from a non-terminal), shell images get a TTY so they keep running, and runtimes without a long-running default idle for use from the Terminal tab. Every preset tag has an arm64 build, and all presets were verified to start on `container` 1.6.1.
+- **Tuned for Apple `container`**: Database presets use a data subdirectory so the volume's `lost+found` never blocks initialisation, and database passwords are generated at deploy time. Presets start detached without `-i` (which `container run -d -i -t` rejects from a non-terminal), shell images get a TTY so they keep running, and runtimes without a long-running default idle for use from the Terminal tab. Every preset tag has an arm64 build, and all 35 presets were verified to start and keep running on `container` 1.7.1.
 
 ### 7. Dockerfile Editor
 
@@ -202,7 +203,7 @@ Activity is a persistent audit log of what you do in Låda; it is no longer clea
 - **Where:** `~/Library/Application Support/Lada/Activity/`, one JSON Lines file per month (`activity-YYYY-MM.jsonl`, by UTC month) plus `activity-head`. The folder is private to your user (0700, files 0600), and lines are only ever added, never rewritten. **Settings → General → Activity Log** has Show in Finder.
 - **Retention:** **Keep Activity For** in Settings → General: 30, 90 (default) or 365 days, or Forever. When Låda opens, monthly files that ended before that are deleted, and Activity says which months went. Nothing else deletes entries: **Delete Log…** (in the same place, after a confirmation) deletes the whole log, and the new log starts with an entry saying so.
 - **Browsing:** the page shows the saved history newest first, 200 entries at a time (**Load More** for older ones), with a search field (title, detail, command, correlation ID) and filters for the period (last 24 hours, 7, 30, 90 or 365 days, all time, or a custom date range), the category and the result.
-- **Verify Log:** each saved entry holds the SHA-256 of the entry before it, and `activity-head` holds the hash of the last one. Verify Log checks the whole chain and either says the log is intact or names the file and line where it breaks: an entry that was edited, entries that were removed, or entries missing at the end. The oldest entry kept can point at a month that retention deleted. If Låda stopped between saving an entry and updating `activity-head`, the log still verifies and the next entry repairs the head. Two copies of Låda running at once (for example a development build next to the installed app) take turns through a lock file (`.lock`), so their entries form one chain. A damaged line loses only that line: the page and exports leave it out and say which file it is in, Verify Log names it, and a file or folder Låda can't read is reported as such, never as an empty or intact log. The chain shows changes; it doesn't stop someone with access to your user account from rewriting the whole log.
+- **Verify Log:** each saved entry holds the SHA-256 of the entry before it, and `activity-head` holds the hash of the last one. Verify Log checks the whole chain and either says the log is intact or names the file and line where it breaks: an entry that was edited, entries that were removed, or entries missing at the end. The oldest entry kept can point at a month that retention deleted. If Låda stopped between saving an entry and updating `activity-head`, the log still verifies and the next entry repairs the head. Two copies of Låda running at once (for example a development build next to the installed app) take turns through a lock file (`.lock`), so their entries form one chain. A line cut off by a crash or a full disk stays one damaged line (the next entry starts on a new line and follows the last readable entry), and Verify Log reports damaged lines as damaged rather than changed. A damaged line loses only that line: the page and exports leave it out and say which file it is in, Verify Log names it, and a file or folder Låda can't read is reported as such, never as an empty or intact log. The chain shows changes; it doesn't stop someone with access to your user account from rewriting the whole log.
 - **Export:** **Export → JSON Lines… / CSV…** saves the entries the filters show, oldest first, with secrets removed again (CSV columns: `timestamp` (finish), `started_at`, `id`, `correlation_id`, `category`, `title`, `detail`, `command`, `outcome`, `duration_ms`, `user`, `version`). In CSV, a cell that a spreadsheet would run as a formula starts with `'`.
 
 ### 13. Menu Bar Popover

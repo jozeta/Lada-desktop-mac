@@ -179,10 +179,12 @@ final class ActivityAuditLogTests: XCTestCase {
         var verification = await log.verify()
         XCTAssertEqual(verification, .broken(file: "activity-2026-12.jsonl", line: 3,
                                              reason: "it isn't the last entry written: it was changed, or entries after it were removed."))
+        // An unreadable last line is a damaged line, not an entry: the end the head names is
+        // still missing, so the log is still reported as changed.
         storage.files["2026-12"]![2] = "not json"
         verification = await log.verify()
-        guard case .broken(_, 3, let reason) = verification else { return XCTFail("\(verification)") }
-        XCTAssertTrue(reason.contains("isn't a readable entry"))
+        guard case .broken(_, 2, let reason) = verification else { return XCTFail("\(verification)") }
+        XCTAssertTrue(reason.contains("isn't the last entry written"))
     }
 
     // MARK: Redaction and export
