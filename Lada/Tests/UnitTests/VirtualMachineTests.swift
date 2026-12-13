@@ -144,6 +144,35 @@ final class VMBundleScanTests: XCTestCase {
         XCTAssertEqual(plain.note, "kept")
     }
 
+    func testRefreshKeepsWhenARunningVMStarted() throws {
+        let config = VMConfigTests.linux()
+        try makeBundle(config)
+        let entries = VMBundleScanner.scan(root: root)
+        var running = VMSummary(entry: try XCTUnwrap(entries.first))
+        running.state = .running
+        running.startedAt = Date(timeIntervalSince1970: 1234)
+        let live = try XCTUnwrap(LiveVirtualMachineService.merge(entries: entries, previous: [running], liveIDs: [config.id]).first)
+        XCTAssertEqual(live.startedAt, Date(timeIntervalSince1970: 1234))
+        let gone = try XCTUnwrap(LiveVirtualMachineService.merge(entries: entries, previous: [running], liveIDs: []).first)
+        XCTAssertNil(gone.startedAt, "no instance any more: no start time")
+    }
+
+    func testAQuickInstallThatStoppedEarlySaysSoAfterARelaunch() throws {
+        var config = VMConfigTests.linux()
+        config.installerPath = "/tmp/installer.iso"
+        config.quickInstallSeed = true
+        let bundle = try makeBundle(config)
+        try Data("seed".utf8).write(to: bundle.quickInstallSeedURL)
+        // Never started: no status disk, nothing to say.
+        XCTAssertNil(try XCTUnwrap(LiveVirtualMachineService.merge(entries: VMBundleScanner.scan(root: root), previous: [], liveIDs: []).first).note)
+        // The installer ran and stopped without its marker; Låda quit and starts again (no previous summary).
+        try QuickInstallStatusDisk.prepare(at: bundle.quickInstallStatusURL)
+        let fresh = try XCTUnwrap(LiveVirtualMachineService.merge(entries: VMBundleScanner.scan(root: root), previous: [], liveIDs: []).first)
+        XCTAssertEqual(fresh.note, VMQuickInstallNote.stoppedEarly)
+        // Running now: no such note.
+        XCTAssertNil(try XCTUnwrap(LiveVirtualMachineService.merge(entries: VMBundleScanner.scan(root: root), previous: [], liveIDs: [config.id]).first).note)
+    }
+
     func testSavedStateIsDetected() throws {
         let config = VMConfigTests.linux()
         let bundle = try makeBundle(config)

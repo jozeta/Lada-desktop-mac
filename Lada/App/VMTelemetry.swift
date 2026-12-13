@@ -112,7 +112,8 @@ public final class VMTelemetry: ObservableObject {
     /// Låda's key, loaded (or made) by the sampling loop, never by a view; a failure stays until
     /// Retry.
     private var key: Result<(privateKey: String, knownHosts: String), VMSSHError>?
-    private var controlFolderURL: URL??
+    /// Retried every reading until it exists (Låda's SSH folder may not be there yet).
+    private var controlFolderURL: URL?
     /// VMs with a shared SSH connection that may still be open, by control path.
     private var shared: [UUID: String] = [:]
     /// Off in snapshot tests, which feed readings themselves.
@@ -140,6 +141,16 @@ public final class VMTelemetry: ObservableObject {
     public func detach() {
         viewers = max(0, viewers - 1)
         if viewers == 0 { stop() }
+    }
+
+    /// For a view's `.task`: watches until the task is cancelled (the view went away), so every
+    /// attach is paired with exactly one detach.
+    public func watch() async {
+        attach()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(3600))
+        }
+        detach()
     }
 
     var isSampling: Bool { loop != nil }
@@ -190,7 +201,7 @@ public final class VMTelemetry: ObservableObject {
         }
         let endpoint = VMSSHEndpoint(vmID: id, host: address, port: access.port, user: access.user,
                                      privateKeyPath: paths.privateKey, knownHostsPath: paths.knownHosts,
-                                     controlPath: (controlFolderURL ?? nil).flatMap { VMSSHCommand.controlPath(in: $0, vmID: id) })
+                                     controlPath: controlFolderURL.flatMap { VMSSHCommand.controlPath(in: $0, vmID: id) })
         if let problem = VMSSHCommand.problem(endpoint) { return .failure(VMGuestStateError(state: .setupProblem(problem))) }
         return .success(endpoint)
     }
@@ -237,7 +248,7 @@ public final class VMTelemetry: ObservableObject {
         if key == nil, running.contains(where: { !($0.config?.guestAccess?.user ?? "").isEmpty }) {
             key = sshKey()
         }
-        if controlFolderURL == nil { controlFolderURL = .some(controlFolder()) }
+        if controlFolderURL == nil { controlFolderURL = controlFolder() }
         readHost(active: active, now: now)
         await readGuests(running, now: now)
         let activeIDs = Set(active.map(\.id))

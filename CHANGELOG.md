@@ -6,6 +6,27 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.34.3] - 2026-12-13
+
+### Fixed
+
+- A guest command that hangs or a paused VM no longer freezes VM stats or the Files tab: after a
+  command exits or times out, Låda reads only what its output already holds (within the output
+  cap) instead of waiting for the shared SSH connection to let go, and the shared connection
+  notices a stalled guest within about 10 seconds
+- Running VMs keep their start time when the VM list is read again, so VMs that were already
+  running get their own Mac-side numbers
+- VM numbers start and stop exactly with the views that show them
+- Each VM's shared SSH connection is named after its whole id, so two VMs can never share one;
+  the connection folder is set up again until it can be, and closing a connection is asked only
+  when one is open
+- Start Installer Again starts with a clean Quick Install status disk, so an old marker can't
+  finish the installation early
+- A Quick Install that stopped before finishing still says so (with Start Installer Again) after
+  Låda starts again
+- Quick Install staging folders a Låda that stopped mid-build left in the temporary folder are
+  removed at launch (after an hour)
+
 ## [1.34.2] - 2026-12-13
 
 ### Fixed

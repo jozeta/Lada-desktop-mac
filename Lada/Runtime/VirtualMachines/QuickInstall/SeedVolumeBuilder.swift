@@ -18,6 +18,23 @@ public struct LiveSeedVolumeBuilder: SeedVolumeBuilding {
         self.runner = runner
     }
 
+    static let stagingPrefix = "lada-quick-install-"
+
+    /// Removes staging folders a Låda that stopped mid-build left in the temporary folder. Only
+    /// ones older than an hour: another Låda may be building one right now.
+    static func sweepStaleStaging(in folder: URL = FileManager.default.temporaryDirectory, now: Date = Date()) {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
+        for name in names where name.hasPrefix(stagingPrefix) {
+            let url = folder.appendingPathComponent(name)
+            guard let attributes = try? fm.attributesOfItem(atPath: url.path),
+                  attributes[.type] as? FileAttributeType == .typeDirectory,
+                  let modified = attributes[.modificationDate] as? Date,
+                  now.timeIntervalSince(modified) > 3600 else { continue }
+            try? fm.removeItem(at: url)
+        }
+    }
+
     public static func arguments(label: String, source: URL, output: URL) -> [String] {
         ["makehybrid", "-iso", "-joliet", "-default-volume-name", label, "-o", output.path, source.path]
     }
@@ -29,7 +46,7 @@ public struct LiveSeedVolumeBuilder: SeedVolumeBuilding {
             throw QuickInstallProblem("The Quick Install volume has an unexpected label or file name.")
         }
         let fm = FileManager.default
-        let staging = fm.temporaryDirectory.appendingPathComponent("lada-quick-install-\(UUID().uuidString)", isDirectory: true)
+        let staging = fm.temporaryDirectory.appendingPathComponent("\(Self.stagingPrefix)\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
         let source = staging.appendingPathComponent("files", isDirectory: true)

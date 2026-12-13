@@ -374,6 +374,8 @@ public final class AppState: ObservableObject {
         } else {
             self.quickInstallProfiles = QuickInstallProfileStore()
             self.seedVolumeBuilder = LiveSeedVolumeBuilder()
+            // Quick Install files a Låda that stopped mid-build left behind (they hold a password hash).
+            LiveSeedVolumeBuilder.sweepStaleStaging()
             self.sshKeyProvider = { try LadaSSHKey.ensure(keysGivenToVMs: $0) }
             self.vmProcessReader = LiveVMProcessReader()
             self.vmGuestShell = LiveVMGuestShell()

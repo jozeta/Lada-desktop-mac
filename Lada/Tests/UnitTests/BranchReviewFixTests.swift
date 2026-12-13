@@ -1030,6 +1030,35 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: folder.appendingPathComponent("missing.img"), vmID: qiVMID))
     }
 
+    func testStartingTheInstallerAgainClearsAnOldMarker() throws {
+        let url = folder.appendingPathComponent("QuickInstallStatus.img")
+        try QuickInstallStatusDisk.prepare(at: url)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: Data("LADA-QI-DONE-\(qiVMID.uuidString.lowercased())\n".utf8))
+        try handle.close()
+        try QuickInstallStatusDisk.reset(at: url)
+        XCTAssertFalse(QuickInstallStatusDisk.isFinished(at: url, vmID: qiVMID))
+        XCTAssertTrue(try Data(contentsOf: url).starts(with: Data("LADA-QI-WAITING\n".utf8)))
+        let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o600)
+    }
+
+    func testOldStagingFoldersAreSweptAtLaunch() throws {
+        let temp = folder.appendingPathComponent("tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        let old = temp.appendingPathComponent("lada-quick-install-\(UUID().uuidString)")
+        let recent = temp.appendingPathComponent("lada-quick-install-\(UUID().uuidString)")
+        let other = temp.appendingPathComponent("someone-else")
+        for url in [old, recent, other] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
+        let now = Date()
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-7200)], ofItemAtPath: old.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-7200)], ofItemAtPath: other.path)
+        LiveSeedVolumeBuilder.sweepStaleStaging(in: temp, now: now)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recent.path), "another Låda may be using it")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
+    }
+
     func testTheGuestCommandIsPlainAndNamesTheVM() {
         let command = QuickInstallStatusDisk.guestCommand(vmID: qiVMID)
         XCTAssertTrue(command.contains("LADA-QI-WAITING"))

@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.34.2** · [Changelog](CHANGELOG.md)
+**Version: 1.34.3** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.34.2
+## What's new in 1.34.3
 
-This section covers 1.17.0 to 1.34.2; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.34.3; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **Fixes (1.34.3):** VM commands never hang on a stuck or paused guest, running VMs keep their start time, and Start Installer Again survives a relaunch with a clean status disk.
 - **Fixes (1.34.2):** VM stats can't be crashed or flooded by a guest, are read only while a VM view is on screen over one shared SSH connection per VM, and VMs that were already running get their own numbers.
 - **Fixes (1.34.1):** Quick Install keeps the installer and its volume until the installer reports that it finished (a stopped installer offers Start Installer Again), and refuses reserved usernames such as admin.
 - **Fixes (1.33.3):** Verify reports any fork in the activity log, and compose stacks start a known vulnerable image only on an internal network.

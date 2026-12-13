@@ -33,7 +33,9 @@ public struct LiveVMGuestShell: VMGuestShell {
     }
 
     public func closeShared(controlPath: String) async {
-        guard let arguments = try? VMSSHCommand.closeShared(controlPath: controlPath) else { return }
+        // No socket: no master (never opened, or already gone), so nothing to ask.
+        guard FileManager.default.fileExists(atPath: controlPath),
+              let arguments = try? VMSSHCommand.closeShared(controlPath: controlPath) else { return }
         _ = try? await executor.execute(executablePath: VMSSHCommand.sshPath, arguments: arguments,
                                         environment: nil, stdinData: nil, timeoutSeconds: 5)
     }

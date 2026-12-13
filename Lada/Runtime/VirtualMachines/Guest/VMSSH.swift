@@ -69,10 +69,14 @@ public enum VMSSHCommand {
     /// command goes in on stdin, so a login shell with other quoting rules (fish, csh) never reads it.
     public static let remoteShell = "/bin/sh -s"
 
-    /// The `ControlPath` for a VM in `folder` (short: socket paths are limited), or nil when even
-    /// that is too long or the folder can't be put on an ssh command line.
+    /// The `ControlPath` for a VM in `folder`: the VM's whole id in base64url (22 characters, so
+    /// no two VMs share a socket and it fits the socket path limit), or nil when even that is too
+    /// long or the folder can't be put on an ssh command line.
     public static func controlPath(in folder: URL, vmID: UUID) -> String? {
-        let path = folder.appendingPathComponent(String(vmID.uuidString.lowercased().prefix(8))).path
+        let bytes = withUnsafeBytes(of: vmID.uuid) { Data($0) }
+        let name = bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let path = folder.appendingPathComponent(name).path
         guard path.utf8.count <= maxControlPathLength, safePath(path) else { return nil }
         return path
     }
@@ -105,7 +109,9 @@ public enum VMSSHCommand {
     /// closes `controlPersistSeconds` after the last one (or when the VM stops).
     static func sharing(_ endpoint: VMSSHEndpoint) -> [String] {
         guard let control = endpoint.controlPath else { return [] }
-        return ["-o", "ControlMaster=auto", "-o", "ControlPath=\"\(control)\"", "-o", "ControlPersist=\(controlPersistSeconds)"]
+        // The master notices a stalled or paused guest within ~10 s and exits.
+        return ["-o", "ControlMaster=auto", "-o", "ControlPath=\"\(control)\"", "-o", "ControlPersist=\(controlPersistSeconds)",
+                "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2"]
     }
 
     /// The folder for shared-connection sockets (`c` in Låda's SSH folder), made 0700; nil when

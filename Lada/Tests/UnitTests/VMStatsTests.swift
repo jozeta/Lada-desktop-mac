@@ -361,13 +361,17 @@ final class VMSSHCommandTests: XCTestCase {
     func testOneSharedConnectionPerVM() throws {
         let folder = URL(fileURLWithPath: "/Users/me/Library/Application Support/Lada/SSH/c")
         let control = try XCTUnwrap(VMSSHCommand.controlPath(in: folder, vmID: id))
-        XCTAssertEqual(control, "/Users/me/Library/Application Support/Lada/SSH/c/6c1b7e2a")
+        // The whole id (base64url, 22 characters): two VMs never share a socket.
+        XCTAssertEqual(control, "/Users/me/Library/Application Support/Lada/SSH/c/bBt-KgAAQACAAAAAAAC-7w")
+        let sibling = UUID(uuidString: "6C1B7E2A-0000-4000-8000-00000000BEEE")!
+        XCTAssertNotEqual(VMSSHCommand.controlPath(in: folder, vmID: sibling), control)
         XCTAssertNil(VMSSHCommand.controlPath(in: URL(fileURLWithPath: "/" + String(repeating: "x", count: 90)), vmID: id),
                      "socket paths are limited to 104 bytes")
         let shared = VMSSHEndpoint(vmID: id, host: "192.168.64.7", port: 22, user: "lada", privateKeyPath: endpoint.privateKeyPath,
                                    knownHostsPath: endpoint.knownHostsPath, controlPath: control)
         let args = try VMSSHCommand.run(shared)
-        for option in ["ControlMaster=auto", "ControlPath=\"\(control)\"", "ControlPersist=30"] {
+        for option in ["ControlMaster=auto", "ControlPath=\"\(control)\"", "ControlPersist=30",
+                       "ServerAliveInterval=5", "ServerAliveCountMax=2"] {
             XCTAssertTrue(zip(args, args.dropFirst()).contains { $0 == "-o" && $1 == option }, option)
         }
         XCTAssertFalse(try VMSSHCommand.terminal(shared).contains("ControlMaster=auto"), "the Terminal tab has its own connection")
@@ -419,7 +423,7 @@ final class VMSSHCommandTests: XCTestCase {
         guard FileManager.default.isExecutableFile(atPath: VMSSHCommand.sshPath) else { throw XCTSkip("no ssh") }
         let shared = VMSSHEndpoint(vmID: id, host: "192.168.64.7", port: 22, user: "lada", privateKeyPath: endpoint.privateKeyPath,
                                    knownHostsPath: endpoint.knownHostsPath,
-                                   controlPath: "/Users/me/Library/Application Support/Lada/SSH/c/6c1b7e2a")
+                                   controlPath: "/Users/me/Library/Application Support/Lada/SSH/c/bBt-KgAAQACAAAAAAAC-7w")
         var args = try VMSSHCommand.run(shared)
         args.insert("-G", at: 0)
         let process = Process()
@@ -436,7 +440,7 @@ final class VMSSHCommandTests: XCTestCase {
         XCTAssertTrue(config.contains("hostkeyalias lada-vm-6c1b7e2a-0000-4000-8000-00000000beef\n"))
         XCTAssertTrue(config.contains("batchmode yes\n"))
         XCTAssertTrue(config.contains("user lada\n"))
-        XCTAssertTrue(config.contains("controlpath /Users/me/Library/Application Support/Lada/SSH/c/6c1b7e2a\n"), config)
+        XCTAssertTrue(config.contains("controlpath /Users/me/Library/Application Support/Lada/SSH/c/bBt-KgAAQACAAAAAAAC-7w\n"), config)
         XCTAssertTrue(config.contains("controlmaster auto\n"))
         XCTAssertTrue(config.contains("controlpersist 30\n"))
     }
@@ -482,6 +486,27 @@ final class GuestOutputCapTests: XCTestCase {
         XCTAssertEqual(small.stdout, "ok\n")
     }
 
+    /// ssh with a shared connection leaves its pipes with the master: a command that exits while
+    /// something else still holds its output must not hang Låda, nor read past the cap.
+    func testAnExitedCommandNeverWaitsForWhoeverStillHoldsItsOutput() async throws {
+        let start = Date()
+        let result = try await CommandRunner(maxOutputBytes: 65_536).execute(
+            executablePath: "/bin/sh", arguments: ["-c", "sleep 20 & echo hi"], environment: nil, stdinData: nil, timeoutSeconds: 15)
+        XCTAssertEqual(result.stdout, "hi\n")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+
+        let flood = Date()
+        let streamed = try? await CommandRunner(maxOutputBytes: 65_536).execute(
+            executablePath: "/bin/sh", arguments: ["-c", "/usr/bin/yes & exit 0"], environment: nil, stdinData: nil, timeoutSeconds: 15)
+        XCTAssertLessThanOrEqual(streamed?.stdout.utf8.count ?? 0, 65_536 * 2)
+        XCTAssertLessThan(Date().timeIntervalSince(flood), 5)
+
+        // A plain command still gets all of its output.
+        let big = try await CommandRunner().execute(executablePath: "/usr/bin/head", arguments: ["-c", "300000", "/dev/zero"],
+                                                    environment: nil, stdinData: nil, timeoutSeconds: 15)
+        XCTAssertEqual(big.stdout.utf8.count, 300_000)
+    }
+
     func testTheLiveShellCapsAndFeedsTheScript() async throws {
         final class Recorder: CommandExecuting, @unchecked Sendable {
             var calls: [(String, [String], Data?)] = []
@@ -503,7 +528,15 @@ final class GuestOutputCapTests: XCTestCase {
         XCTAssertEqual(caps.values, [1234])
         XCTAssertEqual(recorder.calls.first?.1.last, "/bin/sh -s")
         XCTAssertEqual(recorder.calls.first?.2, VMSSHCommand.script(["ls", "/"]))
+        let calls = recorder.calls.count
         await shell.closeShared(controlPath: "/k/c/abc")
+        XCTAssertEqual(recorder.calls.count, calls, "no socket there: no master to close")
+        let socketFolder = FileManager.default.temporaryDirectory.appendingPathComponent("lada-s-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: socketFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: socketFolder) }
+        let socket = socketFolder.appendingPathComponent("m").path
+        FileManager.default.createFile(atPath: socket, contents: nil)
+        await shell.closeShared(controlPath: socket)
         XCTAssertEqual(recorder.calls.last?.1.suffix(3), ["-O", "exit", "lada-vm"])
     }
 }
@@ -714,6 +747,35 @@ final class VMTelemetryTests: XCTestCase {
         XCTAssertEqual(telemetry.guestState(for: vm.id), .connected)
     }
 
+    func testAViewWatchesForExactlyAsLongAsItsTaskRuns() async {
+        let telemetry = makeTelemetry()
+        let first = Task { await telemetry.watch() }
+        let second = Task { await telemetry.watch() }
+        for _ in 0..<50 where !telemetry.isSampling { await Task.yield() }
+        XCTAssertTrue(telemetry.isSampling)
+        first.cancel()
+        await first.value
+        XCTAssertTrue(telemetry.isSampling, "the other view still watches")
+        second.cancel()
+        await second.value
+        XCTAssertFalse(telemetry.isSampling)
+    }
+
+    func testTheSocketFolderIsTriedAgainUntilItExists() async {
+        let vm = makeVM(1)
+        vms = [vm]
+        addresses = [vm.id: "192.168.64.9"]
+        var folder: URL?
+        let telemetry = VMTelemetry(reader: reader, shell: shell, machines: { [unowned self] in self.vms },
+                                    addresses: { [unowned self] in self.addresses }, sshKey: { .success(("/k/id_ed25519", "/k/known_hosts")) },
+                                    controlFolder: { folder })
+        await telemetry.tick(now: Date(timeIntervalSince1970: 0))
+        if case .success(let endpoint) = telemetry.endpoint(for: vm.id) { XCTAssertNil(endpoint.controlPath) }
+        folder = URL(fileURLWithPath: "/k/c")
+        await telemetry.tick(now: Date(timeIntervalSince1970: 2))
+        if case .success(let endpoint) = telemetry.endpoint(for: vm.id) { XCTAssertNotNil(endpoint.controlPath) } else { XCTFail("endpoint") }
+    }
+
     func testSamplingRunsOnlyWhileAViewShowsIt() {
         let telemetry = makeTelemetry()
         XCTAssertFalse(telemetry.isSampling)
@@ -741,11 +803,11 @@ final class VMTelemetryTests: XCTestCase {
         XCTAssertEqual(shell.caps, [VMGuestProc.maxOutputBytes])
         XCTAssertEqual(VMGuestProc.maxOutputBytes, 1_048_576)
         guard case .success(let endpoint) = telemetry.endpoint(for: vm.id) else { return XCTFail("endpoint") }
-        XCTAssertEqual(endpoint.controlPath, "/k/c/00000000")
+        XCTAssertEqual(endpoint.controlPath, VMSSHCommand.controlPath(in: URL(fileURLWithPath: "/k/c"), vmID: vm.id))
         vms = [makeVM(1, state: .stopped)]
         await telemetry.tick(now: Date(timeIntervalSince1970: 2))
         for _ in 0..<50 where shell.closed.isEmpty { await Task.yield() }
-        XCTAssertEqual(shell.closed, ["/k/c/00000000"], "the VM stopped: its connection closes")
+        XCTAssertEqual(shell.closed, [endpoint.controlPath].compactMap { $0 }, "the VM stopped: its connection closes")
     }
 
     func testVMsAlreadyRunningArePairedByTheirStartTimes() async {

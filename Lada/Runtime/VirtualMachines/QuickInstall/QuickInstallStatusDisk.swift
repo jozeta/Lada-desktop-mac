@@ -45,6 +45,13 @@ public enum QuickInstallStatusDisk {
         }
     }
 
+    /// Makes the disk afresh (`LADA-QI-WAITING`), whatever was written to it before: a fresh start
+    /// of the installer must not find an old marker.
+    public static func reset(at url: URL) throws {
+        try? FileManager.default.removeItem(at: url)
+        try prepare(at: url)
+    }
+
     /// Whether the installer of `vmID` wrote its marker (false when the disk is missing or unreadable).
     public static func isFinished(at url: URL, vmID: UUID) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }

@@ -56,6 +56,8 @@ public protocol CommandExecuting: Sendable {
 
 public actor CommandRunner: CommandExecuting {
     public static let shared = CommandRunner()
+    /// The most read from the pipes after a command without a cap exited.
+    static let drainLimit = 64 * 1_048_576
     /// When set, a command whose stdout and stderr together pass this many bytes is killed and
     /// `execute` throws (for output an untrusted side controls, such as a VM guest over SSH).
     public let maxOutputBytes: Int?
@@ -281,7 +283,16 @@ public actor CommandRunner: CommandExecuting {
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
 
-                    if overflowBox.isTimedOut {
+                    // What is left in the pipes, without waiting: whoever else holds a write end (a
+                    // child left running, or the ssh master of a shared connection) can't make this
+                    // wait or read past the cap. Then the read ends close.
+                    let limit = cap.map { max(0, $0 - accumulator.byteCount) } ?? Self.drainLimit
+                    _ = accumulator.drainStdoutWithoutWaiting(stdoutPipe.fileHandleForReading, limit: limit)
+                    _ = accumulator.drainStderrWithoutWaiting(stderrPipe.fileHandleForReading,
+                                                              limit: cap.map { max(0, $0 - accumulator.byteCount) } ?? Self.drainLimit)
+                    try? stdoutPipe.fileHandleForReading.close()
+                    try? stderrPipe.fileHandleForReading.close()
+                    if overflowBox.isTimedOut || cap.map({ accumulator.byteCount > $0 }) == true {
                         continuation.resume(throwing: LadaError(
                             category: .containerLifecycleFailure,
                             explanation: "Stopped `\(redactedPreview)`: its output passed \(cap ?? 0) bytes.",
@@ -291,8 +302,6 @@ public actor CommandRunner: CommandExecuting {
                         ))
                         return
                     }
-                    _ = accumulator.drainStdout(stdoutPipe.fileHandleForReading, toEnd: true)
-                    _ = accumulator.drainStderr(stderrPipe.fileHandleForReading, toEnd: true)
 
                     let durationMs = Int(Date().timeIntervalSince(startTime) * 1000)
                     let (outStr, errStr) = accumulator.snapshot()
@@ -383,6 +392,42 @@ final class StreamAccumulator: @unchecked Sendable {
         defer { stderrReadLock.unlock() }
         let data = toEnd ? handle.readDataToEndOfFile() : handle.availableData
         return data.isEmpty ? [] : appendStderr(data)
+    }
+
+    /// After the process exited: reads what is in the pipe now (up to `limit` bytes) without
+    /// waiting for end-of-file, which never comes while another process holds the write end.
+    func drainStdoutWithoutWaiting(_ handle: FileHandle, limit: Int) -> [String] {
+        stdoutReadLock.lock()
+        defer { stdoutReadLock.unlock() }
+        let data = Self.readWithoutWaiting(handle.fileDescriptor, limit: limit)
+        return data.isEmpty ? [] : appendStdout(data)
+    }
+
+    func drainStderrWithoutWaiting(_ handle: FileHandle, limit: Int) -> [String] {
+        stderrReadLock.lock()
+        defer { stderrReadLock.unlock() }
+        let data = Self.readWithoutWaiting(handle.fileDescriptor, limit: limit)
+        return data.isEmpty ? [] : appendStderr(data)
+    }
+
+    /// Up to `limit + 1` bytes (one more, so a caller can tell the cap was passed).
+    static func readWithoutWaiting(_ fd: Int32, limit: Int) -> Data {
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return Data() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while data.count <= limit {
+            let wanted = min(buffer.count, limit + 1 - data.count)
+            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, wanted) }
+            if count > 0 {
+                data.append(buffer, count: count)
+            } else if count < 0 && errno == EINTR {
+                continue
+            } else {
+                break // end of file, nothing more right now (EAGAIN), or an error
+            }
+        }
+        return data
     }
 
     /// Appends a chunk and returns any lines it completed (non-empty, without line terminators).

@@ -50,12 +50,26 @@ public final class LiveVirtualMachineService: VirtualMachineService {
                 if liveIDs.contains(entry.id) || [.installing, .starting, .downloading].contains(old.state) {
                     summary.state = old.state
                     summary.progress = old.progress
+                    summary.startedAt = old.startedAt
                 } else if case .waitingForImage = old.state, summary.pendingImageID != nil {
                     summary.state = old.state
                 }
             }
+            if summary.note == nil, !liveIDs.contains(entry.id), stoppedQuickInstallEarly(summary) {
+                summary.note = VMQuickInstallNote.stoppedEarly
+            }
             return summary
         }
+    }
+
+    /// A Quick Install VM whose installer ran (its status disk exists) and stopped without the
+    /// marker: said again after Låda starts, so Start Installer Again is offered.
+    nonisolated static func stoppedQuickInstallEarly(_ vm: VMSummary) -> Bool {
+        guard vm.state == .stopped, !vm.hasSavedState, let config = vm.config, config.kind == .linux, config.quickInstallSeed else {
+            return false
+        }
+        let status = VMBundle(url: vm.bundleURL).quickInstallStatusURL
+        return FileManager.default.fileExists(atPath: status.path) && !QuickInstallStatusDisk.isFinished(at: status, vmID: vm.id)
     }
 
     private func ensureScanned() {
@@ -230,6 +244,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         if config.pendingImageID != nil { throw VMErrors.waitingForImage(vm.name) }
         if vm.needsInstall { throw VMErrors.failure("macOS isn't installed in “\(vm.name)” yet.", remedy: "Install macOS first.") }
         let bundle = bundle(id)
+        // A fresh boot of the installer (not a restore) starts with an empty status disk.
+        if config.quickInstallSeed, !FileManager.default.fileExists(atPath: bundle.saveFileURL.path) {
+            try QuickInstallStatusDisk.reset(at: bundle.quickInstallStatusURL)
+        }
         update(id) { $0.state = .starting; $0.note = nil; $0.startedAt = Date() }
         do {
             var note: String?

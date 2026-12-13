@@ -76,8 +76,7 @@ struct VMOverviewView: View {
         .accessibilityIdentifier(AccessibilityID.vmOverviewPage)
         .vmConfigureSheet(appState: appState, id: $configureID)
         .vmDuplicatePrompt(appState: appState, id: $duplicateID)
-        .onAppear { telemetry.attach() }
-        .onDisappear { telemetry.detach() }
+        .task { await telemetry.watch() }
         .task {
             service.refresh()
             appState.refreshHostCapabilities()
