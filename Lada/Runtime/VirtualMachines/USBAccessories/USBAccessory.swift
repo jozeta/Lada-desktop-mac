@@ -187,11 +187,18 @@ public enum VMUSBDeviceRules {
         "“\(device)” was disconnected from the Mac, so “\(vm)” no longer has it."
     }
 
-    /// The device left Låda's list, but detaching it from the VM failed: the VM may still hold it.
+    /// What to do when the VM may still hold a device (detaching it failed).
     public static func stillHeldRemedy(vm: String) -> String {
         "Shut “\(vm)” down to give the device back to the Mac."
     }
 
+    /// The device left Låda's list while its VM was paused: a paused VM can't detach, so it is
+    /// given back when the VM resumes.
+    public static func releasedOnResumeNote(device: String, vm: String) -> String {
+        "“\(device)” was taken back by the Mac. “\(vm)” is paused, so it gives the device back when it resumes."
+    }
+
+    /// The device left Låda's list, but detaching it from the VM failed: the VM may still hold it.
     public static func stillHeldNote(device: String, vm: String, reason: String) -> String {
         "“\(device)” was taken back by the Mac, but “\(vm)” may still hold it: detaching it failed (\(LiveVirtualMachineService.sentence(reason))). "
             + "Shut “\(vm)” down to release it."

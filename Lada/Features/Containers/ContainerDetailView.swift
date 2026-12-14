@@ -465,7 +465,7 @@ public struct ContainerDetailView: View {
                         primaryLegend: "Used %",
                         fixedMaxY: 100.0,
                         placeholder: isRunning ? "Collecting…" : "Not running",
-                        primaryColor: NordicTheme.statusGreen,
+                        primaryColor: NordicTheme.chartSeries3,
                         timestamps: isRunning ? samples.map(\.timestamp) : [],
                         valueFormatter: NordicPerformanceChartCard.formatPercent
                     )
@@ -487,8 +487,8 @@ public struct ContainerDetailView: View {
                         primaryLegend: "RX",
                         secondaryLegend: "TX",
                         placeholder: isRunning ? "Collecting…" : "Not running",
-                        primaryColor: NordicTheme.accent(for: appState.preferences.accentThemeChoice),
-                        secondaryColor: NordicTheme.statusAmber,
+                        primaryColor: NordicTheme.chartSeries1,
+                        secondaryColor: NordicTheme.chartSeries2,
                         timestamps: isRunning ? samples.map(\.timestamp) : [],
                         valueFormatter: NordicPerformanceChartCard.formatRate
                     )
@@ -510,8 +510,8 @@ public struct ContainerDetailView: View {
                         primaryLegend: "Read",
                         secondaryLegend: "Write",
                         placeholder: isRunning ? "Collecting…" : "Not running",
-                        primaryColor: NordicTheme.statusGreen,
-                        secondaryColor: NordicTheme.statusAmber,
+                        primaryColor: NordicTheme.chartSeries1,
+                        secondaryColor: NordicTheme.chartSeries2,
                         timestamps: isRunning ? samples.map(\.timestamp) : [],
                         valueFormatter: NordicPerformanceChartCard.formatRate
                     )

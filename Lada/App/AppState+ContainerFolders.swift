@@ -7,6 +7,24 @@ extension AppState {
         ContainerFolderLayout.items(for: containers)
     }
 
+    /// Remove Missing Items: of `listed` (what the folder's menu showed), the entries that a fresh
+    /// list from the runtime doesn't show leave the folder (Låda's own list may be behind, and may
+    /// be empty). A list that fails removes nothing and throws. Returns how many left.
+    public func removeMissingFolderItems(in folder: UUID, listed: [String], known: Set<String>? = nil) async throws -> Int {
+        let given = known
+        let known: Set<String>
+        if let given { known = given } else { known = try await freshContainerFolderItems() }
+        func count() -> Int { containerFolders.layout.folders.first { $0.id == folder }?.itemIDs.count ?? 0 }
+        let before = count()
+        containerFolders.removeMissingItems(in: folder, listed: listed, known: known)
+        return before - count()
+    }
+
+    /// The folder items a fresh list from the runtime shows.
+    public func freshContainerFolderItems() async throws -> Set<String> {
+        ContainerFolderLayout.items(for: try await runtimeService.listContainers(includeStopped: true))
+    }
+
     /// `container prune` from Låda. The candidates are the stopped containers in a fresh list (Låda's
     /// own may be behind). Those the prune removed lose their restart policy and leave their
     /// folders, and so does a stack with no container left; also when the prune fails partway.

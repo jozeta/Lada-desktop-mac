@@ -1407,6 +1407,31 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.configURL.path))
     }
 
+    /// A move to the Trash that fails after the Quick Install volume was deleted says so: the VM
+    /// stays, and its installer will run without the answers.
+    func testAFailedTrashAfterTheSeedWentSaysSo() throws {
+        struct NoTrash: LocalizedError { var errorDescription: String? { "Permission denied" } }
+        let (bundle, _) = try quickInstallBundle(marker: false, name: "seedgone")
+        XCTAssertThrowsError(try LiveVirtualMachineService.trashBundle(bundle) { _ in throw NoTrash() }) { error in
+            XCTAssertEqual((error as? VMTrashFailed)?.seedDeleted, true)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.quickInstallSeedURL.path))
+        let message = VMTrashFailed(seedDeleted: true, reason: "Permission denied").message(vmName: "web")
+        XCTAssertEqual(message, "Couldn't move “web” to the Trash: Permission denied. Its Quick Install volume was already deleted, "
+                       + "so if you keep it, its installer starts without the answers and you install by hand.")
+        XCTAssertEqual(VMTrashFailed(seedDeleted: false, reason: "Permission denied").message(vmName: "web"),
+                       "Couldn't move “web” to the Trash: Permission denied.")
+    }
+
+    /// A failed creation whose half-made VM couldn't be removed says so next to its own error.
+    func testAFailedCleanupOfANewVMIsReported() {
+        struct Boom: LocalizedError { var errorDescription: String? { "The volume couldn't be written" } }
+        let error = VMCreationCoordinator.adding(cleanupFailure: "Permission denied", vmName: "web", to: Boom())
+        XCTAssertEqual((error as? LadaError)?.explanation,
+                       "The volume couldn't be written. The half-made “web” couldn't be removed (Permission denied): delete it from the list.")
+        XCTAssertTrue(VMCreationCoordinator.adding(cleanupFailure: "x", vmName: "web", to: CancellationError()) is LadaError)
+    }
+
     /// 4: a guest that stopped with an error and finished its install keeps the error in the note.
     func testAFinishKeepsTheGuestsError() throws {
         let (bundle, config) = try quickInstallBundle(marker: true, name: "witherror")

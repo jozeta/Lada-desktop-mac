@@ -6,6 +6,28 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.36.1] - 2026-12-14
+
+### Fixed
+
+- A USB device taken back while its VM is paused (or pausing) is given back when the VM resumes,
+  also for Shut Down, so Save State and Stop never wait on a detach a paused VM can't do (the VM's
+  note says so meanwhile); one allowed for Låda again before that stays with the VM
+- Save State that can't detach a USB device names the devices it had already disconnected
+- Remove Missing Items asks the runtime for a fresh list when clicked: it is offered even when no
+  container is left (and then asks first, as a runtime that is still starting lists none), says
+  what it took out, and keeps an entry whose container came back
+- ⇧-arrow extends and shrinks a Containers selection past folder rows, whichever row the table
+  keeps as its anchor; a selected collapsed stack stays selected when the selection grows or
+  shrinks around it
+- A deleted VM's tab, shell and Files state are let go at once; a page still on screen for it
+  keeps one throwaway workspace instead of adding a new one each time it is drawn
+- The Dashboard, Container and Machine charts and the disk breakdown use the chart palette (the VM
+  charts' colours) instead of the green and amber status colours
+- Deleting a VM whose folder can't be moved to the Trash after its Quick Install volume was deleted
+  says that the installer will run without the answers; a new VM whose setup failed and that can't
+  be removed again is named in the error, so it can be deleted
+
 ## [1.36.0] - 2026-12-13
 
 ### Added

@@ -39,13 +39,19 @@ public enum BulkSelection {
         guard !folders.isEmpty else { return nil }
         let rows = new.subtracting(folders)
         guard let arrow else { return rows.isEmpty ? old : rows }
-        let isRow: (String) -> Bool = { !ContainerListRow.isFolderID($0) }
+        // ⇧-arrow shrinking the selection back over a folder: the folder just goes.
+        // (Compared on the rows the table shows: a collapsed stack's members aren't among them.)
+        let visible = Set(visibleRowIDs)
+        if !rows.isEmpty, rows.isStrictSubset(of: old.intersection(visible)) { return rows }
         var result = rows
+        // The nearest row that way that isn't selected yet (the table may extend from the folder
+        // again, whichever row it keeps as its anchor).
+        let isNew: (String) -> Bool = { !ContainerListRow.isFolderID($0) && !rows.contains($0) }
         for folder in folders {
             guard let index = visibleRowIDs.firstIndex(of: folder) else { continue }
             let past = arrow == .down
-                ? visibleRowIDs[(index + 1)...].first(where: isRow)
-                : visibleRowIDs[..<index].last(where: isRow)
+                ? visibleRowIDs[(index + 1)...].first(where: isNew)
+                : visibleRowIDs[..<index].last(where: isNew)
             if let past { result.insert(past) }
         }
         return result.isEmpty ? old : result
@@ -64,8 +70,10 @@ public enum BulkSelection {
 
     /// Applies a selection change to stack groups: selecting a stack row selects its members,
     /// deselecting it deselects them, and deselecting one member drops the stack's own selection
-    /// (it's no longer all selected).
-    public static func cascade(from old: Set<String>, to new: Set<String>, rows: [ContainerListRow]) -> Set<String> {
+    /// (it's no longer all selected). A collapsed stack (`collapsedStacks`, by name) that stays
+    /// selected keeps its members: the table doesn't show them, so it never reports them.
+    public static func cascade(from old: Set<String>, to new: Set<String>, rows: [ContainerListRow],
+                               collapsedStacks: Set<String> = []) -> Set<String> {
         var result = new
         for row in rows {
             guard case .stack(let group) = row else { continue }
@@ -75,6 +83,8 @@ public enum BulkSelection {
                 result.formUnion(members)
             } else if !isSelected && wasSelected {
                 result.subtract(members)
+            } else if isSelected && collapsedStacks.contains(group.name) {
+                result.formUnion(members)
             } else if isSelected && !members.isSubset(of: new) {
                 result.remove(row.id)
             }

@@ -148,7 +148,7 @@ public struct DashboardView: View {
                     ),
                     primarySeries: samples.map(\.memoryPercent),
                     fixedMaxY: 100.0,
-                    primaryColor: NordicTheme.statusGreen,
+                    primaryColor: NordicTheme.chartSeries3,
                     timestamps: samples.map(\.timestamp),
                     valueFormatter: NordicPerformanceChartCard.formatPercent
                 )
@@ -162,8 +162,8 @@ public struct DashboardView: View {
                     secondarySeries: samples.map(\.networkTxRateBps),
                     primaryLegend: "RX",
                     secondaryLegend: "TX",
-                    primaryColor: Color.cyan,
-                    secondaryColor: NordicTheme.statusAmber,
+                    primaryColor: NordicTheme.chartSeries1,
+                    secondaryColor: NordicTheme.chartSeries2,
                     timestamps: samples.map(\.timestamp),
                     valueFormatter: NordicPerformanceChartCard.formatRate
                 )
@@ -177,8 +177,8 @@ public struct DashboardView: View {
                     secondarySeries: samples.map(\.diskWriteRateBps),
                     primaryLegend: "Read",
                     secondaryLegend: "Write",
-                    primaryColor: Color.purple,
-                    secondaryColor: NordicTheme.statusAmber,
+                    primaryColor: NordicTheme.chartSeries1,
+                    secondaryColor: NordicTheme.chartSeries2,
                     timestamps: samples.map(\.timestamp),
                     valueFormatter: NordicPerformanceChartCard.formatRate
                 )
@@ -325,13 +325,13 @@ public struct DashboardView: View {
                     Capsule().fill(NordicTheme.ChartStyle.track)
                     HStack(spacing: 2) {
                         Capsule()
-                            .fill(NordicTheme.accent(for: appState.preferences.accentThemeChoice))
+                            .fill(NordicTheme.chartSeries1)
                             .frame(width: max(4, w * imgFraction))
                         Capsule()
-                            .fill(NordicTheme.statusGreen)
+                            .fill(NordicTheme.chartSeries3)
                             .frame(width: max(4, w * ctrFraction))
                         Capsule()
-                            .fill(NordicTheme.statusAmber)
+                            .fill(NordicTheme.chartSeries2)
                             .frame(width: max(4, w * volFraction))
                     }
                 }
@@ -339,11 +339,11 @@ public struct DashboardView: View {
             .frame(height: NordicTheme.ChartStyle.barHeight)
 
             VStack(spacing: 6) {
-                diskRow(label: "Images", color: NordicTheme.accent(for: appState.preferences.accentThemeChoice), usage: appState.diskUsage.images)
+                diskRow(label: "Images", color: NordicTheme.chartSeries1, usage: appState.diskUsage.images)
                 Divider().overlay(NordicTheme.borderSubtle)
-                diskRow(label: "Containers", color: NordicTheme.statusGreen, usage: appState.diskUsage.containers)
+                diskRow(label: "Containers", color: NordicTheme.chartSeries3, usage: appState.diskUsage.containers)
                 Divider().overlay(NordicTheme.borderSubtle)
-                diskRow(label: "Local Volumes", color: NordicTheme.statusAmber, usage: appState.diskUsage.volumes)
+                diskRow(label: "Local Volumes", color: NordicTheme.chartSeries2, usage: appState.diskUsage.volumes)
             }
 
             Button {
@@ -361,9 +361,9 @@ public struct DashboardView: View {
 
     private func segmentColor(_ kind: DiskBreakdown.Segment.Kind) -> Color {
         switch kind {
-        case .images: return NordicTheme.accent(for: appState.preferences.accentThemeChoice)
-        case .containers: return NordicTheme.statusGreen
-        case .volumes: return NordicTheme.statusAmber
+        case .images: return NordicTheme.chartSeries1
+        case .containers: return NordicTheme.chartSeries3
+        case .volumes: return NordicTheme.chartSeries2
         case .other: return NordicTheme.secondaryText.opacity(0.45)
         case .free: return NordicTheme.secondaryText.opacity(0.14)
         }

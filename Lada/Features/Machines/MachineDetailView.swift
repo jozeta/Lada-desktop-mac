@@ -151,7 +151,7 @@ struct MachineDetailView: View {
                         primarySeries: isRunning ? samples.map(\.memoryPercent) : [],
                         primaryLegend: "Used %", fixedMaxY: 100,
                         placeholder: isRunning ? "Collecting…" : "Not running",
-                        primaryColor: NordicTheme.statusGreen,
+                        primaryColor: NordicTheme.chartSeries3,
                         timestamps: isRunning ? samples.map(\.timestamp) : [],
                         valueFormatter: NordicPerformanceChartCard.formatPercent
                     )
@@ -163,7 +163,7 @@ struct MachineDetailView: View {
                         secondarySeries: isRunning ? samples.map(\.networkTxRateBps) : [],
                         primaryLegend: "RX", secondaryLegend: "TX",
                         placeholder: isRunning ? "Collecting…" : "Not running",
-                        primaryColor: accent, secondaryColor: NordicTheme.statusAmber,
+                        primaryColor: NordicTheme.chartSeries1, secondaryColor: NordicTheme.chartSeries2,
                         timestamps: isRunning ? samples.map(\.timestamp) : [],
                         valueFormatter: NordicPerformanceChartCard.formatRate
                     )
@@ -175,7 +175,7 @@ struct MachineDetailView: View {
                         secondarySeries: isRunning ? samples.map(\.diskWriteRateBps) : [],
                         primaryLegend: "Read", secondaryLegend: "Write",
                         placeholder: isRunning ? "Collecting…" : "Not running",
-                        primaryColor: NordicTheme.statusGreen, secondaryColor: NordicTheme.statusAmber,
+                        primaryColor: NordicTheme.chartSeries1, secondaryColor: NordicTheme.chartSeries2,
                         timestamps: isRunning ? samples.map(\.timestamp) : [],
                         valueFormatter: NordicPerformanceChartCard.formatRate
                     )

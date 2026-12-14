@@ -549,6 +549,34 @@ final class VMUSBPassthroughTests: XCTestCase {
                        + "Attach the devices again if you keep the VM running.")
     }
 
+    /// Save State stopped partway through the devices: the error names the ones already gone.
+    func testAFailedDetachNamesTheDevicesAlreadyDisconnected() {
+        XCTAssertEqual(VMUSBRules.devicesDetachedBeforeFailure(detached: ["Magic Keyboard"], vm: "ubuntu-dev",
+                                                               failure: "Couldn't detach “Reader”: Busy."),
+                       "Couldn't detach “Reader”: Busy. “Magic Keyboard” was already disconnected from “ubuntu-dev”; "
+                       + "attach it again if you keep the VM running.")
+        XCTAssertEqual(VMUSBRules.devicesDetachedBeforeFailure(detached: ["A", "B"], vm: "v", failure: "Couldn't detach “C”: Busy"),
+                       "Couldn't detach “C”: Busy. “A” and “B” were already disconnected from “v”; "
+                       + "attach them again if you keep the VM running.")
+    }
+
+    /// A device taken back while its VM is paused is given back when the VM resumes (a paused VM
+    /// can't detach), so nothing waits on a detach that can't finish.
+    func testADeviceLeavingAPausedVMWaitsForTheResume() {
+        let vm = UUID(), other = UUID()
+        var pending = VMUSBPendingLeaves()
+        XCTAssertTrue(pending.defer(VMUSBDeviceKey(vm: vm, device: 1)))
+        XCTAssertFalse(pending.defer(VMUSBDeviceKey(vm: vm, device: 1)), "once")
+        pending.defer(VMUSBDeviceKey(vm: vm, device: 2))
+        pending.defer(VMUSBDeviceKey(vm: other, device: 3))
+        XCTAssertEqual(pending.take(vm: vm).sorted(), [1, 2])
+        XCTAssertEqual(pending.take(vm: vm), [], "taken once")
+        pending.forget(vm: other)
+        XCTAssertEqual(pending.take(vm: other), [], "a VM that stopped forgets them")
+        XCTAssertEqual(VMUSBDeviceRules.releasedOnResumeNote(device: "Reader", vm: "ubuntu-dev"),
+                       "“Reader” was taken back by the Mac. “ubuntu-dev” is paused, so it gives the device back when it resumes.")
+    }
+
     func testStillHeldRemedySaysHowToGiveItBack() {
         XCTAssertEqual(VMUSBDeviceRules.stillHeldRemedy(vm: "ubuntu-dev"), "Shut “ubuntu-dev” down to give the device back to the Mac.")
     }

@@ -39,3 +39,22 @@ struct VMUSBDeviceKey: Hashable, Sendable {
     let vm: UUID
     let device: UInt64
 }
+
+/// Devices that left Låda's list while their VM was paused (a paused VM can't detach): handled
+/// when the VM resumes, forgotten when it stops (the VM lets go of them then).
+struct VMUSBPendingLeaves {
+    private var keys: Set<VMUSBDeviceKey> = []
+
+    /// Returns whether it was new.
+    @discardableResult
+    mutating func `defer`(_ key: VMUSBDeviceKey) -> Bool { keys.insert(key).inserted }
+
+    /// The VM's devices, removed from the set.
+    mutating func take(vm: UUID) -> [UInt64] {
+        let mine = keys.filter { $0.vm == vm }
+        keys.subtract(mine)
+        return mine.map(\.device)
+    }
+
+    mutating func forget(vm: UUID) { _ = take(vm: vm) }
+}

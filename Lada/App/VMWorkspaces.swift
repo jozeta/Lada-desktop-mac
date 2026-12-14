@@ -45,9 +45,21 @@ public final class VMWorkspaceStore: ObservableObject {
     /// a snapshot, goes on with it.
     static func endsShell(_ state: VMState) -> Bool { !state.isActive }
 
+    /// VMs deleted in Låda: a page still drawn for one gets a workspace that isn't kept.
+    private var deleted: Set<UUID> = []
+    /// The unkept workspace of the last deleted VM whose page was drawn, so a page drawn again gets
+    /// the same object (only one: an older one is let go). Its shell is never started (the VM is
+    /// gone), and nothing here publishes changes while a view is drawn.
+    private var orphan: VMWorkspace?
+
     public func workspace(for id: UUID) -> VMWorkspace {
         if let existing = workspaces[id] { return existing }
         let workspace = VMWorkspace(vmID: id, tab: lastUsedTab)
+        guard !deleted.contains(id) else {
+            if let orphan, orphan.vmID == id { return orphan }
+            orphan = workspace
+            return workspace
+        }
         workspaces[id] = workspace
         // The next reconcile checks it, even if no VM changed state.
         lastStates = nil
@@ -59,9 +71,19 @@ public final class VMWorkspaceStore: ObservableObject {
         lastUsedTab = tab
     }
 
+    /// The VM was deleted in Låda: its shell ends and its workspace goes now.
+    public func forgetDeleted(_ id: UUID) {
+        deleted.insert(id)
+        workspaces.removeValue(forKey: id)?.terminal.terminateSession()
+    }
+
     /// Ends the shells of VMs that stopped or are gone; forgets the gone ones.
     public func reconcile(with machines: [VMSummary]) {
         let byID = Dictionary(machines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // A deleted VM listed again (put back from the Trash) is an ordinary VM again.
+        deleted.subtract(byID.keys)
+        // A deleted VM listed again (put back from the Trash) gets a kept workspace.
+        if let id = orphan?.vmID, byID[id] != nil { orphan = nil }
         let states = byID.mapValues(\.state)
         guard states != lastStates else { return }
         lastStates = states

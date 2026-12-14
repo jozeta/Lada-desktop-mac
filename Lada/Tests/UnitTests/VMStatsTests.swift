@@ -1091,6 +1091,29 @@ final class VMWorkspaceLifetimeTests: XCTestCase {
         XCTAssertFalse(store.ids.contains(gone))
     }
 
+    /// A VM deleted in Låda loses its workspace at once, and a page still drawn for it afterwards
+    /// doesn't keep a new one; the same id listed again (put back from the Trash) gets one.
+    func testADeletedVMsWorkspaceIsNotKept() {
+        let store = VMWorkspaceStore()
+        let vm = makeVM(6)
+        store.reconcile(with: [vm])
+        _ = store.workspace(for: vm.id)
+        store.forgetDeleted(vm.id)
+        XCTAssertFalse(store.ids.contains(vm.id))
+        _ = store.workspace(for: vm.id)
+        XCTAssertFalse(store.ids.contains(vm.id), "drawn after the delete: not kept")
+        let orphan = store.workspace(for: vm.id)
+        store.reconcile(with: [makeVM(8)])
+        XCTAssertTrue(store.workspace(for: vm.id) === orphan, "another VM's change keeps it")
+        let other = UUID()
+        store.forgetDeleted(other)
+        _ = store.workspace(for: other)
+        XCTAssertFalse(store.workspace(for: vm.id) === orphan, "only the last deleted VM's page keeps one")
+        store.reconcile(with: [vm])
+        _ = store.workspace(for: vm.id)
+        XCTAssertTrue(store.ids.contains(vm.id), "listed again: kept")
+    }
+
     /// The VM page needn't be open: AppState reconciles the shells whenever the VM list changes.
     func testAGoneVMsWorkspaceGoesWithoutItsPageOpen() async throws {
         let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())

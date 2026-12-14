@@ -16,6 +16,9 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private let root: URL
     @ObservationIgnored private var instances: [UUID: VZVirtualMachine] = [:]
     @ObservationIgnored private var delegates: [UUID: VMDelegateProxy] = [:]
+    /// Whether a USB device is in the Accessory Access list now (set by AppState): a device given
+    /// back to Låda while its VM was paused isn't detached when the VM resumes.
+    @ObservationIgnored public var isAccessoryListed: (@MainActor (UInt64) -> Bool)?
     @ObservationIgnored public var onNetworkLost: (@MainActor (UUID, String) -> Void)?
     @ObservationIgnored private var hasScanned = false
     @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
@@ -32,6 +35,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private let usbGate = SerialGate<UUID>()
     /// Devices whose leaving is being handled (a second disconnect for one starts nothing).
     @ObservationIgnored private var detachingDevices: Set<VMUSBDeviceKey> = []
+    @ObservationIgnored private var pendingLeaves = VMUSBPendingLeaves()
     /// VMs with a snapshot action under way (one at a time per VM).
     @ObservationIgnored private var snapshotBusy: Set<UUID> = []
     /// How files are cloned (tests replace it to act out a volume without APFS clones).
@@ -501,7 +505,13 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     public func pause(id: UUID) async throws {
         let (vm, machine) = try running(id, action: "pause")
         guard machine.canPause else { throw VMErrors.invalidState(vm.name, "pause", vm.state) }
-        try await machine.pause()
+        do {
+            try await machine.pause()
+        } catch {
+            // Still running: devices taken back while it was pausing are given back now.
+            handleLeavesAfterResume(id)
+            throw error
+        }
         update(id) { $0.state = .paused }
     }
 
@@ -511,6 +521,22 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         guard machine.canResume else { throw VMErrors.invalidState(vm.name, "resume", vm.state) }
         try await machine.resume()
         update(id) { $0.state = .running }
+        handleLeavesAfterResume(id)
+    }
+
+    /// Devices taken back while the VM was paused are given back once it runs again (every resume
+    /// of a live machine, also Shut Down's); one allowed for Låda again meanwhile stays with the VM.
+    private func handleLeavesAfterResume(_ id: UUID) {
+        for deviceID in pendingLeaves.take(vm: id) {
+            if isAccessoryListed?(deviceID) == true {
+                if let device = machine(id)?.passthroughDevices.first(where: { $0.id == deviceID }), let vm = machine(id),
+                   vm.note == VMUSBDeviceRules.releasedOnResumeNote(device: device.title, vm: vm.name) {
+                    update(id) { $0.note = nil }
+                }
+                continue
+            }
+            scheduleDeviceLeft(id, deviceID: deviceID)
+        }
     }
 
     public func saveAndStop(id: UUID) async throws {
@@ -572,7 +598,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     public func stop(id: UUID) async throws {
         let (vm, machine) = try running(id, action: "shut down")
         try VMErrors.refuseShutDownOfPaused(vm.name, isPaused: machine.state == .paused, blockedReason: startBlockedReason)
-        if machine.state == .paused { try await machine.resume() }
+        if machine.state == .paused {
+            try await machine.resume()
+            handleLeavesAfterResume(id)
+        }
         guard machine.canRequestStop else {
             throw VMErrors.failure("“\(vm.name)” can't be asked to shut down right now.", remedy: "Use Force Stop.")
         }
@@ -642,6 +671,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         usbDevices[id] = nil
         passthroughDevices[id] = nil
         usbControllerDelegates[id] = nil
+        pendingLeaves.forget(vm: id)
         networks.release(vm: id)
         serialLogs.removeValue(forKey: id)?.close()
     }
@@ -757,7 +787,6 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         }
         // Listed before the await, so attaching it to another VM meanwhile is refused.
         update(id) { $0.passthroughDevices.append(device) }
-        func listed() -> Bool { machine(id)?.passthroughDevices.contains { $0.id == device.id } == true }
         let passthrough: VZUSBPassthroughDevice
         do {
             passthrough = try VZUSBPassthroughDevice(configuration: VZUSBPassthroughDeviceConfiguration(device: accessory))
@@ -774,29 +803,10 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             throw VMErrors.failure("Couldn't attach “\(device.title)” to “\(vm.name)”: \(Self.sentence(Self.usbDeviceErrorText(error)))",
                                    remedy: VMUSBDeviceRules.attachFailureRemedy)
         }
-        // Stopped meanwhile: the VM let go of it, and release() owns its state.
+        // Stopped meanwhile: the VM let go of it, and release() owns its state. (The device can't
+        // leave the list meanwhile: its leaving is handled through the same gate, after this.)
         guard VMUSBGuard.mayWrite(startedWith: instance, current: instances[id]) else {
             throw VMErrors.failure("“\(vm.name)” stopped while “\(device.title)” was being attached.",
-                                   remedy: VMUSBDeviceRules.attachFailureRemedy)
-        }
-        guard listed() else {
-            // The device left meanwhile (it was forgotten): give it back, and keep it listed with
-            // a note when that fails.
-            if let controller = passthrough.usbController {
-                do {
-                    try await controller.detach(device: passthrough)
-                } catch {
-                    guard VMUSBGuard.mayWrite(startedWith: instance, current: instances[id]) else { throw error }
-                    passthroughDevices[id, default: [:]][device.id] = passthrough
-                    let note = VMUSBDeviceRules.stillHeldNote(device: device.title, vm: vm.name, reason: error.localizedDescription)
-                    update(id) {
-                        if !$0.passthroughDevices.contains(where: { $0.id == device.id }) { $0.passthroughDevices.append(device) }
-                        $0.note = note
-                    }
-                    throw VMErrors.failure(note, remedy: VMUSBDeviceRules.stillHeldRemedy(vm: vm.name))
-                }
-            }
-            throw VMErrors.failure("“\(device.title)” was disconnected while it was being attached to “\(vm.name)”.",
                                    remedy: VMUSBDeviceRules.attachFailureRemedy)
         }
         passthroughDevices[id, default: [:]][device.id] = passthrough
@@ -816,16 +826,20 @@ public final class LiveVirtualMachineService: VirtualMachineService {
 
     public func usbAccessoryDisconnected(_ deviceID: UInt64) {
         for vm in machines where vm.passthroughDevices.contains(where: { $0.id == deviceID }) {
-            let key = VMUSBDeviceKey(vm: vm.id, device: deviceID)
-            // A detach for it is already under way (or queued): not a second one.
-            guard !detachingDevices.contains(key) else { continue }
-            detachingDevices.insert(key)
-            let vmID = vm.id
-            Task { [self] in
-                defer { detachingDevices.remove(key) }
-                try? await usbGate.run(vmID) { [self] in
-                    await deviceLeft(vmID, deviceID: deviceID)
-                }
+            // A detach for it already under way (or queued) isn't started twice.
+            scheduleDeviceLeft(vm.id, deviceID: deviceID)
+        }
+    }
+
+    /// Handles the device's leaving through the gate, once per VM and device at a time.
+    private func scheduleDeviceLeft(_ vmID: UUID, deviceID: UInt64) {
+        let key = VMUSBDeviceKey(vm: vmID, device: deviceID)
+        guard !detachingDevices.contains(key) else { return }
+        detachingDevices.insert(key)
+        Task { [self] in
+            defer { detachingDevices.remove(key) }
+            try? await usbGate.run(vmID) { [self] in
+                await deviceLeft(vmID, deviceID: deviceID)
             }
         }
     }
@@ -838,6 +852,13 @@ public final class LiveVirtualMachineService: VirtualMachineService {
               let device = vm.passthroughDevices.first(where: { $0.id == deviceID }) else { return }
         func listed() -> Bool { self.machine(id)?.passthroughDevices.contains { $0.id == deviceID } == true }
         if let attached = passthroughDevices[id]?[deviceID], let controller = attached.usbController {
+            // A paused VM can't detach: it gives the device back when it resumes, so nothing
+            // (a later Save or Stop) waits on a detach that can't finish.
+            if [.paused, .pausing, .resuming].contains(machine.state) {
+                pendingLeaves.defer(VMUSBDeviceKey(vm: id, device: deviceID))
+                update(id) { $0.note = VMUSBDeviceRules.releasedOnResumeNote(device: device.title, vm: vm.name) }
+                return
+            }
             do {
                 try await controller.detach(device: attached)
             } catch {
@@ -862,7 +883,7 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             } catch {
                 let name = self.machine(id)?.passthroughDevices.first { $0.id == deviceID }?.title ?? "the USB device"
                 throw VMErrors.failure("Couldn't detach “\(name)”: \(Self.sentence(error.localizedDescription))",
-                                       remedy: "Shut the virtual machine down to give the device back to the Mac.")
+                                       remedy: VMUSBDeviceRules.stillHeldRemedy(vm: self.machine(id)?.name ?? "the virtual machine"))
             }
         }
         guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id]) else { return }
@@ -875,9 +896,18 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     /// titles.
     private func detachAllUSBDevices(_ id: UUID, machine: VZVirtualMachine) async throws -> [String] {
         var detached: [String] = []
+        let vmName = self.machine(id)?.name ?? "the virtual machine"
         for device in self.machine(id)?.passthroughDevices ?? [] {
             guard VMUSBGuard.mayWrite(startedWith: machine, current: instances[id]) else { break }
-            try await detachDevice(id, deviceID: device.id, machine: machine)
+            do {
+                try await detachDevice(id, deviceID: device.id, machine: machine)
+            } catch {
+                // The ones already gone are named, so they can be attached again.
+                guard !detached.isEmpty else { throw error }
+                let failure = (error as? LadaError)?.explanation ?? error.localizedDescription
+                throw VMErrors.failure(VMUSBRules.devicesDetachedBeforeFailure(detached: detached, vm: vmName, failure: failure),
+                                       remedy: VMUSBDeviceRules.stillHeldRemedy(vm: vmName))
+            }
             detached.append(device.title)
         }
         return detached
@@ -975,10 +1005,25 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let vm = try existing(id)
         guard vm.canDelete else { throw VMErrors.invalidState(vm.name, "delete", vm.state) }
         // To the Trash, so a mistaken delete can be undone in Finder.
-        let leftover = try Self.trashBundle(VMBundle(url: vm.bundleURL)) { url in
-            var trashed: NSURL?
-            try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
-            return trashed as URL?
+        let leftover: Bool
+        do {
+            leftover = try Self.trashBundle(VMBundle(url: vm.bundleURL)) { url in
+                var trashed: NSURL?
+                try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+                return trashed as URL?
+            }
+        } catch let failed as VMTrashFailed {
+            // The volume is gone, so the VM is a plain installer VM now (the scan treats a missing
+            // volume the same way when this write fails too).
+            if failed.seedDeleted {
+                let bundle = VMBundle(url: vm.bundleURL)
+                if var config = try? bundle.readConfig(), config.quickInstallSeed {
+                    config.quickInstallSeed = false
+                    try? bundle.writeConfig(config)
+                }
+            }
+            refresh()
+            throw VMErrors.failure(failed.message(vmName: vm.name))
         }
         refresh()
         if leftover { throw VMDeletedWithLeftover(vmName: vm.name) }
@@ -992,10 +1037,17 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         let fm = FileManager.default
         let seedName = bundle.quickInstallSeedURL.lastPathComponent
         var stuck = false
-        if fm.fileExists(atPath: bundle.quickInstallSeedURL.path) {
+        let hadSeed = fm.fileExists(atPath: bundle.quickInstallSeedURL.path)
+        if hadSeed {
             stuck = (try? fm.removeItem(at: bundle.quickInstallSeedURL)) == nil
         }
-        let trashed = try trash(bundle.url)
+        let trashed: URL?
+        do {
+            trashed = try trash(bundle.url)
+        } catch {
+            // The volume went but the folder stays: say so, the VM now installs without it.
+            throw VMTrashFailed(seedDeleted: hadSeed && !stuck, reason: error.localizedDescription)
+        }
         guard stuck else { return false }
         // Only a delete that worked counts: a failed stat can't tell "gone" from "can't look".
         if let trashed, (try? fm.removeItem(at: trashed.appendingPathComponent(seedName))) != nil { return false }
@@ -1346,6 +1398,20 @@ extension LiveVirtualMachineService {
 
     fileprivate func refuseWhileBlocked() throws {
         if let startBlockedReason { throw VMErrors.failure(startBlockedReason) }
+    }
+}
+
+/// The VM's folder couldn't be moved to the Trash (the VM stays). `seedDeleted`: its Quick
+/// Install volume was deleted before the move, so its installer will start without the answers.
+public struct VMTrashFailed: Error, Equatable {
+    public let seedDeleted: Bool
+    public let reason: String
+
+    public func message(vmName: String) -> String {
+        let base = "Couldn't move “\(vmName)” to the Trash: \(LiveVirtualMachineService.sentence(reason))"
+        guard seedDeleted else { return base }
+        return base + " Its Quick Install volume was already deleted, so if you keep it, its installer starts without the answers "
+            + "and you install by hand."
     }
 }
 

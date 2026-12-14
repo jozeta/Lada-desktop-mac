@@ -62,6 +62,18 @@ final class VMCreationCoordinator {
                          suggestedRemediation: base.suggestedRemediation, isRetryable: false, documentationURL: nil)
     }
 
+    /// The failed creation's own error, with a note that its half-made VM couldn't be removed
+    /// (`reason`), so the user deletes it (a cancellation keeps only the note).
+    nonisolated static func adding(cleanupFailure reason: String, vmName: String, to error: Error) -> Error {
+        let note = "The half-made “\(vmName)” couldn't be removed (\(reason)): delete it from the list."
+        let text = error is CancellationError ? note : "\(LiveVirtualMachineService.sentence(error.localizedDescription)) \(note)"
+        let base = VMErrors.failure(text, remedy: "Select it in Virtual Machines and delete it.")
+        let lada = error as? LadaError
+        return LadaError(category: base.category, explanation: base.explanation,
+                         exitStatus: lada?.exitStatus, diagnosticOutput: lada?.diagnosticOutput,
+                         suggestedRemediation: base.suggestedRemediation, isRetryable: false, documentationURL: nil)
+    }
+
     /// Creates the VM's bundle, then writes its Quick Install volume into it.
     private func createBundle(_ config: VMConfig, quickInstall: QuickInstallSeed?) async throws {
         try await vms.create(config)
@@ -72,11 +84,16 @@ final class VMCreationCoordinator {
             // A scan expects the seed only once it is there (a crash before leaves a plain installer VM).
             vms.refresh()
         } catch {
+            // Never listed: nothing to remove.
+            guard vms.machine(config.id) != nil else { throw error }
             do {
                 try await vms.delete(id: config.id)
             } catch let leftover as VMDeletedWithLeftover {
                 throw Self.adding(leftover, to: error)
-            } catch {}
+            } catch let cleanup {
+                let reason = LiveVirtualMachineService.sentence((cleanup as? LadaError)?.explanation ?? cleanup.localizedDescription)
+                throw Self.adding(cleanupFailure: String(reason.dropLast(reason.hasSuffix(".") ? 1 : 0)), vmName: config.name, to: error)
+            }
             throw error
         }
     }

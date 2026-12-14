@@ -22,6 +22,7 @@ extension AppState {
     private func forgetDeletedVirtualMachine(_ id: UUID) {
         // Only here: a VM missing from a scan (an unreadable folder) keeps its place.
         vmFolders.forget([id])
+        vmWorkspaces.forgetDeleted(id)
         // Its SSH host key goes too (Låda's own known_hosts; nothing to do when there is none).
         if let url = vmKnownHostsURL { try? VMKnownHosts.forget(vmID: id, at: url) }
     }

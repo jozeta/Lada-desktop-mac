@@ -312,6 +312,26 @@ final class ContainerFolderStoreTests: XCTestCase {
         XCTAssertEqual(state.containerFolders.layout.folders[0].itemIDs, [target.id])
     }
 
+    /// Remove Missing Items asks the runtime again: it works with no container left at all, and an
+    /// entry whose container came back meanwhile (but Låda's list hasn't caught up) stays.
+    func testRemoveMissingItemsChecksAFreshList() async throws {
+        let mock = MockContainerRuntimeService()
+        let state = AppState(preferences: AppPreferences(), injectedService: mock)
+        await state.refreshAll(isUserInitiated: true)
+        let target = try XCTUnwrap(state.containers.first { $0.composeProject == nil })
+        let dev = try XCTUnwrap(state.containerFolders.addFolder(named: "Dev"))
+        state.containerFolders.knownItems = nil   // entries for containers removed outside Låda
+        for id in [target.id, "gone", "stack:old"] { state.containerFolders.move(id, to: dev.id) }
+        XCTAssertEqual(state.containerFolders.layout.folders[0].itemIDs.count, 3)
+        state.containers = []   // Låda's own list is behind: the target still exists
+        let removed = try await state.removeMissingFolderItems(in: dev.id, listed: [target.id, "gone", "stack:old"])
+        XCTAssertEqual(removed, 2)
+        XCTAssertEqual(state.containerFolders.layout.folders[0].itemIDs, [target.id])
+        // The count is what really left: a folder gone meanwhile changes nothing.
+        let none = try await state.removeMissingFolderItems(in: UUID(), listed: ["x"], known: [])
+        XCTAssertEqual(none, 0)
+    }
+
     func testPruneStoppedForgetsOnlyThePrunedContainers() async throws {
         let state = AppState(preferences: AppPreferences(), injectedService: MockContainerRuntimeService())
         await state.refreshAll(isUserInitiated: true)
@@ -466,7 +486,37 @@ final class ContainerFolderSelectionTests: XCTestCase {
         XCTAssertEqual(pick(["stack:shop", "shop-web"], [f2], [f1, "stack:shop", "shop-web", f2, "b"], arrow: .down), ["b"])
         // ⇧-arrow: the selection grows past the folder.
         XCTAssertEqual(pick(["a"], ["a", f2], visible, arrow: .down), ["a", "b"])
+        // Whichever row the table keeps as its anchor: a ⇧↓ that comes back with the folder again
+        // grows past the rows already selected, and a ⇧↑ back over the folder just drops it.
+        XCTAssertEqual(pick(["a", "b"], ["a", f2, "b"], visible, arrow: .down), ["a", "b", "c"])
+        XCTAssertEqual(pick(["a", "b"], ["a", f2], visible, arrow: .up), ["a"])
+        // A collapsed stack's hidden members in the old selection don't make ⇧↓ look like a shrink.
+        XCTAssertEqual(pick(["stack:s", "m1", "m2"], ["stack:s", f2], [f1, "stack:s", f2, "b"], arrow: .down), ["stack:s", "b"])
+        // Rows hidden in a collapsed folder never come back into the selection.
+        XCTAssertEqual(pick(["a", "hidden"], ["a", f2], visible, arrow: .down), ["a", "b"])
         XCTAssertNil(pick(["a"], ["b"], visible, arrow: .down), "no folder: nothing to change")
+    }
+
+    /// ⇧↓ from a selected collapsed stack past a folder, through the cascade the list runs next:
+    /// the stack stays selected.
+    func testAStackStaysSelectedWhenShiftArrowCrossesAFolder() {
+        let folder = ContainerFolder(name: "F", collapsed: true)
+        let stack = ContainerStackGroup(name: "s", members: [c("m1"), c("m2")])
+        let rows: [ContainerListRow] = [.stack(stack), .folder(ContainerFolderGroup(folder: folder, rows: [])), .container(c("b"))]
+        let old: Set<String> = ["stack:s", "m1", "m2"]
+        let new: Set<String> = ["stack:s", "folder:\(folder.id.uuidString)"]
+        let visible = ["stack:s", "folder:\(folder.id.uuidString)", "b"]
+        let picked = BulkSelection.withoutFolderRows(old: old, new: new, visibleRowIDs: visible, arrow: .down) ?? new
+        XCTAssertEqual(BulkSelection.cascade(from: new, to: picked, rows: rows, collapsedStacks: ["s"]), ["stack:s", "m1", "m2", "b"])
+        // Shrinking back over the folder, and ⇧↓ with no folder in between, keep it too.
+        let shrunk = BulkSelection.withoutFolderRows(old: ["stack:s", "m1", "m2", "b"], new: ["stack:s", "folder:\(folder.id.uuidString)"],
+                                                     visibleRowIDs: visible, arrow: .up) ?? []
+        XCTAssertEqual(BulkSelection.cascade(from: ["stack:s", "m1", "m2", "b"], to: shrunk, rows: rows, collapsedStacks: ["s"]),
+                       ["stack:s", "m1", "m2"])
+        XCTAssertEqual(BulkSelection.cascade(from: old, to: ["stack:s", "b"], rows: rows, collapsedStacks: ["s"]),
+                       ["stack:s", "m1", "m2", "b"])
+        // Expanded, ⌘-clicking a member off still drops the stack's own selection.
+        XCTAssertEqual(BulkSelection.cascade(from: old, to: ["stack:s", "m1"], rows: rows), ["m1"])
     }
 
     /// Anything but an arrow key (a click, a double-click to rename, type-select) never moves the

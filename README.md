@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.36.0** · [Changelog](CHANGELOG.md)
+**Version: 1.36.1** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.36.0
+## What's new in 1.36.1
 
-This section covers 1.17.0 to 1.36.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.36.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **1.36.1:** fixes: USB devices on paused VMs, clearer Save State and Delete VM errors, Remove Missing Items and ⇧-arrow in container folders, chart colours.
 - **1.36.0:** folders on the Containers page: drag containers and whole stacks into folders, rename, collapse, Remove Missing Items.
 - **1.35.0:** physical USB devices (macOS 27): allow a device from the Accessory Access menu, then attach it to a running VM from its USB menu (needs the Claim USB Accessory capability, see below).
 - **1.34.10:** the New VM wizard asks for the name first; Delete VM no longer fails on a Quick Install volume that can't be deleted; a damaged VM folder that still holds one says so; finish notes keep the guest's error and name leftover files after a failed restore.

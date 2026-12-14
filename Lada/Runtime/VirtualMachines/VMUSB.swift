@@ -50,6 +50,15 @@ public enum VMUSBRules {
             + "Cancel, resume \(one ? "it" : "them") and detach the devices first, or choose Stop & \(verb)."
     }
 
+    /// Save State disconnected some devices, then the next one couldn't be detached (`failure` is
+    /// that error's text).
+    public static func devicesDetachedBeforeFailure(detached: [String], vm: String, failure: String) -> String {
+        let one = detached.count == 1
+        return "\(LiveVirtualMachineService.sentence(failure)) \(listed(detached.map { "“\($0)”" })) "
+            + "\(one ? "was" : "were") already disconnected from “\(vm)”; "
+            + "attach \(one ? "it" : "them") again if you keep the VM running."
+    }
+
     /// Save State disconnected the devices, then a drive couldn't be ejected.
     public static func drivesFailedAfterDevices(devices: [String], vm: String, reason: String) -> String {
         let one = devices.count == 1

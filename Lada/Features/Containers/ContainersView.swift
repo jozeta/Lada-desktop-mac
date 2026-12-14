@@ -9,6 +9,8 @@ public struct ContainersView: View {
     ]
     @State private var containerPendingDeletion: ContainerModel?
     @State private var confirmPruneStopped: Bool = false
+    /// Remove Missing Items when the runtime listed no container at all (it may still be starting).
+    @State private var confirmRemoveAllMissing: MissingFolderItems?
     /// The table's selection: rows picked with a click, ⌘/⇧-click or the checkboxes. One row drives
     /// the inspector as before (`appState.selectedContainerID`); two or more switch to bulk actions.
     @State private var selection: Set<String> = []
@@ -331,6 +333,16 @@ public struct ContainersView: View {
         }
     }
 
+    /// Takes `items` out of the folder if still missing (`known`: a fresh list's items; nil lists
+    /// again), with an Activity entry.
+    private func removeMissing(_ items: [String], from folder: ContainerFolder, known: Set<String>?) async {
+        await appState.performOperation(category: "Containers", title: "Remove Missing Items from “\(folder.name)”",
+                                        refreshAfter: false) {
+            let removed = try await appState.removeMissingFolderItems(in: folder.id, listed: items, known: known)
+            return removed == 0 ? "Nothing was missing any more." : "Took \(removed) missing \(removed == 1 ? "item" : "items") out of “\(folder.name)”."
+        }
+    }
+
     /// A folder item's id in plain words ("stack shop" for a stack's id).
     static func folderItemName(_ id: String) -> String {
         id.hasPrefix(ContainerListRow.stackPrefix) ? "stack " + id.dropFirst(ContainerListRow.stackPrefix.count) : id
@@ -343,16 +355,22 @@ public struct ContainersView: View {
         Button("Delete Folder") { folders.deleteFolder(folder.id) }
             .help("The folder goes; its containers and stacks move out of it, nothing else changes")
             .accessibilityIdentifier(AccessibilityID.containerFolderDelete)
-        // Containers removed outside Låda keep their entry; this lets them go. Only offered while a
-        // running runtime lists containers, so a runtime that is down never makes items look missing.
-        if appState.systemStatus.state == .running, !appState.containers.isEmpty {
+        // Containers removed outside Låda keep their entry; this lets them go. Only offered while the
+        // runtime runs, so a runtime that is down never makes items look missing; the click asks
+        // the runtime again and takes out only what the menu listed and is still missing.
+        if appState.systemStatus.state == .running {
             let missing = folders.layout.missingItems(in: folder.id, known: appState.containerFolderItems)
             if !missing.isEmpty {
                 Button("Remove Missing Items (\(missing.count))") {
-                    // Only what the menu listed, and only if still missing from a list a running
-                    // runtime gave: a container created since the menu opened stays.
-                    guard appState.systemStatus.state == .running, !appState.containers.isEmpty else { return }
-                    folders.removeMissingItems(in: folder.id, listed: missing, known: appState.containerFolderItems)
+                    Task {
+                        // A runtime that lists nothing at all may still be starting: ask first.
+                        let known = try? await appState.freshContainerFolderItems()
+                        if known?.isEmpty == true {
+                            confirmRemoveAllMissing = MissingFolderItems(folder: folder, items: missing)
+                        } else {
+                            await removeMissing(missing, from: folder, known: known)
+                        }
+                    }
                 }
                 .help("Takes out \(missing.map(Self.folderItemName).joined(separator: ", ")): no container or stack by that name exists now")
                 .accessibilityIdentifier(AccessibilityID.containerFolderRemoveMissing)
@@ -796,7 +814,8 @@ public struct ContainersView: View {
                 return
             }
             // Selecting a stack selects its containers too (and deselecting it, them).
-            let cascaded = BulkSelection.cascade(from: oldValue, to: newValue, rows: listRows)
+            let cascaded = BulkSelection.cascade(from: oldValue, to: newValue, rows: listRows,
+                                                 collapsedStacks: appState.collapsedContainerStacks)
             if cascaded != newValue {
                 selection = cascaded
                 return
@@ -870,6 +889,19 @@ public struct ContainersView: View {
             Text("Deleting '\(target.id)' removes its container rootfs disk image. Host bind mounts and named volumes will not be deleted.")
         }
         .confirmationDialog(
+            "The Runtime Lists No Containers",
+            isPresented: Binding(get: { confirmRemoveAllMissing != nil }, set: { if !$0 { confirmRemoveAllMissing = nil } }),
+            presenting: confirmRemoveAllMissing
+        ) { pending in
+            Button("Remove \(pending.items.count) \(pending.items.count == 1 ? "Item" : "Items")", role: .destructive) {
+                // Listed again at the click: entries whose containers showed up meanwhile stay.
+                Task { await removeMissing(pending.items, from: pending.folder, known: nil) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { pending in
+            Text("If the runtime has just started, its containers may not be listed yet. Remove every entry of “\(pending.folder.name)” anyway? No container is touched.")
+        }
+        .confirmationDialog(
             "Prune All Stopped Containers?",
             isPresented: $confirmPruneStopped
         ) {
@@ -889,4 +921,11 @@ public struct ContainersView: View {
             Text("This runs `container prune` and permanently deletes all stopped containers to reclaim disk space.")
         }
     }
+}
+
+/// The entries Remove Missing Items would take out of a folder, waiting for a confirmation.
+struct MissingFolderItems: Identifiable {
+    let folder: ContainerFolder
+    let items: [String]
+    var id: UUID { folder.id }
 }
