@@ -1428,7 +1428,14 @@ final class QuickInstallCompletionMarkerTests: XCTestCase {
         struct Boom: LocalizedError { var errorDescription: String? { "The volume couldn't be written" } }
         let error = VMCreationCoordinator.adding(cleanupFailure: "Permission denied", vmName: "web", to: Boom())
         XCTAssertEqual((error as? LadaError)?.explanation,
-                       "The volume couldn't be written. The half-made “web” couldn't be removed (Permission denied): delete it from the list.")
+                       "The volume couldn't be written. The half-made “web” couldn't be removed: Permission denied. Delete it from the list.")
+        // A cleanup error of several sentences stays readable.
+        let long = VMTrashFailed(seedDeleted: true, reason: "Permission denied").message(vmName: "web")
+        let explained = (VMCreationCoordinator.adding(cleanupFailure: long, vmName: "web", to: Boom()) as? LadaError)?.explanation ?? ""
+        XCTAssertTrue(explained.hasSuffix("you install by hand. Delete it from the list."), explained)
+        XCTAssertFalse(explained.contains("(Couldn't"), explained)
+        XCTAssertEqual((VMCreationCoordinator.adding(cleanupFailure: " ", vmName: "web", to: Boom()) as? LadaError)?.explanation,
+                       "The volume couldn't be written. The half-made “web” couldn't be removed. Delete it from the list.")
         XCTAssertTrue(VMCreationCoordinator.adding(cleanupFailure: "x", vmName: "web", to: CancellationError()) is LadaError)
     }
 

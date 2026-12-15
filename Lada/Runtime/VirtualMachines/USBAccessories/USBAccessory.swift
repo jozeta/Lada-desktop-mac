@@ -195,7 +195,7 @@ public enum VMUSBDeviceRules {
     /// The device left Låda's list while its VM was paused: a paused VM can't detach, so it is
     /// given back when the VM resumes.
     public static func releasedOnResumeNote(device: String, vm: String) -> String {
-        "“\(device)” was taken back by the Mac. “\(vm)” is paused, so it gives the device back when it resumes."
+        "“\(device)” was taken back by the Mac. “\(vm)” gives the device back as soon as it runs again."
     }
 
     /// The device left Låda's list, but detaching it from the VM failed: the VM may still hold it.

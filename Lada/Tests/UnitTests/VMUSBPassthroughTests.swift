@@ -574,7 +574,7 @@ final class VMUSBPassthroughTests: XCTestCase {
         pending.forget(vm: other)
         XCTAssertEqual(pending.take(vm: other), [], "a VM that stopped forgets them")
         XCTAssertEqual(VMUSBDeviceRules.releasedOnResumeNote(device: "Reader", vm: "ubuntu-dev"),
-                       "“Reader” was taken back by the Mac. “ubuntu-dev” is paused, so it gives the device back when it resumes.")
+                       "“Reader” was taken back by the Mac. “ubuntu-dev” gives the device back as soon as it runs again.")
     }
 
     func testStillHeldRemedySaysHowToGiveItBack() {

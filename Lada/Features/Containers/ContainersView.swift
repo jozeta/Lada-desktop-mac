@@ -897,6 +897,7 @@ public struct ContainersView: View {
                 // Listed again at the click: entries whose containers showed up meanwhile stay.
                 Task { await removeMissing(pending.items, from: pending.folder, known: nil) }
             }
+            .accessibilityIdentifier(AccessibilityID.containerFolderRemoveMissingConfirm)
             Button("Cancel", role: .cancel) {}
         } message: { pending in
             Text("If the runtime has just started, its containers may not be listed yet. Remove every entry of “\(pending.folder.name)” anyway? No container is touched.")

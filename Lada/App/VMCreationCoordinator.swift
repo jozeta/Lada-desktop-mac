@@ -65,7 +65,10 @@ final class VMCreationCoordinator {
     /// The failed creation's own error, with a note that its half-made VM couldn't be removed
     /// (`reason`), so the user deletes it (a cancellation keeps only the note).
     nonisolated static func adding(cleanupFailure reason: String, vmName: String, to error: Error) -> Error {
-        let note = "The half-made “\(vmName)” couldn't be removed (\(reason)): delete it from the list."
+        // The reason may be several sentences (a failed move to the Trash says what it left behind).
+        let said = LiveVirtualMachineService.sentence(reason.trimmingCharacters(in: .whitespacesAndNewlines))
+        let note = said.isEmpty ? "The half-made “\(vmName)” couldn't be removed. Delete it from the list."
+            : "The half-made “\(vmName)” couldn't be removed: \(said) Delete it from the list."
         let text = error is CancellationError ? note : "\(LiveVirtualMachineService.sentence(error.localizedDescription)) \(note)"
         let base = VMErrors.failure(text, remedy: "Select it in Virtual Machines and delete it.")
         let lada = error as? LadaError
@@ -92,7 +95,7 @@ final class VMCreationCoordinator {
                 throw Self.adding(leftover, to: error)
             } catch let cleanup {
                 let reason = LiveVirtualMachineService.sentence((cleanup as? LadaError)?.explanation ?? cleanup.localizedDescription)
-                throw Self.adding(cleanupFailure: String(reason.dropLast(reason.hasSuffix(".") ? 1 : 0)), vmName: config.name, to: error)
+                throw Self.adding(cleanupFailure: reason, vmName: config.name, to: error)
             }
             throw error
         }

@@ -6,6 +6,22 @@ From 1.6.0 every commit bumps the version (`Scripts/bump-version.sh`); entries u
 
 ## [Unreleased]
 
+## [1.37.0] - 2026-12-15
+
+### Added
+
+- `Scripts/sign-usb.sh` and `LADA_USB_PROFILE` for `Scripts/package-app.sh`: sign Låda with a Developer ID provisioning profile that grants the Claim USB Accessory capability, after checking the profile matches the app, grants the entitlement, hasn't expired and lists the signing certificate.
+
+### Fixed
+
+- A USB device taken back in Accessory Access while its VM was pausing or resuming could stay with the VM after the resume: the deferred leave was skipped while the step that put it off was still finishing.
+- Pause waits for a USB device detach that is already under way, so a device taken back just before the pause can't leave the VM's USB actions (and Save & Quit) waiting until it is resumed. A Pause that waited checks the VM again at its turn: a second click does nothing, and one overtaken by Save State, a snapshot or Shut Down is refused.
+- A USB device taken back while its VM was paused leaves the VM at the resume even if it was allowed for Låda again meanwhile (taking it back may have ended the VM's hold on it); attach it again from the USB menu.
+- When a new Quick Install VM fails and can't be moved to the Trash either, the error reads as whole sentences instead of a long parenthesis (and leaves out an empty reason).
+- Force Stop of a paused VM no longer leaves its "gives the device back" note behind, and that note no longer says the VM is paused when it was only pausing or resuming.
+- `Scripts/package-app.sh` decides whether to notarize from the app's signature, so a Developer ID identity given by its SHA-1 hash is notarized too.
+- The Remove Missing Items confirmation button has an accessibility identifier, and a page still drawn for a deleted VM no longer builds a throwaway workspace on every redraw.
+
 ## [1.36.1] - 2026-12-14
 
 ### Fixed

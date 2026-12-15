@@ -275,6 +275,7 @@ public enum AccessibilityID {
     public static let containerFolderRename = "lada.containers.folders.rename"
     public static let containerFolderDelete = "lada.containers.folders.delete"
     public static let containerFolderRemoveMissing = "lada.containers.folders.removeMissing"
+    public static let containerFolderRemoveMissingConfirm = "lada.containers.folders.removeMissingConfirm"
     public static let containerFolderTopLevel = "lada.containers.folders.topLevel"
     public static let containerFolderProblem = "lada.containers.folders.problem"
     public static let containerMenuMoveToFolder = "lada.containers.menu.moveToFolder"

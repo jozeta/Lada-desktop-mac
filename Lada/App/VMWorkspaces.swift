@@ -54,9 +54,9 @@ public final class VMWorkspaceStore: ObservableObject {
 
     public func workspace(for id: UUID) -> VMWorkspace {
         if let existing = workspaces[id] { return existing }
+        if deleted.contains(id), let orphan, orphan.vmID == id { return orphan }
         let workspace = VMWorkspace(vmID: id, tab: lastUsedTab)
         guard !deleted.contains(id) else {
-            if let orphan, orphan.vmID == id { return orphan }
             orphan = workspace
             return workspace
         }
@@ -82,7 +82,6 @@ public final class VMWorkspaceStore: ObservableObject {
         let byID = Dictionary(machines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // A deleted VM listed again (put back from the Trash) is an ordinary VM again.
         deleted.subtract(byID.keys)
-        // A deleted VM listed again (put back from the Trash) gets a kept workspace.
         if let id = orphan?.vmID, byID[id] != nil { orphan = nil }
         let states = byID.mapValues(\.state)
         guard states != lastStates else { return }

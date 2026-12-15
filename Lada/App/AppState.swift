@@ -414,9 +414,6 @@ public final class AppState: ObservableObject {
         usbAccessories.onDisconnect = { [weak self] deviceID in
             self?.virtualMachines.usbAccessoryDisconnected(deviceID)
         }
-        (virtualMachines as? LiveVirtualMachineService)?.isAccessoryListed = { [weak self] deviceID in
-            self?.usbAccessories.accessories.contains { $0.id == deviceID } == true
-        }
         virtualMachines.onNetworkLost = { [weak self] id, message in
             let name = self?.virtualMachines.machine(id)?.name ?? "VM"
             self?.recordActivity(category: "Virtual Machines", title: "VM \(name) Lost Its Network", detail: message, outcome: .failure)

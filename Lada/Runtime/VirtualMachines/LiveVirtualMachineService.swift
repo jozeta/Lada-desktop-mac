@@ -16,9 +16,6 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     @ObservationIgnored private let root: URL
     @ObservationIgnored private var instances: [UUID: VZVirtualMachine] = [:]
     @ObservationIgnored private var delegates: [UUID: VMDelegateProxy] = [:]
-    /// Whether a USB device is in the Accessory Access list now (set by AppState): a device given
-    /// back to Låda while its VM was paused isn't detached when the VM resumes.
-    @ObservationIgnored public var isAccessoryListed: (@MainActor (UInt64) -> Bool)?
     @ObservationIgnored public var onNetworkLost: (@MainActor (UUID, String) -> Void)?
     @ObservationIgnored private var hasScanned = false
     @ObservationIgnored private var inFlightDownload: Task<URL, Error>?
@@ -505,14 +502,25 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     public func pause(id: UUID) async throws {
         let (vm, machine) = try running(id, action: "pause")
         guard machine.canPause else { throw VMErrors.invalidState(vm.name, "pause", vm.state) }
-        do {
-            try await machine.pause()
-        } catch {
-            // Still running: devices taken back while it was pausing are given back now.
-            handleLeavesAfterResume(id)
-            throw error
+        // Through the USB gate: a device detach under way finishes first, as a paused VM couldn't
+        // finish it (and everything queued behind it would wait until a resume).
+        try await usbGate.run(id) { [self] in
+            // Checked again at its turn: meanwhile it may have been paused (a second click), or
+            // Save State, a snapshot or Shut Down may have started.
+            let (now, current) = try running(id, action: "pause")
+            if now.state == .paused { return }
+            guard current === machine, now.state == .running, machine.canPause else {
+                throw VMErrors.invalidState(now.name, "pause", now.state)
+            }
+            do {
+                try await machine.pause()
+            } catch {
+                // Still running: devices taken back while it was pausing are given back now.
+                handleLeavesAfterResume(id)
+                throw error
+            }
+            update(id) { $0.state = .paused }
         }
-        update(id) { $0.state = .paused }
     }
 
     public func resume(id: UUID) async throws {
@@ -525,17 +533,12 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     /// Devices taken back while the VM was paused are given back once it runs again (every resume
-    /// of a live machine, also Shut Down's); one allowed for Låda again meanwhile stays with the VM.
+    /// of a live machine, also Shut Down's). Also one allowed for Låda again meanwhile: taking it
+    /// back may have ended the VM's capture, so it is detached and can be attached again.
     private func handleLeavesAfterResume(_ id: UUID) {
         for deviceID in pendingLeaves.take(vm: id) {
-            if isAccessoryListed?(deviceID) == true {
-                if let device = machine(id)?.passthroughDevices.first(where: { $0.id == deviceID }), let vm = machine(id),
-                   vm.note == VMUSBDeviceRules.releasedOnResumeNote(device: device.title, vm: vm.name) {
-                    update(id) { $0.note = nil }
-                }
-                continue
-            }
-            scheduleDeviceLeft(id, deviceID: deviceID)
+            // Nothing else hands this leave back (see `deferred`).
+            scheduleDeviceLeft(id, deviceID: deviceID, deferred: true)
         }
     }
 
@@ -574,6 +577,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
             if wasRunning, machine.canResume { try? await machine.resume() }
             if Self.mayRestoreState(started: machine, current: instances[id], machineState: machine.state) {
                 update(id) { $0.state = machine.state == .running ? .running : .paused }
+                // Defensive: Save State detaches every device before it pauses.
+                if machine.state == .running { handleLeavesAfterResume(id) }
             }
             throw VMErrors.failure("Couldn't save the state of “\(vm.name)”: \(error.localizedDescription)",
                                    remedy: "Shut it down instead. Some guests (and older macOS versions) can't be saved.")
@@ -683,6 +688,11 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         delegates[id] = nil
         releaseResources(id)
         let hasSave = FileManager.default.fileExists(atPath: bundle(id).saveFileURL.path)
+        // A note promising to give a device back on resume is moot once the VM is stopped.
+        if let vm = machine(id), let note = vm.note,
+           vm.passthroughDevices.contains(where: { VMUSBDeviceRules.releasedOnResumeNote(device: $0.title, vm: vm.name) == note }) {
+            update(id) { $0.note = nil }
+        }
         update(id) {
             $0.state = .stopped
             $0.progress = nil
@@ -832,12 +842,17 @@ public final class LiveVirtualMachineService: VirtualMachineService {
     }
 
     /// Handles the device's leaving through the gate, once per VM and device at a time.
-    private func scheduleDeviceLeft(_ vmID: UUID, deviceID: UInt64) {
+    /// `deferred`: a leave put off while the VM was paused, handed back after the resume. The task
+    /// that put it off may still hold the key in `detachingDevices` (its defer hasn't run yet), so
+    /// a deferred leave runs regardless; it claims the key only when it is free, and releases only
+    /// a key it claimed. Another leave for the device that starts meanwhile is still deduped.
+    private func scheduleDeviceLeft(_ vmID: UUID, deviceID: UInt64, deferred: Bool = false) {
         let key = VMUSBDeviceKey(vm: vmID, device: deviceID)
-        guard !detachingDevices.contains(key) else { return }
-        detachingDevices.insert(key)
+        let claimed = !detachingDevices.contains(key)
+        guard claimed || deferred else { return }
+        if claimed { detachingDevices.insert(key) }
         Task { [self] in
-            defer { detachingDevices.remove(key) }
+            defer { if claimed { detachingDevices.remove(key) } }
             try? await usbGate.run(vmID) { [self] in
                 await deviceLeft(vmID, deviceID: deviceID)
             }
@@ -852,7 +867,8 @@ public final class LiveVirtualMachineService: VirtualMachineService {
               let device = vm.passthroughDevices.first(where: { $0.id == deviceID }) else { return }
         func listed() -> Bool { self.machine(id)?.passthroughDevices.contains { $0.id == deviceID } == true }
         if let attached = passthroughDevices[id]?[deviceID], let controller = attached.usbController {
-            // A paused VM can't detach: it gives the device back when it resumes, so nothing
+            // A paused (or pausing, or resuming) VM can't detach:
+            // it gives the device back once it runs again, so nothing
             // (a later Save or Stop) waits on a detach that can't finish.
             if [.paused, .pausing, .resuming].contains(machine.state) {
                 pendingLeaves.defer(VMUSBDeviceKey(vm: id, device: deviceID))
@@ -1182,7 +1198,11 @@ public final class LiveVirtualMachineService: VirtualMachineService {
         guard let machine = instances[vm.id] else { throw VMErrors.invalidState(vm.name, "take a snapshot of", vm.state) }
         update(vm.id) { $0.state = .saving }
         defer {
-            if instances[vm.id] === machine { update(vm.id) { $0.state = machine.state == .running ? .running : .paused } }
+            if instances[vm.id] === machine {
+                update(vm.id) { $0.state = machine.state == .running ? .running : .paused }
+                // Defensive: a VM holding devices isn't snapshotted, but any leave put off meanwhile goes now.
+                if machine.state == .running { handleLeavesAfterResume(vm.id) }
+            }
         }
         let (snapshot, stillPaused) = try await VMLiveSnapshot.take(machine: machine, vmName: vm.name, store: store, name: name, note: note)
         if let stillPaused {

@@ -80,3 +80,6 @@ $RECYCLE.BIN/
 logs/
 *.xcuserstate
 Local.xcconfig
+# Provisioning profiles (USB passthrough signing) stay outside the repo
+*.provisionprofile
+*.mobileprovision

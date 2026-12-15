@@ -8,14 +8,15 @@
 
 Designed with a **Nordic frosted-glass** look (translucent window, glass panels, custom vector icons), Låda exposes Apple's lightweight Linux VM-per-container architecture (`Virtualization.framework`, `vmnet`, `virtiofs`, and `container-apiserver`) with real-time telemetry, multi-container Compose stacks, an in-container file browser & editor, an interactive PTY terminal, a Docker Hub Image Library, and a Dockerfile Editor with code completion — without modifying or replacing Apple's upstream binaries or data directories.
 
-**Version: 1.36.1** · [Changelog](CHANGELOG.md)
+**Version: 1.37.0** · [Changelog](CHANGELOG.md)
 
 ![Låda Overview Dashboard](docs/screenshots/overview.png)
 
-## What's new in 1.36.1
+## What's new in 1.37.0
 
-This section covers 1.17.0 to 1.36.1; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
+This section covers 1.17.0 to 1.37.0; see [CHANGELOG.md](CHANGELOG.md) for every change and older versions.
 
+- **1.37.0:** `LADA_USB_PROFILE` / `Scripts/sign-usb.sh` sign Låda with your Claim USB Accessory provisioning profile for physical USB passthrough (see [USB device passthrough: signing](#usb-device-passthrough-signing)).
 - **1.36.1:** fixes: USB devices on paused VMs, clearer Save State and Delete VM errors, Remove Missing Items and ⇧-arrow in container folders, chart colours.
 - **1.36.0:** folders on the Containers page: drag containers and whole stacks into folders, rename, collapse, Remove Missing Items.
 - **1.35.0:** physical USB devices (macOS 27): allow a device from the Accessory Access menu, then attach it to a running VM from its USB menu (needs the Claim USB Accessory capability, see below).
@@ -495,22 +496,26 @@ what to enable instead of listing devices. The entitlement is deliberately **not
 file, and a restricted entitlement without a matching provisioning profile stops the app from
 launching. To enable it:
 
-1. In the Apple Developer account (Certificates, Identifiers & Profiles → Identifiers), open Låda's
-   App ID (its bundle identifier from `Lada/Resources/Info.plist`) and enable the **Claim USB
-   Accessory** capability (Apple may have to approve the request first).
-2. Create a **Developer ID** provisioning profile for that App ID that includes the capability, and
-   download it.
-3. Embed it in the app as `Lada.app/Contents/embedded.provisionprofile`.
-4. Sign with an entitlements file that adds, next to the ones in `Lada.entitlements`:
-   ```xml
-   <key>com.apple.developer.accessory-access.usb</key>
-   <true/>
-   <key>com.apple.application-identifier</key>
-   <string>TEAMID.your.bundle.identifier</string>
-   <key>com.apple.developer.team-identifier</key>
-   <string>TEAMID</string>
-   ```
-   using the same Developer ID Application certificate as the profile, then notarize as usual.
+1. In the Apple Developer account (Certificates, Identifiers & Profiles → Identifiers), create an
+   explicit App ID for Låda's bundle identifier (`app.lada.desktop`, from `Lada/Resources/Info.plist`)
+   and enable the **Claim USB Accessory** capability (Apple may have to approve the request first;
+   wildcard App IDs can't carry it).
+2. Under Profiles, create a **Developer ID** provisioning profile for that App ID with your Developer
+   ID Application certificate, and download it.
+3. Build with it: `LADA_USB_PROFILE=~/path/to/profile.provisionprofile Scripts/package-app.sh`.
+   `Scripts/sign-usb.sh` (which the package script calls; it also signs an already built
+   `Lada.app` on its own: `Scripts/sign-usb.sh Lada.app profile.provisionprofile`, but then doesn't
+   notarize: the new signature drops an earlier notarization, so notarize and staple again before
+   handing that app on) first checks
+   that the profile is for `TEAMID.app.lada.desktop`, grants the USB entitlement, hasn't expired
+   and lists the signing certificate, and stops with the reason if not. It then embeds the
+   profile as `Contents/embedded.provisionprofile` and signs with `Lada.entitlements` plus
+   `com.apple.developer.accessory-access.usb`, `com.apple.application-identifier` and
+   `com.apple.developer.team-identifier` taken from the profile.
+
+The profile is tied to the Developer ID certificate it was made with: when that certificate is
+renewed, make the profile again. A Låda installed from a release without the profile (for
+example through the in-app updater) has no USB passthrough until it is built and signed this way.
 
 ---
 

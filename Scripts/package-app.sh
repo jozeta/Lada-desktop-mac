@@ -72,10 +72,24 @@ else
     "${APP_BUNDLE}"
 fi
 
+# Notarize when the app is really signed by a Developer ID Application certificate (read from the
+# signature, so an identity given by its SHA-1 hash counts too).
+SIGNATURE_DETAILS="$(codesign -dvv "${APP_BUNDLE}" 2>&1 || true)"
+DEVELOPER_ID=false
+[[ "${SIGNATURE_DETAILS}" == *"Authority=Developer ID Application"* ]] && DEVELOPER_ID=true
+
+# Optional: physical USB passthrough needs a Developer ID provisioning profile with the
+# Claim USB Accessory capability (README, "USB device passthrough: signing").
+if [[ -n "${LADA_USB_PROFILE:-}" ]]; then
+  [[ "${DEVELOPER_ID}" == true ]] \
+    || { echo "Error: LADA_USB_PROFILE needs a Developer ID Application identity (found: ${SIGN_IDENTITY:-none})." >&2; exit 1; }
+  "${SCRIPT_DIR}/sign-usb.sh" "${APP_BUNDLE}" "${LADA_USB_PROFILE}" "${SIGN_IDENTITY}"
+fi
+
 echo "==> Verifying application bundle code signature..."
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
 
-if [[ "${SIGN_IDENTITY}" == *"Developer ID Application"* ]]; then
+if [[ "${DEVELOPER_ID}" == true ]]; then
   echo "==> Creating clean archive (--norsrc --noextattr) for Apple Notary Service (profile: ${NOTARY_PROFILE})..."
   rm -f "${NOTARIZE_ZIP}"
   ditto -c -k --norsrc --noextattr --keepParent "${APP_BUNDLE}" "${NOTARIZE_ZIP}"
@@ -112,7 +126,7 @@ if [[ -n "${SIGN_IDENTITY}" ]]; then
   codesign --verify --verbose=2 "${DMG_PATH}"
 fi
 
-if [[ "${SIGN_IDENTITY}" == *"Developer ID Application"* ]]; then
+if [[ "${DEVELOPER_ID}" == true ]]; then
   echo "==> Notarizing and stapling disk image ${DMG_PATH}..."
   xcrun notarytool submit "${DMG_PATH}" --keychain-profile "${NOTARY_PROFILE}" --wait
   xcrun stapler staple "${DMG_PATH}"
@@ -123,7 +137,11 @@ if [[ "${SIGN_IDENTITY}" == *"Developer ID Application"* ]]; then
   syspolicy_check distribution "${APP_BUNDLE}"
 fi
 
-echo "==> Successfully built, signed, notarized, and packaged (0 AppleDouble files):"
+if [[ "${DEVELOPER_ID}" == true ]]; then
+  echo "==> Successfully built, signed, notarized, and packaged (0 AppleDouble files):"
+else
+  echo "==> Built and packaged without notarization (no Developer ID signature; 0 AppleDouble files):"
+fi
 echo "    App Bundle: ${APP_BUNDLE}"
 echo "    DMG Image:  ${DMG_PATH}"
 echo "    ZIP Build:  ${ZIP_PATH}"
